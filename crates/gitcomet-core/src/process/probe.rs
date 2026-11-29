@@ -6,7 +6,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-pub(crate) fn probe_output(
+/// Captures at most 64 KiB per stream and reaps the child process group on timeout.
+pub fn probe_output(
     mut command: Command,
     timeout: Duration,
     cancellation: &CancellationToken,

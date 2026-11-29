@@ -88,6 +88,7 @@ pub struct CommandLogEntry {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandLogKind {
+    Merge,
     Pull,
     Other,
 }

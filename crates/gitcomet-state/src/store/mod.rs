@@ -21,6 +21,7 @@ mod fetch_guard;
 mod mutation_gate;
 pub mod orca_commit_message;
 pub mod orca_dispatcher;
+pub mod orca_merge_repair;
 mod reducer;
 mod reducer_diagnostics;
 mod repo_load_trace;

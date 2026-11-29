@@ -925,6 +925,7 @@ impl PopoverHost {
             hook_activity_hooks_scroll: ScrollHandle::new(),
             hook_activity_output_scroll: ScrollHandle::new(),
             error_details_selected: None,
+            merge_repairs: FxHashMap::default(),
             error_details_text: Default::default(),
             error_details_scroll: ScrollHandle::new(),
             error_details_rail_scroll: ScrollHandle::new(),

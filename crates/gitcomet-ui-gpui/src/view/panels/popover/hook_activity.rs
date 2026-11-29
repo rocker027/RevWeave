@@ -484,7 +484,17 @@ fn operation_detail(
     let color = status_color(theme, operation.status);
     let terminal_background = terminal_default_background(theme);
     let terminal_foreground = terminal_default_foreground(theme);
-    let output = operation.combined_output();
+    let mut output = operation.combined_output();
+    if let Some(report) = this.merge_repair_result(repo_id, operation_id) {
+        if !output.is_empty() {
+            output.push_str("\n\n");
+        }
+        output.push_str(
+            crate::localization::Language::current(cx).text("AI repair report", "AI 修復報告"),
+        );
+        output.push('\n');
+        output.push_str(report);
+    }
     let copy_output = output.clone();
     let active = operation.status.is_active();
 
@@ -700,8 +710,10 @@ fn operation_detail(
         .w_full()
         .flex_none()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
+        .children(this.merge_repair_button(repo_id, operation_id, cx))
         .child(
             components::Button::new(
                 format!("hook_activity_copy_{}", operation_id.0),

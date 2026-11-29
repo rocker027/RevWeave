@@ -364,6 +364,10 @@ impl GitCometView {
             self.push_toast(kind, notification.message, cx);
         }
 
+        if previous.is_some_and(|prev| prev.repos.len() != next.repos.len()) {
+            self.popover_host
+                .update(cx, |host, _| host.retain_open_merge_repairs(next));
+        }
         for next_repo in &next.repos {
             let feedback = &next_repo.feedback;
             // The numbering restarts with each lifetime of the repository.
@@ -406,6 +410,11 @@ impl GitCometView {
                     continue;
                 }
 
+                if !entry.ok {
+                    self.popover_host.update(cx, |host, cx| {
+                        host.record_merge_failure(next_repo, entry, cx);
+                    });
+                }
                 if let Some(operation_id) = entry.hook_operation_id {
                     let outer_failure_after_hooks = !entry.ok
                         && next_repo

@@ -2134,6 +2134,69 @@ fn merge_ref_stopped_at_conflicts_says_so() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn repaired_validator_allows_committing_the_pending_merge_with_an_empty_index_diff() {
+    use gitcomet_core::test_support::script::install_hook;
+
+    let _guard = remote_management_test_lock();
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let repo = dir.path();
+    init_repo_with_user(repo);
+    run_git(repo, &["branch", "-m", "main"]);
+    let validator = repo.join("validate-update.sh");
+    // This validator accidentally reverses the old and new revisions.
+    fs::write(&validator, "git merge-base --is-ancestor \"$2\" \"$1\"\n").unwrap();
+    run_git(repo, &["add", "validate-update.sh"]);
+    run_git(repo, &["commit", "-m", "base"]);
+    run_git(repo, &["checkout", "-b", "incoming"]);
+    run_git(repo, &["commit", "--allow-empty", "-m", "incoming"]);
+    run_git(repo, &["checkout", "main"]);
+    run_git(repo, &["commit", "--allow-empty", "-m", "local"]);
+    let parents = run_git_capture(repo, &["rev-parse", "main", "incoming"]);
+    fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+    run_git(repo, &["config", "core.hooksPath", ".git/hooks"]);
+    install_hook(
+        repo,
+        "reference-transaction",
+        r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+    if [ "$ref" = refs/heads/main ]; then
+        sh ./validate-update.sh "$old" "$new" || { echo 'validator rejected update' >&2; exit 1; }
+    fi
+done
+"#,
+    );
+
+    let opened = GixBackend.open(repo).unwrap();
+    let error = opened.merge_ref_with_output("incoming").unwrap_err();
+    assert!(
+        error.to_string().contains("validator rejected update"),
+        "{error}"
+    );
+    assert_eq!(
+        run_git_capture(repo, &["rev-parse", "HEAD", "MERGE_HEAD"]),
+        parents
+    );
+    assert!(run_git_capture(repo, &["ls-files", "--unmerged"]).is_empty());
+    assert!(run_git_capture(repo, &["diff", "--cached", "--name-only"]).is_empty());
+
+    fs::write(&validator, "git merge-base --is-ancestor \"$1\" \"$2\"\n").unwrap();
+    opened
+        .commit_with_outcome("finish the pending merge")
+        .unwrap();
+    assert_eq!(
+        run_git_capture(repo, &["rev-parse", "HEAD^1", "HEAD^2"]),
+        parents
+    );
+    assert!(!repo.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        run_git_capture(repo, &["status", "--porcelain"]),
+        " M validate-update.sh\n"
+    );
+}
+
 #[test]
 fn pull_branch_with_output_merges_named_remote_branch() {
     let _guard = remote_management_test_lock();

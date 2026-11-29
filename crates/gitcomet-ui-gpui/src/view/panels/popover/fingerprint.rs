@@ -49,6 +49,15 @@ pub(super) fn notify_fingerprint(
     }
 
     match popover {
+        PopoverKind::ErrorDetails { .. } => {
+            // A notice may belong to another open repository.
+            for repo in &state.repos {
+                hash_merge_repair_state(repo, &mut hasher);
+                state
+                    .worktree_finish_blocks_workdir_mutation(repo.id)
+                    .hash(&mut hasher);
+            }
+        }
         PopoverKind::CloneRepo => match &state.clone {
             None => 0u8.hash(&mut hasher),
             Some(clone) => {
@@ -254,6 +263,13 @@ fn hash_large_file_picker_entries(state: &AppState, repo: &RepoState, hasher: &m
     state.large_file_tools.git_annex.is_not_found().hash(hasher);
     (repo.push_in_flight > 0).hash(hasher);
     (repo.worktree_pull_in_flight > 0).hash(hasher);
+}
+
+fn hash_merge_repair_state(repo: &RepoState, hasher: &mut impl Hasher) {
+    repo.lifetime().hash(hasher);
+    repo.merge_message_rev.hash(hasher);
+    repo.head_commit.hash(hasher);
+    repo.ops_rev.hash(hasher);
 }
 
 fn repo_for_popover<'a>(
@@ -640,6 +656,7 @@ fn hash_repo_for_popover<H: Hasher>(
 
         PopoverKind::HookActivity { .. } => {
             repo.feedback.hook_activity_rev.hash(hasher);
+            hash_merge_repair_state(repo, hasher);
         }
 
         // The parent list arrives from a lookup issued on open, and the

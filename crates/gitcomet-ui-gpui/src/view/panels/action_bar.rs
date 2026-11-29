@@ -1905,6 +1905,31 @@ impl BarItemOwner for ActionBarView {
                                     .font_weight(FontWeight::BOLD)
                                     .child(language.text("MERGING", "合併中")),
                             )
+                            .when(!is_bare, |controls| {
+                                controls.child(
+                                    components::Button::new(
+                                        "review_merge",
+                                        language.text("Review merge", "檢視合併"),
+                                    )
+                                    .style(components::ButtonStyle::Outlined)
+                                    .on_click(theme, cx, |this, _, window, cx| {
+                                        if let Some(repo_id) = this.active_repo_id() {
+                                            let _ = this.root_view.update(cx, |root, cx| {
+                                                root.review_local_changes(repo_id, window, cx);
+                                            });
+                                        }
+                                    })
+                                    .gitcomet_tooltip(
+                                        theme,
+                                        language
+                                            .text(
+                                                "Open changes and the merge commit form",
+                                                "開啟工作區變更與合併提交面板",
+                                            )
+                                            .into(),
+                                    ),
+                                )
+                            })
                             .child(
                                 components::Button::new("abort_merge", merge_abort_label)
                                     .style(components::ButtonStyle::Danger)

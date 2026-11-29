@@ -1,11 +1,11 @@
-//! Generates a commit message for the staged changes through an Orca agent.
+//! Launches Orca chat tasks for commit messages and pending merge repairs.
 //!
 //! The agent is started as a chat with `orca agent launch`, and its reply is
 //! read back with `orca agent read` once the turn is done. The reply is
-//! untrusted text: it only ever fills the commit message input.
+//! untrusted text for the user to review.
 
 use super::orca_dispatcher::{OrcaCliDispatcher, parse_agent_launch, parse_installed_agents};
-use gitcomet_core::worktree_finish::sanitize_assistant_message;
+use gitcomet_core::worktree_finish::{AgentLaunch, sanitize_assistant_message};
 use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,15 +28,17 @@ const MAX_DIFF_BYTES: usize = 100_000;
 #[cfg(windows)]
 const MAX_DIFF_BYTES: usize = 24_000;
 const MAX_MESSAGE_CHARS: usize = 8_000;
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
+pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Reads the staged diff of `workdir`, asks the default Orca agent for a
 /// commit message with `template`, and returns the agent's reply.
 pub fn generate_commit_message(workdir: &Path, template: &str) -> Result<String, String> {
     let diff = read_staged_diff(workdir)?;
     let prompt = build_prompt(template, &diff);
-    OrcaCliDispatcher::new().generate_commit_message(workdir, &prompt, POLL_INTERVAL, REPLY_TIMEOUT)
+    let dispatcher = OrcaCliDispatcher::new();
+    let id = dispatcher.launch_chat(workdir, &prompt)?;
+    dispatcher.read_chat_reply(&id, POLL_INTERVAL, REPLY_TIMEOUT)
 }
 
 fn read_staged_diff(workdir: &Path) -> Result<String, String> {
@@ -128,33 +130,50 @@ pub(crate) fn finished_reply(json: &Value) -> Result<Option<String>, String> {
 }
 
 impl OrcaCliDispatcher {
-    pub(crate) fn generate_commit_message(
-        &self,
-        workdir: &Path,
-        prompt: &str,
-        poll_interval: Duration,
-        timeout: Duration,
-    ) -> Result<String, String> {
+    fn launch_chat(&self, workdir: &Path, prompt: &str) -> Result<String, String> {
         let selector = format!("path:{}", workdir.display());
         let agent = self.default_agent_id(&selector)?;
-        let launch_args = [
+        self.launch_chat_receipt(&selector, &agent, prompt, None)?
+            .session_id
+            .ok_or_else(|| {
+                "Orca 沒有回傳 agent 的 session ID。請在 Orca 確認是否已啟動。".to_string()
+            })
+    }
+
+    pub(super) fn launch_chat_receipt(
+        &self,
+        selector: &str,
+        agent: &str,
+        prompt: &str,
+        retry: Option<&str>,
+    ) -> Result<AgentLaunch, String> {
+        let mut launch_args = [
             "agent",
             "launch",
             "--agent",
-            agent.as_str(),
+            agent,
             "--worktree",
-            selector.as_str(),
+            selector,
             "--surface",
             "chat",
             "--prompt",
             prompt,
             "--json",
         ]
-        .map(str::to_owned);
-        let launch = parse_agent_launch(&self.run_orca(&launch_args)?);
-        let session_id = launch
-            .session_id
-            .ok_or_else(|| "Orca 沒有回傳 agent 的 session ID。".to_string())?;
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(id) = retry {
+            launch_args.extend(["--retry-launch".to_owned(), id.to_owned()]);
+        }
+        Ok(parse_agent_launch(&self.run_orca(&launch_args)?))
+    }
+
+    pub(super) fn read_chat_reply(
+        &self,
+        session_id: &str,
+        poll_interval: Duration,
+        timeout: Duration,
+    ) -> Result<String, String> {
         let read_args = [
             "agent".to_owned(),
             "read".to_owned(),
@@ -166,20 +185,27 @@ impl OrcaCliDispatcher {
         let deadline = Instant::now() + timeout;
         loop {
             std::thread::sleep(poll_interval);
-            if let Some(reply) = finished_reply(&self.run_orca(&read_args)?)? {
+            let reply = self
+                .run_orca(&read_args)
+                .and_then(|json| finished_reply(&json))
+                .map_err(|err| format!("{err} 請在 Orca 查看工作階段 {session_id}。"))?;
+            if let Some(reply) = reply {
                 let message = clean_reply(&reply);
                 if message.is_empty() {
-                    return Err("AI 沒有回傳提交訊息。".to_string());
+                    return Err("AI 沒有回傳內容。".to_string());
                 }
                 return Ok(message);
             }
             if Instant::now() >= deadline {
-                return Err(format!("等待 AI 回覆逾時（{} 秒）。", timeout.as_secs()));
+                return Err(format!(
+                    "等待 AI 回覆逾時（{} 秒）。請在 Orca 查看工作階段 {session_id}。",
+                    timeout.as_secs()
+                ));
             }
         }
     }
 
-    fn default_agent_id(&self, selector: &str) -> Result<String, String> {
+    pub(super) fn default_agent_id(&self, selector: &str) -> Result<String, String> {
         let args = ["agent", "installed", "--worktree", selector, "--json"].map(str::to_owned);
         let agents = parse_installed_agents(&self.run_orca(&args)?);
         agents
@@ -190,7 +216,7 @@ impl OrcaCliDispatcher {
             .ok_or_else(|| "Orca 找不到已安裝的 agent。".to_string())
     }
 
-    fn run_orca(&self, args: &[String]) -> Result<Value, String> {
+    pub(super) fn run_orca(&self, args: &[String]) -> Result<Value, String> {
         self.run_json(args, None).map_err(|err| err.to_string())
     }
 }
@@ -276,13 +302,12 @@ esac
         perms.set_mode(0o755);
         std::fs::set_permissions(&fake_orca, perms).unwrap();
 
-        let message = OrcaCliDispatcher::with_executable(fake_orca)
-            .generate_commit_message(
-                dir.path(),
-                "prompt with $(touch should_not_exist)",
-                Duration::ZERO,
-                Duration::from_secs(5),
-            )
+        let dispatcher = OrcaCliDispatcher::with_executable(fake_orca);
+        let id = dispatcher
+            .launch_chat(dir.path(), "prompt with $(touch should_not_exist)")
+            .expect("launch chat");
+        let message = dispatcher
+            .read_chat_reply(&id, Duration::ZERO, Duration::from_secs(5))
             .expect("generate via fake orca");
         assert_eq!(message, "feat: generated\n\n- body");
         assert!(!dir.path().join("should_not_exist").exists());

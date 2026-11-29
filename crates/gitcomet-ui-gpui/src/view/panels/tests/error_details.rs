@@ -293,6 +293,50 @@ fn unrelated_error_toasts_remain_visible_during_authentication(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn merge_repair_appears_after_refresh_and_survives_log_acknowledgement(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{CommandLogEntry, CommandLogKind, CommandSource};
+    let (view, cx) = open_view(cx);
+    let repo_id = RepoId(9696);
+    let mut repo = opening_repo_state(repo_id, Path::new("/tmp/merge-repair"));
+    repo.open = Loadable::Ready(());
+    repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+    repo.merge_commit_message = Loadable::Ready(None);
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        source: CommandSource::User,
+        kind: CommandLogKind::Merge,
+        time: std::time::SystemTime::now(),
+        ok: false,
+        command: "git merge --ff --no-edit origin/main".into(),
+        summary: "Merge failed:\n\n    base_head mismatch".into(),
+        stdout: "".into(),
+        stderr: "base_head mismatch".into(),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: None,
+        hook_operation_id: None,
+    });
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo.clone(), repo_id));
+    draw_and_drain_test_window(cx);
+    let [(id, _, _)] = errors(cx, &view).try_into().expect("one eligible failure");
+    click(cx, format!("toast_error_show_{id}"));
+    assert!(cx.debug_bounds("merge_repair").is_none());
+
+    repo.feedback_mut().acknowledge(0, 1);
+    repo.merge_commit_message = Loadable::Ready(Some("Merge origin/main".into()));
+    repo.merge_message_rev += 1;
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo.clone(), repo_id));
+    draw_and_drain_test_window(cx);
+    assert!(cx.debug_bounds("merge_repair").is_some());
+    repo.merge_commit_message = Loadable::Ready(None);
+    repo.merge_message_rev += 1;
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo, repo_id));
+    draw_and_drain_test_window(cx);
+    assert!(cx.debug_bounds("merge_repair").is_none());
+}
+
+#[gpui::test]
 fn local_changes_blocking_pull_show_guidance_output_and_a_review_action(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -277,6 +277,22 @@ fn detail(
                 )),
         );
     }
+    if let Some(result) = this.merge_repair_notice_result(notice).map(str::to_owned) {
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(block_heading(
+                    theme,
+                    localized(cx, "AI repair", "AI 修復回覆"),
+                ))
+                .child(code_block(
+                    theme,
+                    text(this, format!("{id}_repair"), result, true, cx),
+                )),
+        );
+    }
     let body_scroll = this.error_details_scroll.clone();
     let body = super::hook_activity::visible_scroll_surface(
         theme,
@@ -293,7 +309,13 @@ fn detail(
         .iter()
         .map(|action| this.diff_renderer.read(cx).error_action_available(action))
         .collect::<Vec<_>>();
-    let mut actions = div().w_full().flex_none().flex().items_center().gap_2();
+    let mut actions = div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2();
     for (ix, (action, available)) in notice.actions.iter().zip(available).enumerate() {
         let action_for_click = action.clone();
         let mut button = components::Button::new(
@@ -318,7 +340,14 @@ fn detail(
         }
         actions = actions.child(button);
     }
-    let copy = notice.details_for_copy();
+    if let Some(button) = this.merge_repair_notice_button(notice, cx) {
+        actions = actions.child(button);
+    }
+    let mut copy = notice.details_for_copy();
+    if let Some(result) = this.merge_repair_notice_result(notice) {
+        copy.push_str("\n\n");
+        copy.push_str(result);
+    }
     actions = actions
         .child(
             components::Button::new(

@@ -21,12 +21,14 @@ const MAX_ASSISTANT_MESSAGE_CHARS: usize = 280;
 #[derive(Clone, Debug, Default)]
 pub struct OrcaCliDispatcher {
     override_executable: Option<PathBuf>,
+    command_timeout: Option<std::time::Duration>,
 }
 
 impl OrcaCliDispatcher {
     pub fn new() -> Self {
         Self {
             override_executable: None,
+            command_timeout: None,
         }
     }
 
@@ -35,7 +37,13 @@ impl OrcaCliDispatcher {
     pub fn with_executable(executable: PathBuf) -> Self {
         Self {
             override_executable: Some(executable),
+            command_timeout: None,
         }
+    }
+
+    pub(super) fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.command_timeout = Some(timeout);
+        self
     }
 
     fn resolve_executable(&self) -> Option<PathBuf> {
@@ -64,10 +72,17 @@ impl OrcaCliDispatcher {
             )));
         };
 
-        let output = Command::new(&exe)
-            .args(args)
-            .output()
-            .map_err(|err| Error::new(ErrorKind::Io(err.kind())))?;
+        let mut command = Command::new(&exe);
+        command.args(args);
+        let output = match self.command_timeout {
+            Some(timeout) => gitcomet_core::process::probe_output(
+                command,
+                timeout,
+                cancellation.unwrap_or(&CancellationToken::new()),
+            ),
+            None => command.output(),
+        }
+        .map_err(|err| Error::new(ErrorKind::Io(err.kind())))?;
 
         if let Some(token) = cancellation {
             token.check_cancelled()?;

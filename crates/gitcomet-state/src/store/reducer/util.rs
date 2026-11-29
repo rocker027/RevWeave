@@ -1188,6 +1188,7 @@ pub(super) fn push_command_log(
         time: inputs.now(),
         ok,
         kind: match command {
+            RepoCommandKind::MergeRef { .. } => CommandLogKind::Merge,
             RepoCommandKind::Pull { .. } | RepoCommandKind::PullBranch { .. } => {
                 CommandLogKind::Pull
             }

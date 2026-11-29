@@ -248,6 +248,21 @@ fn bare_mode_replaces_stale_working_file_surfaces_but_keeps_committed_diffs(
 }
 
 #[gpui::test]
+fn review_merge_opens_commit_panel_even_with_no_file_changes(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = open(cx, Registry::build(Vec::new()).unwrap());
+    let mut next = (*state(RepositoryMode::WorkingTree)).clone();
+    next.repos[0].merge_commit_message = Loadable::Ready(Some("Merge incoming".into()));
+    next.repos[0].merge_message_rev += 1;
+    replace(&view, cx, Arc::new(next));
+    cx.update(|_, app| {
+        view.update(app, |view, cx| view.set_details_collapsed(true, cx));
+    });
+    test_support::redraw(cx);
+    click_debug_selector(cx, "review_merge");
+    cx.update(|_, app| assert!(!view.read(app).details_collapsed));
+}
+
+#[gpui::test]
 fn bare_operation_controls_explain_why_a_stale_merge_or_sequencer_cannot_run(
     cx: &mut gpui::TestAppContext,
 ) {

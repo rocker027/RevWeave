@@ -50,6 +50,7 @@ mod keyboard_shortcuts;
 mod menu_layer;
 mod merge_abort_confirm;
 mod merge_commit_confirm;
+mod merge_repair;
 pub(in crate::view) mod picker_nav;
 mod picker_row_menu;
 mod pull_reconcile_prompt;
@@ -257,6 +258,7 @@ pub(in super::super) struct PopoverHost {
     hook_activity_output_scroll: ScrollHandle,
     /// The error shown in the error details dialog, by its toast id.
     error_details_selected: Option<u64>,
+    merge_repairs: FxHashMap<RepoId, merge_repair::MergeRepair>,
     error_details_text: error_details::TextState,
     error_details_scroll: ScrollHandle,
     error_details_rail_scroll: ScrollHandle,
