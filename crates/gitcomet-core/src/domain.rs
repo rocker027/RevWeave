@@ -860,6 +860,20 @@ pub struct RemoteBranch {
     pub target: CommitId,
 }
 
+/// Identity of a confirmed remote overwrite, captured in the worktree where checkout runs.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RemoteOverwriteContext {
+    pub workdir: PathBuf,
+    pub remote: String,
+    pub branch: String,
+    pub local_branch: String,
+    pub tracking_ref: String,
+    pub head_branch: String,
+    pub head: CommitId,
+    pub local_tip: CommitId,
+    pub remote_tip: CommitId,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileConflictKind {
     BothDeleted,

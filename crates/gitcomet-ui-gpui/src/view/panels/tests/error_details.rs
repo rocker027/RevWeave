@@ -423,3 +423,83 @@ Please commit your changes or stash them before you merge.\nAborting\n";
         );
     });
 }
+
+#[gpui::test]
+fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{
+        CommandLogEntry, CommandLogKind, CommandSource, RemoteOverwriteContext,
+    };
+    let (view, cx) = open_view(cx);
+    let repo_id = RepoId(9697);
+    let mut repo = opening_repo_state(repo_id, Path::new("/tmp/overwrite-source"));
+    repo.open = Loadable::Ready(());
+    repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+    repo.merge_commit_message = Loadable::Ready(None);
+    let context = RemoteOverwriteContext {
+        workdir: "/tmp/overwrite-linked-tree".into(),
+        remote: "origin".into(),
+        branch: "topic".into(),
+        local_branch: "topic".into(),
+        tracking_ref: "refs/remotes/origin/topic".into(),
+        head_branch: "refs/heads/topic".into(),
+        head: CommitId("old".into()),
+        local_tip: CommitId("old".into()),
+        remote_tip: CommitId("new".into()),
+    };
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        source: CommandSource::User,
+        kind: CommandLogKind::RemoteOverwrite(Arc::new(context.clone())),
+        time: std::time::SystemTime::now(),
+        ok: false,
+        command: "Checkout remote branch".into(),
+        summary: "Overwrite failed in reference-transaction hook".into(),
+        stdout: "".into(),
+        stderr: "blocked".into(),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: None,
+        hook_operation_id: None,
+    });
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo, repo_id));
+    draw_and_drain_test_window(cx);
+    let [(id, _, _)] = errors(cx, &view).try_into().expect("one overwrite error");
+    click(cx, format!("toast_error_show_{id}"));
+    assert!(cx.debug_bounds("merge_repair").is_some());
+    assert!(cx.debug_bounds("repair_review_worktree").is_some());
+    assert!(cx.debug_bounds("repair_review").is_none());
+    cx.update(|_, app| {
+        let host = view.read(app).popover_host.clone();
+        host.update(app, |host, cx| {
+            host.receive_overwrite_report_for_test(repo_id, cx)
+        });
+    });
+    draw_and_drain_test_window(cx);
+    assert!(cx.debug_bounds("merge_repair").is_some());
+    assert!(cx.debug_bounds("repair_review").is_some());
+    cx.update(|_, app| {
+        let root = view.read(app);
+        assert!(root.store.snapshot().branch_exists_prompt.is_none());
+        let result = root
+            .popover_host
+            .read(app)
+            .error_details_text_for_test(&format!("{id}_repair"))
+            .unwrap();
+        assert_eq!(result.read(app).text().to_string(), "Verified hook repair");
+    });
+    click(cx, "repair_review");
+    crate::view::test_support::drain_store_worker(&view, cx);
+    cx.update(|_, app| {
+        let state = view.read(app).store.snapshot();
+        assert_eq!(
+            state.branch_exists_prompt.as_ref(),
+            Some(
+                &gitcomet_state::model::BranchExistsPromptState::for_remote_overwrite(
+                    repo_id,
+                    Arc::new(context)
+                )
+            )
+        );
+    });
+}

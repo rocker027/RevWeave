@@ -416,6 +416,33 @@ fn trace2_monitor_finish_and_drop_drain_the_final_unterminated_event() {
 }
 
 #[test]
+fn remote_overwrite_refusal_requires_a_veto_capable_reference_hook_phase() {
+    for (name, phase, exit_code, rejected) in [
+        ("reference-transaction", "preparing", 1, true),
+        ("reference-transaction", "prepared", 1, true),
+        ("reference-transaction", "prepared", 0, false),
+        ("reference-transaction", "committed", 1, false),
+        ("reference-transaction", "aborted", 1, false),
+        ("post-checkout", "prepared", 1, false),
+    ] {
+        let context = GitOperationContext::new("checkout", |_, _| {});
+        let mut hooks = Default::default();
+        for event in [
+            serde_json::json!({"event":"child_start", "sid":"git", "child_id":1,
+                "child_class":"hook", "hook_name":name, "argv":[name, phase]}),
+            serde_json::json!({"event":"child_exit", "sid":"git", "child_id":1, "code":exit_code}),
+        ] {
+            super::trace2::apply_trace2_event(&event, &context, &mut hooks);
+        }
+        assert_eq!(
+            context.ref_transaction_rejected(),
+            rejected,
+            "{name} {phase} {exit_code}"
+        );
+    }
+}
+
+#[test]
 fn operation_context_reports_real_hooks_output_and_exit_codes() {
     let repo = tempfile::tempdir().expect("create test repository");
     git_success(repo.path(), &["init", "--quiet"]);

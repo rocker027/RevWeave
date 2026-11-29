@@ -1881,6 +1881,9 @@ impl PopoverHost {
             self.explain_working_tree_required(cx);
             return;
         }
+        if let PopoverKind::MergeRepair { repo_id } = &kind {
+            self.invalidate_merge_panel_check(*repo_id);
+        }
         self.focus_return = focus_return;
         self.markdown_image_approval = markdown_image_approval;
         self.discard_confirm_source = match &kind {

@@ -89,6 +89,25 @@ pub(super) fn panel(
                     .to_owned(),
             )
         }
+        BranchExistsPromptOperation::RetryRemoteOverwrite(context) => (
+            format!("{target} ({})", context.remote_tip).into(),
+            true,
+            language.text("Overwrite and checkout", "覆寫並切換"),
+            match language {
+                Language::English => format!(
+                    "In {}, move '{name}' from {} to {}, set its upstream to {target}, and check it out.",
+                    context.workdir.display(),
+                    context.local_tip,
+                    context.remote_tip
+                ),
+                Language::TraditionalChinese => format!(
+                    "在 {} 將「{name}」從 {} 移至 {}，設定上游為 {target}，並切換到該分支。",
+                    context.workdir.display(),
+                    context.local_tip,
+                    context.remote_tip
+                ),
+            },
+        ),
         BranchExistsPromptOperation::RenameBranch { old_name } => (
             format!(
                 "{} {old_name} → {name}",

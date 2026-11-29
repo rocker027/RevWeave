@@ -1122,6 +1122,9 @@ fn finish_repo_action(
             }
             RepoActionCompletion::ExpectedNoop => {}
             RepoActionCompletion::Failed(e) => {
+                if action == RepoActionKind::CheckoutRemoteBranch {
+                    super::util::log_remote_overwrite_refusal(inputs, repo_state, &e);
+                }
                 repo_state.feedback_mut().last_error = Some(e.to_string());
                 push_diagnostic(inputs, repo_state, DiagnosticKind::Error, e.to_string());
             }

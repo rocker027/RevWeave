@@ -448,6 +448,7 @@ pub struct FilesystemState {
 pub enum BranchExistsPromptOperation {
     CreateBranch,
     CheckoutRemoteBranch { remote: String, branch: String },
+    RetryRemoteOverwrite(Arc<super::RemoteOverwriteContext>),
     RenameBranch { old_name: String },
 }
 
@@ -476,6 +477,20 @@ pub struct BranchExistsPromptState {
     pub name: String,
     pub target: String,
     pub operation: BranchExistsPromptOperation,
+}
+
+impl BranchExistsPromptState {
+    pub fn for_remote_overwrite(
+        repo_id: RepoId,
+        context: Arc<super::RemoteOverwriteContext>,
+    ) -> Self {
+        Self {
+            repo_id,
+            name: context.local_branch.clone(),
+            target: format!("{}/{}", context.remote, context.branch),
+            operation: BranchExistsPromptOperation::RetryRemoteOverwrite(context),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

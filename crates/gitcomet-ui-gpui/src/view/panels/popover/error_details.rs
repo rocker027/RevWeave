@@ -20,7 +20,7 @@ impl TextState {
     }
 }
 
-fn text(
+pub(super) fn text(
     this: &mut PopoverHost,
     key: impl Into<String>,
     value: impl Into<SharedString>,
@@ -340,9 +340,7 @@ fn detail(
         }
         actions = actions.child(button);
     }
-    if let Some(button) = this.merge_repair_notice_button(notice, cx) {
-        actions = actions.child(button);
-    }
+    actions = actions.children(this.repair_notice_actions(notice, cx));
     let mut copy = notice.details_for_copy();
     if let Some(result) = this.merge_repair_notice_result(notice) {
         copy.push_str("\n\n");

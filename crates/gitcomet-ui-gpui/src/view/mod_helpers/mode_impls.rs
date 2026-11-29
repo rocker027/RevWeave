@@ -296,6 +296,9 @@ pub(crate) enum PopoverKind {
         repo_id: RepoId,
         commit_id: CommitId,
     },
+    MergeRepair {
+        repo_id: RepoId,
+    },
     MergeAbortConfirm {
         repo_id: RepoId,
     },

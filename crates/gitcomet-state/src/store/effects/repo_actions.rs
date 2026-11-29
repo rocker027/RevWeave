@@ -401,7 +401,7 @@ pub(super) fn schedule_checkout_remote_branch(
             send_refresh_branches_on_success,
             repo_action_finished(RepoActionKind::CheckoutRemoteBranch),
         ),
-        CheckoutRemoteBranchMode::Overwrite => {
+        CheckoutRemoteBranchMode::Overwrite | CheckoutRemoteBranchMode::OverwriteIfUnchanged(_) => {
             let target = local_branch.clone();
             schedule_branch_action(
                 executor,

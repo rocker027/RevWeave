@@ -263,6 +263,42 @@ fn review_merge_opens_commit_panel_even_with_no_file_changes(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn merge_repair_toolbar_opens_after_reopening_a_pending_merge(cx: &mut gpui::TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| crate::test_support::git(root, args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "core.hooksPath", "empty-hooks"]);
+    git(&["commit", "--allow-empty", "-qm", "base"]);
+    git(&["checkout", "-qb", "incoming"]);
+    git(&["commit", "--allow-empty", "-qm", "incoming"]);
+    git(&["checkout", "-q", "main"]);
+    git(&["merge", "--no-ff", "--no-commit", "incoming"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let (view, cx) = open(cx, Registry::build(Vec::new()).unwrap());
+    let mut next = (*state(RepositoryMode::WorkingTree)).clone();
+    let repo = &mut next.repos[0];
+    repo.spec.workdir = root.to_owned();
+    repo.head_branch = Loadable::Ready("main".into());
+    repo.head_commit = Some(CommitId(String::from_utf8(head).unwrap().trim().into()));
+    repo.merge_commit_message = Loadable::Ready(Some("Merge incoming".into()));
+    repo.merge_message_rev += 1;
+    replace(&view, cx, Arc::new(next));
+    click_debug_selector(cx, "open_merge_repair");
+    cx.update(|_, app| {
+        assert!(matches!(
+            test_support::popover_kind(view.read(app), app),
+            Some(PopoverKind::MergeRepair { repo_id: RepoId(1) })
+        ));
+    });
+    assert!(cx.debug_bounds("merge_repair").is_some());
+}
+
+#[gpui::test]
 fn bare_operation_controls_explain_why_a_stale_merge_or_sequencer_cannot_run(
     cx: &mut gpui::TestAppContext,
 ) {

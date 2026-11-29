@@ -5,7 +5,9 @@ use crate::util::{
     git_workdir_cmd_for, path_buf_from_git_bytes, run_git_raw_output, run_git_simple,
     run_git_simple_with_paths, validate_hex_commit_id, validate_ref_like_arg,
 };
-use gitcomet_core::domain::{CommitId, FileStatusKind, StashEntry, Upstream};
+use gitcomet_core::domain::{
+    CommitId, FileStatusKind, RemoteOverwriteContext, StashEntry, Upstream,
+};
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::path_utils::{canonicalize_or_original, symlink_free_write_target};
 use gitcomet_core::services::{CheckoutRemoteBranchMode, CommitOperationOutcome, GitHooks, Result};
@@ -809,17 +811,87 @@ impl GixRepo {
             branch: branch.to_string(),
         };
         let tracking_ref = self.live_tracking_ref(&upstream, "git checkout --track")?;
+        let capture = || self.remote_overwrite_context(&upstream, local_branch, &tracking_ref);
+        let context = match &mode {
+            CheckoutRemoteBranchMode::Create => None,
+            CheckoutRemoteBranchMode::Overwrite => capture(),
+            CheckoutRemoteBranchMode::OverwriteIfUnchanged(expected) => {
+                if crate::refs::operation_state(&self.reopen_repo()?)?.is_some() {
+                    return Err(Error::new(ErrorKind::Backend(
+                        "Finish the active Git operation before retrying the overwrite.".into(),
+                    )));
+                }
+                let current = capture();
+                if current.as_ref() != Some(expected.as_ref()) {
+                    return Err(Error::new(ErrorKind::Backend(
+                        "The worktree or branch tips changed since the overwrite was reviewed. Select the remote branch again.".into(),
+                    )));
+                }
+                current
+            }
+        };
 
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("checkout")
             .arg("--track")
             .arg(match mode {
                 CheckoutRemoteBranchMode::Create => "-b",
-                CheckoutRemoteBranchMode::Overwrite => "-B",
+                CheckoutRemoteBranchMode::Overwrite
+                | CheckoutRemoteBranchMode::OverwriteIfUnchanged(_) => "-B",
             })
             .arg(local_branch)
-            .arg(tracking_ref);
-        run_git_simple(cmd, "git checkout --track")
+            .arg(&tracking_ref);
+        run_git_simple(cmd, "git checkout --track").map_err(|error| {
+            // Git may reset the local ref before a second ref transaction
+            // switches HEAD. In that case review the actual pinned local tip.
+            if gitcomet_core::git_operation::current()
+                .is_some_and(|op| op.ref_transaction_rejected())
+                && let Some(mut before) = context
+                && let Some(after) = capture()
+            {
+                if before.head_branch != before.local_branch && after.local_tip == before.remote_tip
+                {
+                    before.local_tip = before.remote_tip.clone();
+                }
+                if after == before {
+                    return error.with_remote_overwrite(after);
+                }
+            }
+            error
+        })
+    }
+
+    fn remote_overwrite_context(
+        &self,
+        upstream: &Upstream,
+        local_branch: &str,
+        tracking_ref: &str,
+    ) -> Option<RemoteOverwriteContext> {
+        let repo = self.reopen_repo().ok()?;
+        let refs = crate::refs::view(&repo).ok()?;
+        let tip = |name: &str| {
+            let mut reference = refs.find(name).ok()??;
+            Some(CommitId(super::oid_to_arc_str(
+                &reference.peel_to_id().ok()?,
+            )))
+        };
+        let (head_branch, head) = match refs.head_state().ok()? {
+            crate::refs::HeadState::Symbolic { name, id } => {
+                (name.shorten().to_str_lossy().into_owned(), id?)
+            }
+            crate::refs::HeadState::Detached(id) => ("HEAD".to_owned(), id),
+        };
+        Some(RemoteOverwriteContext {
+            workdir: self.spec.workdir.clone(),
+            remote: upstream.remote.clone(),
+            branch: upstream.branch.clone(),
+            local_branch: local_branch.to_owned(),
+            tracking_ref: tracking_ref.to_owned(),
+            head_branch,
+            head: CommitId(super::oid_to_arc_str(&head)),
+            local_tip: tip(&local_branch_ref_name(local_branch))?,
+            remote_tip: tip(tracking_ref)?,
+        })
     }
 
     /// The one remote-tracking ref of `upstream` that exists; `command` labels the failure.

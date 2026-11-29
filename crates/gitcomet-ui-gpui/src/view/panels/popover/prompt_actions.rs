@@ -265,6 +265,7 @@ impl PopoverHost {
             PopoverKind::MergeCommitConfirm { repo_id, commit_id } => {
                 merge_commit_confirm::panel(self, repo_id, commit_id, cx)
             }
+            PopoverKind::MergeRepair { repo_id } => merge_repair::panel(self, repo_id, cx),
             PopoverKind::MergeAbortConfirm { repo_id } => {
                 merge_abort_confirm::panel(self, repo_id, cx)
             }

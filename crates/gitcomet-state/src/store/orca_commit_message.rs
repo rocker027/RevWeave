@@ -129,6 +129,41 @@ pub(crate) fn finished_reply(json: &Value) -> Result<Option<String>, String> {
         .map(ToOwned::to_owned))
 }
 
+// A send receipt acknowledges mail delivery, while agent read can still expose
+// the previous finished turn. Accept only the report that follows our message
+// or explicitly echoes its receipt when earlier transcript entries were trimmed.
+fn fresh_repair_reply(json: &Value, marker: &str) -> Result<Option<String>, String> {
+    let Some(entries) = json.pointer("/result/entries").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let mut saw_prompt = false;
+    let mut saw_report = false;
+    for entry in entries {
+        if entry.get("kind").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let has_marker = entry
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains(marker));
+        match entry.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                saw_prompt = has_marker;
+                saw_report = false;
+            }
+            Some("assistant") => saw_report = saw_prompt || has_marker,
+            _ => {}
+        }
+    }
+    if saw_prompt || saw_report {
+        let reply = finished_reply(json)?;
+        if saw_report {
+            return Ok(reply.map(|text| text.replace(marker, "").trim().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 impl OrcaCliDispatcher {
     fn launch_chat(&self, workdir: &Path, prompt: &str) -> Result<String, String> {
         let selector = format!("path:{}", workdir.display());
@@ -174,6 +209,16 @@ impl OrcaCliDispatcher {
         poll_interval: Duration,
         timeout: Duration,
     ) -> Result<String, String> {
+        self.read_repair_turn(session_id, poll_interval, timeout, None)
+    }
+
+    pub(super) fn read_repair_turn(
+        &self,
+        session_id: &str,
+        poll_interval: Duration,
+        timeout: Duration,
+        marker: Option<&str>,
+    ) -> Result<String, String> {
         let read_args = [
             "agent".to_owned(),
             "read".to_owned(),
@@ -187,7 +232,12 @@ impl OrcaCliDispatcher {
             std::thread::sleep(poll_interval);
             let reply = self
                 .run_orca(&read_args)
-                .and_then(|json| finished_reply(&json))
+                .and_then(|json| {
+                    if let Some(marker) = marker {
+                        return fresh_repair_reply(&json, marker);
+                    }
+                    finished_reply(&json)
+                })
                 .map_err(|err| format!("{err} 請在 Orca 查看工作階段 {session_id}。"))?;
             if let Some(reply) = reply {
                 let message = clean_reply(&reply);

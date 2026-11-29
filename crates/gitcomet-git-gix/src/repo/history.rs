@@ -1518,7 +1518,10 @@ impl GixRepo {
         if crate::refs::operation_state(&self.repo())? != Some(gix::state::InProgress::Merge) {
             return Ok(None);
         }
-        self.commit_message_template_impl()
+        // An empty or missing draft still leaves the merge waiting for a commit.
+        Ok(Some(
+            self.commit_message_template_impl()?.unwrap_or_default(),
+        ))
     }
 
     /// MERGE_MSG without its comment lines: the message git prepared for the

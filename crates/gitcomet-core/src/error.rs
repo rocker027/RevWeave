@@ -87,6 +87,13 @@ impl Error {
     pub fn context(&self) -> Option<&ErrorContext> {
         self.data.context.as_ref()
     }
+
+    pub fn with_remote_overwrite(mut self, context: crate::domain::RemoteOverwriteContext) -> Self {
+        if let ErrorKind::Git(failure) = &mut Arc::make_mut(&mut self.data).kind {
+            failure.extras_mut().remote_overwrite = Some(Arc::new(context));
+        }
+        self
+    }
 }
 
 impl From<std::io::Error> for Error {
@@ -195,6 +202,7 @@ pub struct GitFailure {
 struct GitFailureExtras {
     apply_file_change_retry: Option<crate::domain::ApplyFileChangeRetry>,
     auth_outcome: Option<crate::auth::AuthOutcome>,
+    remote_overwrite: Option<Arc<crate::domain::RemoteOverwriteContext>>,
 }
 
 impl GitFailure {
@@ -265,6 +273,10 @@ impl GitFailure {
 
     pub fn apply_file_change_retry(&self) -> Option<&crate::domain::ApplyFileChangeRetry> {
         self.extras.as_ref()?.apply_file_change_retry.as_ref()
+    }
+
+    pub fn remote_overwrite(&self) -> Option<&Arc<crate::domain::RemoteOverwriteContext>> {
+        self.extras.as_ref()?.remote_overwrite.as_ref()
     }
 }
 

@@ -713,7 +713,7 @@ fn operation_detail(
         .flex_wrap()
         .items_center()
         .gap_2()
-        .children(this.merge_repair_button(repo_id, operation_id, cx))
+        .children(this.repair_operation_actions(repo_id, operation_id, cx))
         .child(
             components::Button::new(
                 format!("hook_activity_copy_{}", operation_id.0),

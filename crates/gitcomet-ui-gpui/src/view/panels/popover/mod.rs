@@ -258,7 +258,7 @@ pub(in super::super) struct PopoverHost {
     hook_activity_output_scroll: ScrollHandle,
     /// The error shown in the error details dialog, by its toast id.
     error_details_selected: Option<u64>,
-    merge_repairs: FxHashMap<RepoId, merge_repair::MergeRepair>,
+    merge_repairs: FxHashMap<(RepoId, merge_repair::RepairKind), merge_repair::MergeRepair>,
     error_details_text: error_details::TextState,
     error_details_scroll: ScrollHandle,
     error_details_rail_scroll: ScrollHandle,
@@ -752,6 +752,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
             | PopoverKind::RevertCommitConfirm { .. }
             | PopoverKind::ApplyFileChangeConfirm { .. }
             | PopoverKind::MergeCommitConfirm { .. }
+            | PopoverKind::MergeRepair { .. }
             | PopoverKind::MergeAbortConfirm { .. }
             | PopoverKind::RebaseOntoConfirm { .. }
             | PopoverKind::RebaseReword { .. }
@@ -1117,6 +1118,7 @@ fn popover_anchor_corner(kind: &PopoverKind) -> Anchor {
         | PopoverKind::RevertCommitConfirm { .. }
         | PopoverKind::ApplyFileChangeConfirm { .. }
         | PopoverKind::MergeCommitConfirm { .. }
+        | PopoverKind::MergeRepair { .. }
         | PopoverKind::MergeAbortConfirm { .. }
         | PopoverKind::BranchExistsPrompt { .. }
         | PopoverKind::FilesystemConflict(_)
@@ -1218,6 +1220,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         PopoverKind::BranchExistsPrompt { .. } | PopoverKind::FilesystemConflict(_) => {
             Some(DIALOG_540_WIDTH)
         }
+        PopoverKind::MergeRepair { .. } => Some(DIALOG_540_WIDTH),
         PopoverKind::MergeAbortConfirm { .. } => Some(DIALOG_360_WIDTH),
         PopoverKind::Repo {
             kind:

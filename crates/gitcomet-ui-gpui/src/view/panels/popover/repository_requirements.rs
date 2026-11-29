@@ -18,6 +18,7 @@ impl PopoverKind {
             | Self::RevertCommitConfirm { repo_id, .. }
             | Self::ApplyFileChangeConfirm { repo_id, .. }
             | Self::MergeCommitConfirm { repo_id, .. }
+            | Self::MergeRepair { repo_id }
             | Self::MergeAbortConfirm { repo_id }
             | Self::DiscardChangesConfirm { repo_id, .. }
             | Self::DiscardLinesConfirm { repo_id, .. }
@@ -42,6 +43,7 @@ impl PopoverKind {
                 repo_id, operation, ..
             } => match operation {
                 BranchExistsPromptOperation::CreateBranch
+                | BranchExistsPromptOperation::RetryRemoteOverwrite(_)
                 | BranchExistsPromptOperation::CheckoutRemoteBranch { .. } => Some(*repo_id),
                 BranchExistsPromptOperation::RenameBranch { .. } => None,
             },

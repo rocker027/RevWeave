@@ -55,6 +55,15 @@ pub(super) fn resolve(
                         CheckoutRemoteBranchMode::Overwrite,
                     )
                 }
+                BranchExistsPromptOperation::RetryRemoteOverwrite(context) => {
+                    actions_emit_effects::checkout_remote_branch(
+                        prompt.repo_id,
+                        context.remote.clone(),
+                        context.branch.clone(),
+                        context.local_branch.clone(),
+                        CheckoutRemoteBranchMode::OverwriteIfUnchanged(context),
+                    )
+                }
                 BranchExistsPromptOperation::RenameBranch { old_name } => {
                     actions_emit_effects::rename_branch(prompt.repo_id, old_name, prompt.name, true)
                 }

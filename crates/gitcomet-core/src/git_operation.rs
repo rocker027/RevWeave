@@ -8,7 +8,7 @@
 use crate::services::CancellationToken;
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -98,6 +98,7 @@ struct GitOperationInner {
     id: GitOperationId,
     label: Arc<str>,
     cancellation: CancellationToken,
+    ref_transaction_rejected: AtomicBool,
     sink: Arc<EventSink>,
 }
 
@@ -144,6 +145,7 @@ impl GitOperationContext {
                 id,
                 label: label.into(),
                 cancellation,
+                ref_transaction_rejected: AtomicBool::new(false),
                 sink: Arc::new(sink),
             }),
         }
@@ -167,6 +169,17 @@ impl GitOperationContext {
 
     pub fn emit(&self, event: GitOperationEvent) {
         (self.inner.sink)(self.id(), event);
+    }
+
+    /// A nonzero exit in a veto-capable phase of the reference-transaction hook.
+    pub fn record_ref_transaction_rejection(&self) {
+        self.inner
+            .ref_transaction_rejected
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub fn ref_transaction_rejected(&self) -> bool {
+        self.inner.ref_transaction_rejected.load(Ordering::Relaxed)
     }
 }
 

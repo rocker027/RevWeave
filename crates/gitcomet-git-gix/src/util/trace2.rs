@@ -240,6 +240,7 @@ pub(super) struct TracedHook {
     pub(super) id: HookExecutionId,
     pub(super) name: String,
     pub(super) started: Instant,
+    can_reject_refs: bool,
 }
 
 pub(super) fn trace2_tail_loop(
@@ -336,6 +337,15 @@ pub(super) fn apply_trace2_event(
                     id: id.clone(),
                     name: name.to_string(),
                     started: Instant::now(),
+                    can_reject_refs: name == "reference-transaction"
+                        && matches!(
+                            value
+                                .get("argv")
+                                .and_then(serde_json::Value::as_array)
+                                .and_then(|argv| argv.last())
+                                .and_then(serde_json::Value::as_str),
+                            Some("prepared" | "preparing")
+                        ),
                 },
             );
             context.emit(GitOperationEvent::HookStarted {
@@ -357,6 +367,9 @@ pub(super) fn apply_trace2_event(
                 .get("code")
                 .and_then(serde_json::Value::as_i64)
                 .and_then(|code| i32::try_from(code).ok());
+            if hook.can_reject_refs && exit_code.is_some_and(|code| code != 0) {
+                context.record_ref_transaction_rejection();
+            }
             context.emit(GitOperationEvent::HookFinished {
                 id: hook.id,
                 name: hook.name,

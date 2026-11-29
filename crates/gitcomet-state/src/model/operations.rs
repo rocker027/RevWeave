@@ -1,6 +1,7 @@
 //! Git operations in progress or awaiting follow-up: clone, commands, hooks.
 
 use super::Loadable;
+pub use gitcomet_core::domain::RemoteOverwriteContext;
 use gitcomet_core::git_operation::{GitOperationId, GitOutputStream, HookExecutionId};
 use gitcomet_core::services::{ForcePushLease, InteractiveRebaseEntry};
 use std::collections::VecDeque;
@@ -86,10 +87,11 @@ pub struct CommandLogEntry {
     pub hook_operation_id: Option<GitOperationId>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandLogKind {
     Merge,
     Pull,
+    RemoteOverwrite(Arc<RemoteOverwriteContext>),
     Other,
 }
 

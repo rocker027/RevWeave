@@ -739,6 +739,15 @@ fn merge_commit_message_is_available_during_conflict() {
         "expected message to be cleaned, got: {msg}"
     );
 
+    std::fs::remove_file(repo.join(".git/MERGE_MSG")).unwrap();
+    assert_eq!(
+        opened
+            .merge_commit_message(&gitcomet_core::services::CancellationToken::new())
+            .unwrap()
+            .as_deref(),
+        Some(""),
+        "the GUI still needs to offer merge recovery when the draft is missing"
+    );
     run_git(repo, &["merge", "--abort"]);
     assert!(
         opened

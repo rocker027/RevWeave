@@ -46,6 +46,16 @@ impl OrcaCliDispatcher {
         self
     }
 
+    pub(super) fn has_sender_identity(&self) -> bool {
+        #[cfg(test)]
+        if self.override_executable.is_some() {
+            return true;
+        }
+        ["ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
+    }
+
     fn resolve_executable(&self) -> Option<PathBuf> {
         if let Some(path) = &self.override_executable {
             return path.is_file().then(|| path.clone());
@@ -97,6 +107,21 @@ impl OrcaCliDispatcher {
                 let mut msg = extract_error_message(&parsed)
                     .or_else(|| (!stderr.is_empty()).then_some(stderr))
                     .unwrap_or_else(|| "Orca command returned ok=false".to_string());
+                if args.get(1).is_some_and(|arg| arg == "send") {
+                    if parsed.pointer("/error/code").and_then(Value::as_str)
+                        == Some("no_active_sender_terminal")
+                    {
+                        msg.insert_str(0, "[no_active_sender_terminal] ");
+                    }
+                    if let Some(id) = parsed
+                        .pointer("/error/data/orchestrationRequestId")
+                        .and_then(Value::as_str)
+                        && uuid::Uuid::parse_str(id).is_ok()
+                        && !msg.contains("--retry-request")
+                    {
+                        msg.push_str(&format!(" (--retry-request {id})"));
+                    }
+                }
                 if let Some(op_id) = err_op_id
                     && !msg.contains("--retry-launch")
                 {

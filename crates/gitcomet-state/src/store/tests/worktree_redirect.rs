@@ -99,6 +99,201 @@ fn assert_no_error_diagnostics(store: &AppStore, repo_id: RepoId) {
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
+#[cfg(unix)]
+fn install_overwrite_validator(repo: &Path, script: &str) {
+    let hooks = repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    run_git(repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    gitcomet_core::test_support::script::install_hook(repo, "reference-transaction", script);
+    run_git(repo, &["remote", "add", "origin", "."]);
+    run_git(
+        repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/custom/*",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_overwrite_hook_repair_keeps_linked_worktree_and_requires_new_confirmation() {
+    use crate::model::{BranchExistsPromptState, CommandLogKind};
+    use crate::msg::BranchExistsChoice;
+    use gitcomet_core::services::CheckoutRemoteBranchMode;
+
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    let tracking_ref = "refs/remotes/custom/incoming";
+    run_git(&origin, &["update-ref", tracking_ref, "main"]);
+    let old = git_output(&linked, &["rev-parse", "HEAD"]);
+    let target = git_output(&origin, &["rev-parse", "HEAD"]);
+    let validator = origin.join(".git/validator-result");
+    fs::write(&validator, "invalid\n").unwrap();
+    install_overwrite_validator(
+        &origin,
+        r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+if ! grep -qx valid "$(git rev-parse --git-common-dir)/validator-result"; then
+    echo 'validator refused operation' >&2
+    exit 1
+fi
+"#,
+    );
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    let repo_id = open_repo_and_wait(&store, &origin);
+    let checkout = |local: &str, mode| Msg::CheckoutRemoteBranch {
+        repo_id,
+        remote: "origin".into(),
+        branch: "incoming".into(),
+        local_branch: local.into(),
+        mode,
+    };
+    // The same hook and diagnostic during an ordinary tracking checkout have no overwrite intent.
+    store.dispatch(checkout("new-local", CheckoutRemoteBranchMode::Create));
+    wait_until("ordinary checkout refusal", || {
+        store.snapshot().repos[0]
+            .feedback
+            .hook_activity
+            .iter()
+            .any(|op| {
+                !op.status.is_active()
+                    && op.combined_output().contains("validator refused operation")
+            })
+    });
+    assert!(
+        store.snapshot().repos[0]
+            .feedback
+            .command_log
+            .iter()
+            .all(|entry| !matches!(entry.kind, CommandLogKind::RemoteOverwrite(_)))
+    );
+
+    store.dispatch(checkout("feature", CheckoutRemoteBranchMode::Overwrite));
+    let receipt = || {
+        store.snapshot().repos[0]
+            .feedback
+            .command_log
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                CommandLogKind::RemoteOverwrite(context) => {
+                    assert!(entry.stderr.contains("validator refused operation"));
+                    assert!(entry.hook_operation_id.is_some());
+                    Some(Arc::clone(context))
+                }
+                _ => None,
+            })
+    };
+    wait_until("redirected overwrite refusal", || receipt().is_some());
+    let context = receipt().unwrap();
+    assert_eq!(context.workdir, linked);
+    assert_eq!(context.tracking_ref, tracking_ref);
+    assert_eq!(context.head_branch, "feature");
+    assert_eq!(context.local_tip.as_ref(), old);
+    assert_eq!(context.head.as_ref(), old);
+    assert_eq!(context.remote_tip.as_ref(), target);
+    fs::write(&validator, "valid\n").unwrap();
+    let prompt = BranchExistsPromptState::for_remote_overwrite(repo_id, context);
+    let review = || {
+        store.dispatch(Msg::ShowBranchExistsPrompt {
+            prompt: prompt.clone(),
+        });
+        wait_until("overwrite confirmation", || {
+            store.snapshot().branch_exists_prompt.as_ref() == Some(&prompt)
+        });
+    };
+    review();
+    assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), old);
+    run_git(&origin, &["update-ref", tracking_ref, &old]);
+    let confirm = || {
+        store.dispatch(Msg::ResolveBranchExistsPrompt {
+            prompt: prompt.clone(),
+            choice: BranchExistsChoice::OverwriteAndCheckout,
+        })
+    };
+    confirm();
+    wait_until("stale overwrite receipt to be refused", || {
+        store.snapshot().repos[0]
+            .feedback
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("branch tips changed"))
+    });
+    assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), old);
+    run_git(&origin, &["update-ref", tracking_ref, &target]);
+    review();
+    confirm();
+    wait_for_active_tab(&store, &linked);
+    assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), target);
+    assert_eq!(
+        git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
+        "main"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_overwrite_hook_repair_pins_partial_checkout_after_only_head_switch_was_refused() {
+    use crate::model::CommandLogKind;
+    use gitcomet_core::services::CheckoutRemoteBranchMode;
+
+    let (_dir, origin, _) = repo_with_linked_worktree();
+    run_git(&origin, &["branch", "destination", "feature"]);
+    let tracking_ref = "refs/remotes/custom/incoming";
+    run_git(&origin, &["update-ref", tracking_ref, "main"]);
+    install_overwrite_validator(
+        &origin,
+        r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+    if [ "$ref" = HEAD ]; then
+        echo 'validator refused HEAD' >&2
+        exit 1
+    fi
+done
+"#,
+    );
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    let repo_id = open_repo_and_wait(&store, &origin);
+    store.dispatch(Msg::CheckoutRemoteBranch {
+        repo_id,
+        remote: "origin".into(),
+        branch: "incoming".into(),
+        local_branch: "destination".into(),
+        mode: CheckoutRemoteBranchMode::Overwrite,
+    });
+    wait_until("hook refusal after moving destination branch", || {
+        store.snapshot().repos[0]
+            .feedback
+            .command_log
+            .iter()
+            .any(|entry| matches!(entry.kind, CommandLogKind::RemoteOverwrite(_)))
+    });
+    let snapshot = store.snapshot();
+    let context = snapshot.repos[0]
+        .feedback
+        .command_log
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            CommandLogKind::RemoteOverwrite(context) => Some(context),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(context.workdir, origin);
+    assert_eq!(context.head_branch, "main");
+    assert_eq!(
+        git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
+        "main"
+    );
+    assert_eq!(
+        context.local_tip.as_ref(),
+        git_output(&origin, &["rev-parse", "destination"])
+    );
+    assert_eq!(context.local_tip, context.remote_tip);
+}
+
 #[test]
 fn checkout_of_branch_held_by_linked_worktree_opens_that_worktree_tab() {
     let (_dir, repo, worktree) = repo_with_linked_worktree();

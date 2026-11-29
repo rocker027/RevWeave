@@ -1247,6 +1247,36 @@ pub(super) fn push_action_log(
     repo_state.feedback_mut().push_command_result(entry);
 }
 
+pub(super) fn log_remote_overwrite_refusal(
+    inputs: &ReducerInputs,
+    repo: &mut RepoState,
+    error: &Error,
+) {
+    let ErrorKind::Git(failure) = error.kind() else {
+        return;
+    };
+    let Some(context) = failure.remote_overwrite() else {
+        return;
+    };
+    let Some(id) = repo.feedback.command_log_operation_id else {
+        return;
+    };
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        source: crate::model::CommandSource::User,
+        time: inputs.now(),
+        ok: false,
+        kind: CommandLogKind::RemoteOverwrite(Arc::clone(context)),
+        command: "Overwrite and checkout".into(),
+        summary: format_error_for_user(error),
+        stdout: command_log_text(&String::from_utf8_lossy(failure.stdout())),
+        stderr: command_log_text(&String::from_utf8_lossy(failure.stderr())),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: Some(failure.id()),
+        hook_operation_id: Some(id),
+    });
+}
+
 /// Nested command completion already carries its exact reporting owner. Mark
 /// that attempt before the outer operation finishes, without consulting the
 /// currently visible prompt or affecting another operation's feedback.

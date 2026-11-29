@@ -340,6 +340,7 @@ fn repo_for_popover<'a>(
         | PopoverKind::ApplyFileChangeConfirm { repo_id, .. }
         | PopoverKind::RevertCommitConfirm { repo_id, .. }
         | PopoverKind::MergeCommitConfirm { repo_id, .. }
+        | PopoverKind::MergeRepair { repo_id }
         | PopoverKind::MergeAbortConfirm { repo_id }
         | PopoverKind::BranchExistsPrompt { repo_id, .. }
         | PopoverKind::ForceDeleteBranchConfirm(gitcomet_state::model::ForceDeleteBranchPrompt {
@@ -601,7 +602,7 @@ fn hash_repo_for_popover<H: Hasher>(
             repo.id.hash(hasher);
         }
 
-        PopoverKind::CommitOptionsMenu { .. } => {
+        PopoverKind::CommitOptionsMenu { .. } | PopoverKind::MergeRepair { .. } => {
             repo.log_rev.hash(hasher);
             repo.ops_rev.hash(hasher);
             repo.merge_message_rev.hash(hasher);
@@ -1308,7 +1309,7 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
             session_seq.hash(hasher);
             context.hash(hasher);
         }
-        PopoverKind::MergeAbortConfirm { repo_id } => {
+        PopoverKind::MergeRepair { repo_id } | PopoverKind::MergeAbortConfirm { repo_id } => {
             repo_id.hash(hasher);
         }
         PopoverKind::CommitPrompt { repo_id } => {

@@ -348,10 +348,12 @@ pub enum ResetMode {
     Hard,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckoutRemoteBranchMode {
     Create,
     Overwrite,
+    /// The user confirmed the overwrite again after reviewing a hook repair.
+    OverwriteIfUnchanged(Arc<RemoteOverwriteContext>),
 }
 
 /// What `git worktree add` checks out in the new worktree.

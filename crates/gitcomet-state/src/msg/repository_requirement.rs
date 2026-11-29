@@ -267,7 +267,10 @@ impl Msg {
                         crate::model::BranchExistsPromptOperation::CreateBranch
                         | crate::model::BranchExistsPromptOperation::CheckoutRemoteBranch {
                             ..
-                        } => WorkingTree,
+                        }
+                        | crate::model::BranchExistsPromptOperation::RetryRemoteOverwrite(_) => {
+                            WorkingTree
+                        }
                     },
                 },
             )),
