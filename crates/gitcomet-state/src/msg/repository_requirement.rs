@@ -53,6 +53,7 @@ impl Msg {
             | Self::LoadSubmodule { repo_id, .. }
             | Self::LoadSubmoduleTrusted { repo_id, .. }
             | Self::MergeAbort { repo_id, .. }
+            | Self::RetryFastForward { repo_id, .. }
             | Self::MergeRef { repo_id, .. }
             | Self::OpenFileEditor { repo_id, .. }
             | Self::OpenInteractiveCherryPickSetup { repo_id, .. }

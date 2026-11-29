@@ -24,6 +24,12 @@ fn local_branch_ref_name(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
+fn stale_remote_overwrite() -> Error {
+    Error::new(ErrorKind::Backend(
+        "The worktree or branch tips changed since the overwrite was reviewed. Select the remote branch again.".into(),
+    ))
+}
+
 /// How a worktree holds a local branch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BranchHold {
@@ -811,7 +817,15 @@ impl GixRepo {
             branch: branch.to_string(),
         };
         let tracking_ref = self.live_tracking_ref(&upstream, "git checkout --track")?;
-        let capture = || self.remote_overwrite_context(&upstream, local_branch, &tracking_ref);
+        let capture = || {
+            Self::remote_overwrite_context(
+                &self.reopen_repo().ok()?,
+                &self.spec.workdir,
+                &upstream,
+                local_branch,
+                &tracking_ref,
+            )
+        };
         let context = match &mode {
             CheckoutRemoteBranchMode::Create => None,
             CheckoutRemoteBranchMode::Overwrite => capture(),
@@ -823,25 +837,28 @@ impl GixRepo {
                 }
                 let current = capture();
                 if current.as_ref() != Some(expected.as_ref()) {
-                    return Err(Error::new(ErrorKind::Backend(
-                        "The worktree or branch tips changed since the overwrite was reviewed. Select the remote branch again.".into(),
-                    )));
+                    return Err(stale_remote_overwrite());
                 }
                 current
             }
         };
 
-        let mut cmd = self.git_workdir_cmd();
-        cmd.arg("checkout")
-            .arg("--track")
-            .arg(match mode {
-                CheckoutRemoteBranchMode::Create => "-b",
-                CheckoutRemoteBranchMode::Overwrite
-                | CheckoutRemoteBranchMode::OverwriteIfUnchanged(_) => "-B",
-            })
-            .arg(local_branch)
-            .arg(&tracking_ref);
-        run_git_simple(cmd, "git checkout --track").map_err(|error| {
+        let result = match &mode {
+            CheckoutRemoteBranchMode::OverwriteIfUnchanged(expected) => {
+                self.apply_reviewed_overwrite(expected, &upstream)
+            }
+            CheckoutRemoteBranchMode::Create | CheckoutRemoteBranchMode::Overwrite => {
+                let flag = if matches!(mode, CheckoutRemoteBranchMode::Create) {
+                    "-b"
+                } else {
+                    "-B"
+                };
+                let mut cmd = self.git_workdir_cmd();
+                cmd.args(["checkout", "--track", flag, local_branch, &tracking_ref]);
+                run_git_simple(cmd, "git checkout --track")
+            }
+        };
+        result.map_err(|error| {
             // Git may reset the local ref before a second ref transaction
             // switches HEAD. In that case review the actual pinned local tip.
             if gitcomet_core::git_operation::current()
@@ -858,17 +875,194 @@ impl GixRepo {
                 }
             }
             error
+        })?;
+        if let CheckoutRemoteBranchMode::OverwriteIfUnchanged(expected) = mode {
+            // The ref transaction has committed. Report any remaining configuration
+            // or hook failure as a completed checkout, never as an overwrite to replay.
+            let mut upstream = self.git_workdir_cmd();
+            upstream.args([
+                "branch",
+                "--set-upstream-to",
+                &tracking_ref,
+                "--",
+                local_branch,
+            ]);
+            run_git_simple(upstream, "git branch --set-upstream-to").map_err(|error| {
+                Error::new(ErrorKind::Backend(format!(
+                    "Checkout completed, but Git could not set the upstream: {error}"
+                )))
+                .with_source(error)
+            })?;
+            let zero = "0".repeat(expected.remote_tip.as_ref().len());
+            let mut post = self.git_workdir_cmd();
+            post.args([
+                "hook",
+                "run",
+                "--ignore-missing",
+                "post-checkout",
+                "--",
+                expected.head.as_ref().map_or(zero.as_str(), AsRef::as_ref),
+                expected.remote_tip.as_ref(),
+                "1",
+            ]);
+            run_git_simple(post, "git post-checkout hook").map_err(|error| {
+                Error::new(ErrorKind::Backend(format!(
+                    "Checkout completed, but the post-checkout hook failed: {error}"
+                )))
+                .with_source(error)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn apply_reviewed_overwrite(
+        &self,
+        expected: &RemoteOverwriteContext,
+        upstream: &Upstream,
+    ) -> Result<()> {
+        let local_ref = local_branch_ref_name(&expected.local_branch);
+        let tracking = format!("verify {} {}\n", expected.tracking_ref, expected.remote_tip);
+        let mut updates = tracking.clone();
+        let switch = expected.head_branch != expected.local_branch;
+        if switch {
+            // Git 2.46 introduced symref-update. Check before the first phase
+            // can move a branch on a machine with an older Git installation.
+            use gitcomet_core::process::GitVersion;
+            let mut cmd = self.git_workdir_cmd();
+            cmd.arg("--version");
+            let version = crate::util::run_git_capture(cmd, "git --version")?;
+            if GitVersion::parse(&version).is_none_or(|v| {
+                v < (GitVersion {
+                    major: 2,
+                    minor: 46,
+                })
+            }) {
+                return Err(Error::new(ErrorKind::Backend(
+                    "Switching branches during a reviewed overwrite requires Git 2.46 or newer."
+                        .into(),
+                )));
+            }
+            // Dereferencing HEAD during prepare locks both HEAD and its referent,
+            // even when the referent is an unborn branch. Keep those locks while
+            // reading the old tree and updating the index and working files.
+            let zero = "0".repeat(expected.remote_tip.as_ref().len());
+            let old = expected.head.as_ref().map_or(zero.as_str(), AsRef::as_ref);
+            updates.push_str(&format!(
+                "verify HEAD {old}\noption no-deref\nupdate {local_ref} {} {}\n",
+                expected.remote_tip, expected.local_tip
+            ));
+        } else {
+            updates.push_str(&format!(
+                "update HEAD {} {}\n",
+                expected.remote_tip, expected.local_tip
+            ));
+        }
+        self.reviewed_checkout_transaction(expected, upstream, updates, true)?;
+        if switch {
+            // Git disallows updating HEAD and verifying its referent in the
+            // same transaction. The second transaction only attaches HEAD.
+            let previous = if expected.head_branch == "HEAD" {
+                format!(
+                    "oid {}",
+                    expected.head.as_ref().ok_or_else(stale_remote_overwrite)?
+                )
+            } else {
+                format!("ref {}", local_branch_ref_name(&expected.head_branch))
+            };
+            let updates = format!(
+                "{tracking}verify {local_ref} {}\noption no-deref\nsymref-update HEAD {local_ref} {previous}\n",
+                expected.remote_tip
+            );
+            let mut after_reset = expected.clone();
+            after_reset.local_tip = expected.remote_tip.clone();
+            self.reviewed_checkout_transaction(&after_reset, upstream, updates, false)?;
+        }
+        Ok(())
+    }
+
+    fn reviewed_checkout_transaction(
+        &self,
+        expected: &RemoteOverwriteContext,
+        upstream: &Upstream,
+        updates: String,
+        sync_worktree: bool,
+    ) -> Result<()> {
+        let repo = self.reopen_repo()?.into_sync();
+        let workdir = self.spec.workdir.clone();
+        let expected = expected.clone();
+        let upstream = upstream.clone();
+        let synced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worktree_synced = synced.clone();
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "update-ref",
+            "--stdin",
+            "-m",
+            &format!(
+                "checkout: moving from {} to {}",
+                expected.head_branch, expected.local_branch
+            ),
+        ]);
+        let label = if sync_worktree {
+            "git update-ref reviewed checkout"
+        } else {
+            "git update-ref attach HEAD after updating the destination branch and worktree"
+        };
+        let apply = move || {
+            let repo = repo.to_thread_local();
+            let current = Self::remote_overwrite_context(
+                &repo,
+                &workdir,
+                &upstream,
+                &expected.local_branch,
+                &expected.tracking_ref,
+            );
+            if current.as_ref() != Some(&expected) || crate::refs::operation_state(&repo)?.is_some()
+            {
+                return Err(stale_remote_overwrite());
+            }
+            if let Some(holding) = branch_in_use_worktree_path(&repo, &expected.local_branch)? {
+                let own = matches!(&holding, WorktreeHoldingBranch::Workdir(path)
+                    if canonicalize_or_original(path.clone()) == canonicalize_or_original(workdir.clone()));
+                if !own {
+                    return Err(cannot_force_update_branch_error(
+                        "git checkout",
+                        &expected.local_branch,
+                        holding.display_path(),
+                    ));
+                }
+            }
+            if !sync_worktree {
+                return Ok(());
+            }
+            let empty = gix::ObjectId::empty_tree(repo.object_hash()).to_string();
+            let old = expected.head.as_ref().map_or(empty.as_str(), AsRef::as_ref);
+            let mut sync = git_workdir_cmd_for(&workdir);
+            sync.args(["read-tree", "-u", "-m", old, expected.remote_tip.as_ref()]);
+            run_git_simple(sync, "git read-tree reviewed checkout")?;
+            worktree_synced.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        };
+        crate::util::run_git_prepared_transaction(cmd, label, updates, apply).map_err(|error| {
+            let detail = if synced.load(std::sync::atomic::Ordering::Acquire) {
+                "Git updated the index and worktree but did not confirm the reference transaction. Review the branch and changes before retrying"
+            } else if !sync_worktree && !matches!(error.kind(), ErrorKind::Git(_)) {
+                "Git updated the destination branch and worktree but could not finish switching HEAD"
+            } else {
+                return error;
+            };
+            Error::new(ErrorKind::Backend(format!("{detail}: {error}"))).with_source(error)
         })
     }
 
     fn remote_overwrite_context(
-        &self,
+        repo: &gix::Repository,
+        workdir: &Path,
         upstream: &Upstream,
         local_branch: &str,
         tracking_ref: &str,
     ) -> Option<RemoteOverwriteContext> {
-        let repo = self.reopen_repo().ok()?;
-        let refs = crate::refs::view(&repo).ok()?;
+        let refs = crate::refs::view(repo).ok()?;
         let tip = |name: &str| {
             let mut reference = refs.find(name).ok()??;
             Some(CommitId(super::oid_to_arc_str(
@@ -877,18 +1071,18 @@ impl GixRepo {
         };
         let (head_branch, head) = match refs.head_state().ok()? {
             crate::refs::HeadState::Symbolic { name, id } => {
-                (name.shorten().to_str_lossy().into_owned(), id?)
+                (name.shorten().to_str_lossy().into_owned(), id)
             }
-            crate::refs::HeadState::Detached(id) => ("HEAD".to_owned(), id),
+            crate::refs::HeadState::Detached(id) => ("HEAD".to_owned(), Some(id)),
         };
         Some(RemoteOverwriteContext {
-            workdir: self.spec.workdir.clone(),
+            workdir: workdir.to_path_buf(),
             remote: upstream.remote.clone(),
             branch: upstream.branch.clone(),
             local_branch: local_branch.to_owned(),
             tracking_ref: tracking_ref.to_owned(),
             head_branch,
-            head: CommitId(super::oid_to_arc_str(&head)),
+            head: head.map(|id| CommitId(super::oid_to_arc_str(&id))),
             local_tip: tip(&local_branch_ref_name(local_branch))?,
             remote_tip: tip(tracking_ref)?,
         })
@@ -1544,6 +1738,56 @@ mod tests {
     };
     use gitcomet_core::error::GitFailureId;
     use std::{fs, path::Path};
+
+    #[test]
+    fn reviewed_overwrite_rejects_ref_changes_after_preflight_without_touching_files() {
+        use super::{GixRepo, Upstream};
+        use crate::test_support::{git_stdout, git_success, init_test_repo, open_repo};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        init_test_repo(path);
+        git_success(path, &["commit", "--allow-empty", "-m", "local"]);
+        git_success(path, &["branch", "destination"]);
+        git_success(path, &["commit", "--allow-empty", "-m", "incoming"]);
+        let tracking = "refs/remotes/origin/incoming";
+        git_success(path, &["update-ref", tracking, "HEAD"]);
+        git_success(path, &["commit", "--allow-empty", "-m", "concurrent"]);
+        let concurrent = git_stdout(path, &["rev-parse", "HEAD"]);
+        let repo = open_repo(path);
+        let upstream = Upstream {
+            remote: "origin".into(),
+            branch: "incoming".into(),
+        };
+        let reviewed = GixRepo::remote_overwrite_context(
+            &repo.repo(),
+            path,
+            &upstream,
+            "destination",
+            tracking,
+        )
+        .unwrap();
+        fs::write(path.join("mine"), "preserve me").unwrap();
+        git_success(path, &["add", "mine"]);
+        let index = git_stdout(path, &["write-tree"]);
+        for (reference, previous) in [
+            (tracking, &reviewed.remote_tip),
+            ("refs/heads/destination", &reviewed.local_tip),
+        ] {
+            git_success(path, &["update-ref", reference, &concurrent]);
+            // Invoke the mutation stage directly to inject a move after the UI
+            // and backend's optimistic preflight, before Git acquires its locks.
+            repo.apply_reviewed_overwrite(&reviewed, &upstream)
+                .expect_err("changed ref must reject the transaction");
+            assert_eq!(git_stdout(path, &["rev-parse", reference]), concurrent);
+            assert_eq!(git_stdout(path, &["write-tree"]), index);
+            assert_eq!(
+                fs::read_to_string(path.join("mine")).unwrap(),
+                "preserve me"
+            );
+            git_success(path, &["update-ref", reference, previous.as_ref()]);
+        }
+    }
 
     #[test]
     fn parses_untracked_restore_conflict_paths_with_optional_error_prefixes() {

@@ -1,8 +1,10 @@
 //! Keep a repair with its failed operation after the command log is acknowledged.
 use super::*;
 use crate::localization::Language;
+use crate::view::error_notices::RepairNoticeId;
 use gitcomet_state::model::{
-    BranchExistsPromptState, CommandLogEntry, CommandLogKind, RemoteOverwriteContext,
+    BranchExistsPromptState, CommandLogEntry, CommandLogKind, FastForwardContext,
+    RemoteOverwriteContext,
 };
 use gitcomet_state::store::orca_merge_repair;
 use std::time::SystemTime;
@@ -10,15 +12,19 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum RepairKind {
     Merge,
-    RemoteOverwrite,
+    RemoteOverwrite(RepairNoticeId),
+    FastForward(RepairNoticeId),
 }
 
 type RepairKey = (RepoId, RepairKind);
+type RepairAttempt = (Option<RepairNoticeId>, SystemTime);
 
 pub(super) struct MergeRepair {
     lifetime: u64,
     head: Option<CommitId>,
     overwrite: Option<Arc<RemoteOverwriteContext>>,
+    fast_forward: Option<Arc<FastForwardContext>>,
+    notice_id: Option<RepairNoticeId>,
     failed_at: SystemTime,
     operation: Option<GitOperationId>,
     summary: String,
@@ -40,6 +46,10 @@ enum Phase {
 }
 
 impl MergeRepair {
+    fn attempt(&self) -> RepairAttempt {
+        (self.notice_id, self.failed_at)
+    }
+
     fn pending(repo: &RepoState) -> Self {
         let message = repo
             .merge_commit_message
@@ -53,6 +63,8 @@ impl MergeRepair {
             lifetime: repo.lifetime(),
             head: repo.head_commit.clone(),
             overwrite: None,
+            fast_forward: None,
+            notice_id: None,
             failed_at: SystemTime::now(),
             operation: None,
             summary: String::new(),
@@ -64,14 +76,15 @@ impl MergeRepair {
         }
     }
 
-    fn new(repo: &RepoState, entry: &CommandLogEntry) -> Option<Self> {
+    fn new(repo: &RepoState, entry: &CommandLogEntry, notice_id: RepairNoticeId) -> Option<Self> {
         if entry.ok || entry.handled_by_prompt {
             return None;
         }
-        let overwrite = match &entry.kind {
-            CommandLogKind::RemoteOverwrite(context) => Some(Arc::clone(context)),
-            CommandLogKind::Merge | CommandLogKind::Pull => None,
-            CommandLogKind::Other if entry.command == "Commit" => None,
+        let (overwrite, fast_forward) = match &entry.kind {
+            CommandLogKind::RemoteOverwrite(ctx) => (Some(Arc::clone(ctx)), None),
+            CommandLogKind::FastForward(ctx) => (None, Some(Arc::clone(ctx))),
+            CommandLogKind::Merge | CommandLogKind::Pull => (None, None),
+            CommandLogKind::Other if entry.command == "Commit" => (None, None),
             _ => return None,
         };
         let mut diagnostic = format!(
@@ -89,6 +102,8 @@ impl MergeRepair {
             lifetime: repo.lifetime(),
             head: repo.head_commit.clone(),
             overwrite,
+            fast_forward,
+            notice_id: Some(notice_id),
             failed_at: entry.time,
             operation: entry.hook_operation_id,
             summary: entry.summary.clone(),
@@ -100,24 +115,28 @@ impl MergeRepair {
         })
     }
 
-    fn kind(&self) -> RepairKind {
-        if self.overwrite.is_some() {
-            RepairKind::RemoteOverwrite
+    fn workdir<'a>(&'a self, repo: &'a RepoState) -> &'a std::path::Path {
+        if let Some(ctx) = &self.overwrite {
+            &ctx.workdir
+        } else if let Some(ctx) = &self.fast_forward {
+            &ctx.workdir
         } else {
-            RepairKind::Merge
+            &repo.spec.workdir
         }
     }
 
-    fn workdir<'a>(&'a self, repo: &'a RepoState) -> &'a std::path::Path {
+    fn branch(&self) -> Option<&str> {
         self.overwrite
             .as_ref()
-            .map_or(&repo.spec.workdir, |ctx| &ctx.workdir)
+            .map(|ctx| ctx.local_branch.as_str())
+            .or_else(|| self.fast_forward.as_ref()?.head_branch.as_deref())
     }
 
     fn current(&self, repo: &RepoState) -> bool {
         repo.lifetime() == self.lifetime
             && repo.has_working_tree()
             && (self.overwrite.is_some()
+                || self.fast_forward.is_some()
                 || (merge_in_progress(repo)
                     && self
                         .head
@@ -145,12 +164,13 @@ impl MergeRepair {
             self.failed_at = at;
         }
         self.panel_checked_rev = Some(revision);
-        if let Some(report) = report {
-            self.report = Some(report);
-        }
+        self.report = report;
     }
 
     fn result(&self) -> Option<&str> {
+        if self.checking_panel {
+            return None;
+        }
         match &self.phase {
             Phase::Failed(text) => Some(text),
             _ => self.report.as_deref(),
@@ -165,17 +185,12 @@ impl MergeRepair {
         matches!(&self.phase, Phase::Failed(error) if orca_merge_repair::offers_new_chat(error))
     }
 
-    fn incorporate(&mut self, new: Self, repo: &RepoState, commit: bool) {
-        // A failed second commit has a fresh diagnostic but still belongs to
-        // the same conversation. An unrelated merge starts with a clean panel.
-        let follow_up = self.current(repo)
-            && self.overwrite == new.overwrite
-            && (commit || self.overwrite.is_some());
-        let report = if follow_up { self.report.take() } else { None };
+    fn incorporate(&mut self, new: Self) {
+        // HEAD alone cannot distinguish two merges. Only the persisted receipt
+        // can restore a previous report after the new failure is recorded.
         let running = self.running() && self.lifetime == new.lifetime;
         let phase = std::mem::replace(&mut self.phase, Phase::Ready);
         *self = new;
-        self.report = report;
         if running {
             self.phase = phase;
         }
@@ -184,15 +199,16 @@ impl MergeRepair {
 
 impl PopoverHost {
     #[cfg(test)]
-    pub(in crate::view) fn receive_overwrite_report_for_test(
+    pub(in crate::view) fn receive_operation_report_for_test(
         &mut self,
         repo_id: RepoId,
+        operation: GitOperationId,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.merge_repairs
-            .get_mut(&(repo_id, RepairKind::RemoteOverwrite))
-            .expect("overwrite repair")
-            .report = Some("Verified hook repair".to_owned());
+        let key = self
+            .matching_repair(repo_id, |r| r.operation == Some(operation))
+            .expect("repair accessible from the original activity");
+        self.merge_repairs.get_mut(&key).unwrap().report = Some("Verified hook repair".to_owned());
         cx.notify();
     }
 
@@ -200,17 +216,31 @@ impl PopoverHost {
         &mut self,
         repo: &RepoState,
         entry: &CommandLogEntry,
+        id: RepairNoticeId,
         cx: &mut gpui::Context<Self>,
-    ) {
-        if let Some(new) = MergeRepair::new(repo, entry) {
-            let key = (repo.id, new.kind());
-            if let Some(old) = self.merge_repairs.get_mut(&key) {
-                old.incorporate(new, repo, entry.command == "Commit");
-            } else {
-                self.merge_repairs.insert(key, new);
+    ) -> bool {
+        let Some(new) = MergeRepair::new(repo, entry, id) else {
+            return false;
+        };
+        let kind = match entry.kind {
+            CommandLogKind::RemoteOverwrite(_) => RepairKind::RemoteOverwrite(id),
+            CommandLogKind::FastForward(_) => RepairKind::FastForward(id),
+            _ => RepairKind::Merge,
+        };
+        let key = (repo.id, kind);
+        if let Some(old) = self.merge_repairs.get_mut(&key) {
+            if old.notice_id != Some(id) {
+                if let Some(operation) = old.operation {
+                    self.superseded_merge_operations
+                        .insert((repo.id, operation));
+                }
+                old.incorporate(new);
             }
-            cx.notify();
+        } else {
+            self.merge_repairs.insert(key, new);
         }
+        cx.notify();
+        true
     }
 
     pub(in crate::view) fn retain_open_merge_repairs(&mut self, state: &AppState) {
@@ -222,31 +252,74 @@ impl PopoverHost {
         });
     }
 
+    pub(super) fn retain_visible_operation_repairs(&mut self, errors: &[(u64, Rc<ErrorNotice>)]) {
+        self.superseded_merge_operations.retain(|(id, operation)| {
+            self.state.repos.iter().any(|repo| {
+                repo.id == *id
+                    && repo
+                        .feedback
+                        .hook_activity
+                        .iter()
+                        .any(|op| op.id == *operation)
+            })
+        });
+        let notices: FxHashSet<_> = errors
+            .iter()
+            .filter_map(|(_, error)| Some((error.repo_id?, error.repair_id?)))
+            .collect();
+        self.merge_repairs.retain(|(id, kind), repair| {
+            *kind == RepairKind::Merge
+                || repair.running()
+                || repair
+                    .notice_id
+                    .is_some_and(|notice| notices.contains(&(*id, notice)))
+                || repair.operation.is_some_and(|operation| {
+                    self.state.repos.iter().any(|repo| {
+                        repo.id == *id
+                            && repo.lifetime() == repair.lifetime
+                            && repo
+                                .feedback
+                                .hook_activity
+                                .iter()
+                                .any(|op| op.id == operation)
+                    })
+                })
+        });
+    }
+
     fn matching_repair(
         &self,
         repo_id: RepoId,
         test: impl Fn(&MergeRepair) -> bool,
     ) -> Option<RepairKey> {
-        [RepairKind::Merge, RepairKind::RemoteOverwrite]
-            .into_iter()
-            .map(|kind| (repo_id, kind))
-            .filter_map(|key| {
-                self.merge_repairs
-                    .get(&key)
-                    .filter(|repair| test(repair))
-                    .map(|repair| (key, repair.failed_at))
-            })
-            .max_by_key(|(_, time)| *time)
-            .map(|(key, _)| key)
+        self.merge_repairs
+            .iter()
+            .filter(|((repo, _), repair)| *repo == repo_id && test(repair))
+            .max_by_key(|(_, repair)| repair.notice_id.map(|id| id.sequence))
+            .map(|(key, _)| *key)
+    }
+
+    fn checked_repair_result(
+        &mut self,
+        key: RepairKey,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<&str> {
+        if key.1 == RepairKind::Merge {
+            self.prepare_merge_panel(key.0, cx);
+        }
+        let repair = self.merge_repairs.get(&key)?;
+        let repo = self.state.repos.iter().find(|repo| repo.id == key.0)?;
+        repair.current(repo).then(|| repair.result()).flatten()
     }
 
     pub(super) fn merge_repair_result(
-        &self,
+        &mut self,
         repo_id: RepoId,
         operation: GitOperationId,
+        cx: &mut gpui::Context<Self>,
     ) -> Option<&str> {
         let key = self.matching_repair(repo_id, |r| r.operation == Some(operation))?;
-        self.merge_repairs.get(&key)?.result()
+        self.checked_repair_result(key, cx)
     }
 
     pub(super) fn repair_operation_actions(
@@ -255,13 +328,26 @@ impl PopoverHost {
         operation: GitOperationId,
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
-        let key = self.matching_repair(repo_id, |r| r.operation == Some(operation))?;
-        self.repair_actions(key, cx)
+        let key = self.matching_repair(repo_id, |r| r.operation == Some(operation));
+        match key {
+            Some(key) => self
+                .repair_actions(key, cx)
+                .or_else(|| Some(stale_repair_note(cx))),
+            None => self
+                .superseded_merge_operations
+                .contains(&(repo_id, operation))
+                .then(|| stale_repair_note(cx)),
+        }
     }
 
-    pub(super) fn merge_repair_notice_result(&self, notice: &ErrorNotice) -> Option<&str> {
-        let key = self.matching_repair(notice.repo_id?, |r| r.summary == notice.message)?;
-        self.merge_repairs.get(&key)?.result()
+    pub(super) fn merge_repair_notice_result(
+        &mut self,
+        notice: &ErrorNotice,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<&str> {
+        let id = notice.repair_id?;
+        let key = self.matching_repair(notice.repo_id?, |r| r.notice_id == Some(id))?;
+        self.checked_repair_result(key, cx)
     }
 
     pub(super) fn repair_notice_actions(
@@ -269,8 +355,12 @@ impl PopoverHost {
         notice: &ErrorNotice,
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
-        let key = self.matching_repair(notice.repo_id?, |r| r.summary == notice.message)?;
-        self.repair_actions(key, cx)
+        let id = notice.repair_id?;
+        let key = self.matching_repair(notice.repo_id?, |r| r.notice_id == Some(id));
+        Some(
+            key.and_then(|key| self.repair_actions(key, cx))
+                .unwrap_or_else(|| stale_repair_note(cx)),
+        )
     }
 
     fn repair_blocked(&self, key: RepairKey, state: &AppState) -> bool {
@@ -281,31 +371,84 @@ impl PopoverHost {
             return true;
         };
         let workdir = repair.workdir(repo);
-        let blocked = |repo: &RepoState| {
-            repo.local_actions_in_flight > 0
-                || repo.git_operation_in_flight()
-                || state.worktree_finish_blocks_workdir_mutation(repo.id)
-        };
-        blocked(repo)
+        state.git_blocks_ai_repair(repo.id, workdir, repair.branch())
             || repair.running()
             || repair.checking_panel
-            || (workdir != repo.spec.workdir && state.worktree_finish_owns_workdir(workdir))
-            || repair.overwrite.as_ref().is_some_and(|ctx| {
-                state.worktree_finish_protects_branch(repo.id, &ctx.local_branch)
-            })
-            || state
-                .repos
-                .iter()
-                .filter(|r| r.id != repo.id && r.spec.workdir == workdir)
-                .any(blocked)
             || self.merge_repairs.values().any(|other| {
                 matches!(&other.phase, Phase::Running { workdir: active, .. } if active == workdir)
             })
     }
 
+    pub(super) fn confirm_stopped_action(
+        &self,
+        workdir: std::path::PathBuf,
+        error: &str,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<AnyElement> {
+        let token = orca_merge_repair::stopped_confirmation_token(error)?.to_owned();
+        let language = Language::current(cx);
+        let explanation = format!(
+            "{} {}",
+            language.text(
+                "Check in Orca that the original AI job has stopped before unlocking this worktree:",
+                "請在 Orca 確認原 AI 工作已停止，再解除這個工作樹的鎖定：",
+            ),
+            workdir.display(),
+        );
+        let confirm = components::Button::new(
+            "confirm_stopped_repair",
+            language.text("I have confirmed the AI job stopped", "我已確認原 AI 工作已停止"),
+        )
+        .style(components::ButtonStyle::Outlined)
+        .disabled(self.confirming_stopped_repairs.contains(&workdir))
+        .on_click(self.theme, cx, move |this, _e, _window, cx| {
+            if !this.confirming_stopped_repairs.insert(workdir.clone()) {
+                return;
+            }
+            let workdir = workdir.clone();
+            let token = token.clone();
+            let lookup = cx.background_executor().spawn({
+                let path = workdir.clone();
+                let expected = token.clone();
+                async move { orca_merge_repair::confirm_repair_stopped(&path, &expected) }
+            });
+            cx.spawn(async move |this, cx| {
+                let result = lookup.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.confirming_stopped_repairs.remove(&workdir);
+                    match result {
+                        Ok(()) => {
+                            for repair in this.merge_repairs.values_mut() {
+                                if matches!(&repair.phase, Phase::Failed(err) if orca_merge_repair::stopped_confirmation_token(err) == Some(token.as_str())) {
+                                    repair.phase = Phase::Ready;
+                                }
+                            }
+                            let message = Language::current(cx).text("Worktree unlocked. You can retry the operation.", "工作樹已解除鎖定，可以重試原操作。");
+                            this.push_toast(components::ToastKind::Success, message.into(), cx);
+                        }
+                        Err(error) => this.push_toast(components::ToastKind::Warning, error, cx),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            cx.notify();
+        })
+        .debug_selector(|| "confirm_stopped_repair".to_owned());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(explanation)
+                .child(confirm)
+                .into_any_element(),
+        )
+    }
+
     fn repair_actions(&self, key: RepairKey, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
         let repair = self.merge_repairs.get(&key)?;
-        self.state
+        let repo = self
+            .state
             .repos
             .iter()
             .find(|repo| repo.id == key.0 && repair.current(repo))?;
@@ -320,28 +463,39 @@ impl PopoverHost {
             _ if repair.report.is_some() => language.text("Continue AI repair", "繼續修復"),
             _ => language.text("Repair with AI", "請 AI 修復"),
         };
-        let failed_at = repair.failed_at;
+        let attempt = repair.attempt();
+        if let Phase::Failed(error) = &repair.phase
+            && let Some(confirm) =
+                self.confirm_stopped_action(repair.workdir(repo).to_owned(), error, cx)
+        {
+            return Some(confirm);
+        }
         let disabled = self.repair_blocked(key, &self.state);
         let mut actions = div().flex().flex_wrap().items_center().gap_2().child(
             components::Button::new("merge_repair", label)
                 .style(components::ButtonStyle::Outlined)
                 .disabled(disabled)
                 .on_click(self.theme, cx, move |this, _e, _window, cx| {
-                    this.run_repair(key, failed_at, new_chat, cx);
+                    this.run_repair(key, attempt, new_chat, cx);
                 })
                 .debug_selector(|| "merge_repair".to_owned()),
         );
-        if repair.report.is_some() {
+        if repair.report.is_some() && !repair.checking_panel {
             let review = match key.1 {
                 RepairKind::Merge => language.text("Review merge", "檢視合併"),
-                RepairKind::RemoteOverwrite => language.text("Review overwrite…", "重新確認覆寫…"),
+                RepairKind::FastForward(_) => {
+                    language.text("Review fast-forward…", "重新確認快轉…")
+                }
+                RepairKind::RemoteOverwrite(_) => {
+                    language.text("Review overwrite…", "重新確認覆寫…")
+                }
             };
             actions = actions.child(
                 components::Button::new("repair_review", review)
                     .style(components::ButtonStyle::Outlined)
                     .disabled(disabled)
                     .on_click(self.theme, cx, move |this, _e, window, cx| {
-                        this.review_repair(key, failed_at, window, cx);
+                        this.review_repair(key, attempt, window, cx);
                     })
                     .debug_selector(|| "repair_review".to_owned()),
             );
@@ -419,7 +573,7 @@ impl PopoverHost {
     fn review_repair(
         &mut self,
         key: RepairKey,
-        failed_at: SystemTime,
+        attempt: RepairAttempt,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
@@ -432,7 +586,7 @@ impl PopoverHost {
         let Some(repair) = self
             .merge_repairs
             .get(&key)
-            .filter(|r| r.failed_at == failed_at && r.report.is_some())
+            .filter(|r| r.attempt() == attempt && r.report.is_some())
         else {
             return;
         };
@@ -441,6 +595,15 @@ impl PopoverHost {
             self.history_store.dispatch(Msg::ShowBranchExistsPrompt {
                 prompt: BranchExistsPromptState::for_remote_overwrite(key.0, context),
             });
+        } else if let Some(context) = repair.fast_forward.clone() {
+            self.open_popover_centered(
+                PopoverKind::RetryFastForward {
+                    repo_id: key.0,
+                    context,
+                },
+                window,
+                cx,
+            );
         } else {
             self.close_popover(cx);
             self.root_view
@@ -451,7 +614,7 @@ impl PopoverHost {
     fn run_repair(
         &mut self,
         key: RepairKey,
-        failed_at: SystemTime,
+        attempt: RepairAttempt,
         new_chat: bool,
         cx: &mut gpui::Context<Self>,
     ) {
@@ -464,7 +627,7 @@ impl PopoverHost {
         let Some(repair) = self
             .merge_repairs
             .get_mut(&key)
-            .filter(|r| r.failed_at == failed_at && r.offers_new_chat() == new_chat)
+            .filter(|r| r.attempt() == attempt && r.offers_new_chat() == new_chat)
         else {
             return;
         };
@@ -472,40 +635,54 @@ impl PopoverHost {
             return;
         };
         let lifetime = repair.lifetime;
+        let failed_at = repair.failed_at;
         let head = repair.head.clone();
         let diagnostic = repair.diagnostic.clone();
         let overwrite = repair.overwrite.clone();
+        let fast_forward = repair.fast_forward.clone();
         let workdir = repair.workdir(repo).to_owned();
         repair.phase = Phase::Running {
             since: failed_at,
             workdir: workdir.clone(),
         };
         let refresh_path = workdir.clone();
+        let worker_store = self.history_store.clone();
+        let branch = repair.branch().map(str::to_owned);
         let store = self.history_store.clone();
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(move || {
-                if let Some(context) = overwrite {
-                    if new_chat {
-                        orca_merge_repair::repair_remote_overwrite_with_new_chat(
-                            &context,
-                            &diagnostic,
-                        )
-                    } else {
-                        orca_merge_repair::repair_remote_overwrite(&context, &diagnostic)
-                    }
-                } else {
-                    let repair = if new_chat {
-                        orca_merge_repair::repair_merge_with_new_chat
-                    } else {
-                        orca_merge_repair::repair_merge
-                    };
-                    repair(
-                        &workdir,
-                        &diagnostic,
-                        failed_at,
-                        head.as_ref().map(|id| id.0.as_ref()),
-                    )
-                }
+                worker_store.with_worktree_repair(
+                    key.0,
+                    lifetime,
+                    &workdir,
+                    branch.as_deref(),
+                    || {
+                        if let Some(context) = fast_forward {
+                            orca_merge_repair::repair_fast_forward(&context, &diagnostic, new_chat)
+                        } else if let Some(context) = overwrite {
+                            if new_chat {
+                                orca_merge_repair::repair_remote_overwrite_with_new_chat(
+                                    &context,
+                                    &diagnostic,
+                                )
+                            } else {
+                                orca_merge_repair::repair_remote_overwrite(&context, &diagnostic)
+                            }
+                        } else {
+                            let repair = if new_chat {
+                                orca_merge_repair::repair_merge_with_new_chat
+                            } else {
+                                orca_merge_repair::repair_merge
+                            };
+                            repair(
+                                &workdir,
+                                &diagnostic,
+                                failed_at,
+                                head.as_ref().map(|id| id.0.as_ref()),
+                            )
+                        }
+                    },
+                )
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -537,7 +714,7 @@ impl PopoverHost {
                 }
                 // A newer failure can arrive while Orca is replying. Keep its
                 // diagnostic and wait for the user to send the new turn.
-                if repair.failed_at != failed_at {
+                if repair.attempt() != attempt {
                     repair.phase = Phase::Ready;
                     cx.notify();
                     return;
@@ -554,7 +731,11 @@ impl PopoverHost {
                                     "AI replied. Review the merge before committing.",
                                     "AI 已回覆，請檢視合併內容再提交。",
                                 ),
-                                RepairKind::RemoteOverwrite => language.text(
+                                RepairKind::FastForward(_) => language.text(
+                                    "AI replied. Review the fast-forward before retrying.",
+                                    "AI 已回覆，請重新確認快轉操作。",
+                                ),
+                                RepairKind::RemoteOverwrite(_) => language.text(
                                     "AI replied. Review the overwrite before retrying.",
                                     "AI 已回覆，請重新確認覆寫操作。",
                                 ),
@@ -582,9 +763,11 @@ impl PopoverHost {
         cx.notify();
     }
 
-    pub(super) fn invalidate_merge_panel_check(&mut self, repo_id: RepoId) {
-        if let Some(repair) = self.merge_repairs.get_mut(&(repo_id, RepairKind::Merge)) {
-            repair.panel_checked_rev = None;
+    pub(super) fn invalidate_merge_panel_check(&mut self, repo_id: Option<RepoId>) {
+        for ((id, kind), repair) in &mut self.merge_repairs {
+            if *kind == RepairKind::Merge && repo_id.is_none_or(|repo_id| repo_id == *id) {
+                repair.panel_checked_rev = None;
+            }
         }
     }
 
@@ -606,6 +789,10 @@ impl PopoverHost {
             return;
         }
         if !repair.current(repo) {
+            if let Some(operation) = repair.operation {
+                self.superseded_merge_operations
+                    .insert((repo_id, operation));
+            }
             *repair = MergeRepair::pending(repo);
         }
         let rev = repo.merge_message_rev;
@@ -614,6 +801,7 @@ impl PopoverHost {
         }
         repair.checking_panel = true;
         let workdir = repo.spec.workdir.clone();
+        let attempt = repair.attempt();
         let failed_at = repair.failed_at;
         let lifetime = repair.lifetime;
         let head = repo.head_commit.clone();
@@ -633,12 +821,19 @@ impl PopoverHost {
                 let Some(repair) = this
                     .merge_repairs
                     .get_mut(&key)
-                    .filter(|r| r.failed_at == failed_at && r.lifetime == lifetime)
+                    .filter(|r| r.attempt() == attempt && r.lifetime == lifetime)
                 else {
                     return;
                 };
                 if let Some(repo) = this.state.repos.iter().find(|r| r.id == repo_id) {
+                    let original = repair.operation;
                     repair.apply_panel_check(repo, rev, head.as_ref(), replaced_at, report);
+                    if let Some(operation) = original
+                        && repair.operation.is_none()
+                    {
+                        this.superseded_merge_operations
+                            .insert((repo_id, operation));
+                    }
                 } else {
                     repair.checking_panel = false;
                 }
@@ -647,6 +842,15 @@ impl PopoverHost {
         })
         .detach();
     }
+}
+
+fn stale_repair_note(cx: &App) -> AnyElement {
+    div()
+        .child(Language::current(cx).text(
+            "This operation has no current repair. Inspect the worktree before retrying.",
+            "這筆操作目前沒有可繼續的修復，請先檢視工作樹。",
+        ))
+        .into_any_element()
 }
 
 fn merge_started_after(workdir: &std::path::Path, failure_time: SystemTime) -> bool {
@@ -741,6 +945,11 @@ mod tests {
         repo
     }
 
+    const NOTICE: RepairNoticeId = RepairNoticeId {
+        lifetime: 1,
+        sequence: 1,
+    };
+
     fn failure(kind: CommandLogKind, command: &str) -> CommandLogEntry {
         CommandLogEntry {
             source: CommandSource::User,
@@ -767,19 +976,21 @@ mod tests {
             (CommandLogKind::Other, "Commit"),
         ] {
             let entry = failure(kind, command);
-            let repair = MergeRepair::new(&repo, &entry).expect("merge operation");
+            let repair = MergeRepair::new(&repo, &entry, NOTICE).expect("merge operation");
             assert_eq!(repair.operation, entry.hook_operation_id);
             assert!(repair.diagnostic.contains("base_head"));
         }
         for command in ["Abort merge", "Push after commit", "Amend"] {
-            assert!(MergeRepair::new(&repo, &failure(CommandLogKind::Other, command)).is_none());
+            assert!(
+                MergeRepair::new(&repo, &failure(CommandLogKind::Other, command), NOTICE).is_none()
+            );
         }
         let mut entry = failure(CommandLogKind::Merge, "Merge");
         entry.handled_by_prompt = true;
-        assert!(MergeRepair::new(&repo, &entry).is_none());
+        assert!(MergeRepair::new(&repo, &entry, NOTICE).is_none());
         entry.handled_by_prompt = false;
         entry.ok = true;
-        assert!(MergeRepair::new(&repo, &entry).is_none());
+        assert!(MergeRepair::new(&repo, &entry, NOTICE).is_none());
     }
 
     #[test]
@@ -787,7 +998,7 @@ mod tests {
         let mut current = repo();
         current.head_commit = Some(CommitId("first".into()));
         let mut repair =
-            MergeRepair::new(&current, &failure(CommandLogKind::Merge, "Merge")).unwrap();
+            MergeRepair::new(&current, &failure(CommandLogKind::Merge, "Merge"), NOTICE).unwrap();
         assert!(!repair.current(&current));
         current.merge_commit_message = Loadable::Ready(Some("Merge topic".into()));
         assert!(repair.current(&current));
@@ -870,19 +1081,38 @@ mod tests {
     }
 
     #[test]
-    fn another_failed_commit_keeps_the_reply_and_passes_the_new_error() {
+    fn a_failed_commit_at_the_same_head_uses_only_a_report_matching_the_current_merge() {
         let mut repo = repo();
-        repo.merge_commit_message = Loadable::Ready(Some("Merge topic".into()));
+        repo.head_commit = Some(CommitId("same HEAD".into()));
+        repo.merge_commit_message = Loadable::Ready(Some("Merge first-topic".into()));
         let mut repair = MergeRepair::pending(&repo);
         repair.report = Some("first repair report".into());
+        repo.merge_commit_message = Loadable::Ready(Some("Merge second-topic".into()));
+        repo.merge_message_rev += 1;
         let mut entry = failure(CommandLogKind::Other, "Commit");
         entry.stderr = "new hook failure".into();
-        repair.incorporate(MergeRepair::new(&repo, &entry).unwrap(), &repo, true);
-        assert_eq!(repair.result(), Some("first repair report"));
+        repair.incorporate(MergeRepair::new(&repo, &entry, NOTICE).unwrap());
+        assert_eq!(repair.result(), None);
+        repair.apply_panel_check(
+            &repo,
+            repo.merge_message_rev,
+            repo.head_commit.as_ref(),
+            None,
+            None,
+        );
+        assert_eq!(repair.result(), None);
+        repair.apply_panel_check(
+            &repo,
+            repo.merge_message_rev,
+            repo.head_commit.as_ref(),
+            None,
+            Some("verified current report".into()),
+        );
+        assert_eq!(repair.result(), Some("verified current report"));
         assert!(repair.diagnostic.contains("new hook failure"));
         assert_eq!(repair.failed_at, entry.time);
         let next = failure(CommandLogKind::Merge, "Merge");
-        repair.incorporate(MergeRepair::new(&repo, &next).unwrap(), &repo, false);
+        repair.incorporate(MergeRepair::new(&repo, &next, NOTICE).unwrap());
         assert!(repair.result().is_none());
     }
 
@@ -898,7 +1128,7 @@ mod tests {
         };
         let mut entry = failure(CommandLogKind::Other, "Commit");
         entry.time = start + std::time::Duration::from_secs(1);
-        repair.incorporate(MergeRepair::new(&repo, &entry).unwrap(), &repo, true);
+        repair.incorporate(MergeRepair::new(&repo, &entry, NOTICE).unwrap());
         assert!(matches!(repair.phase, Phase::Running { since, .. } if since == start));
         assert_eq!(repair.failed_at, entry.time);
     }

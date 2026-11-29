@@ -426,7 +426,7 @@ fn remote_overwrite_refusal_requires_a_veto_capable_reference_hook_phase() {
         ("post-checkout", "prepared", 1, false),
     ] {
         let context = GitOperationContext::new("checkout", |_, _| {});
-        let mut hooks = Default::default();
+        let mut hooks = super::trace2::HookTrace::default();
         for event in [
             serde_json::json!({"event":"child_start", "sid":"git", "child_id":1,
                 "child_class":"hook", "hook_name":name, "argv":[name, phase]}),

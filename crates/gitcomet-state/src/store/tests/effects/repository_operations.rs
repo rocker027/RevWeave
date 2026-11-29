@@ -3980,3 +3980,90 @@ fn pull_releases_the_object_store_before_its_refresh() {
     // through a fresh store.
     assert_eq!(*calls.lock().unwrap(), vec!["pull", "release"]);
 }
+
+#[test]
+fn active_ai_repair_rejects_abort_checkout_and_commit_through_their_normal_workers() {
+    let repo_id = RepoId(742);
+    let mut fixture = worktree_redirect_fixture(repo_id, "ai-local-mutation", "feature", false);
+    let origin = fixture
+        .repos
+        .repository(&repo_id)
+        .unwrap()
+        .spec()
+        .workdir
+        .clone();
+    let _repair = crate::store::repair_gate::repair(&origin, &origin).unwrap();
+    let effects = [
+        Effect::RepoCommand(RepoCommandEffect::MergeAbort { repo_id }),
+        Effect::CheckoutBranch {
+            repo_id,
+            name: "feature".into(),
+        },
+        Effect::Commit {
+            repo_id,
+            request: crate::model::CommitRequest {
+                message: "merge".into(),
+                amend: false,
+                push_after_commit: false,
+                hooks: gitcomet_core::services::GitHooks::Run,
+                stage_paths: vec![],
+                fixup_target: None,
+            },
+            identity: None,
+            auth: None,
+        },
+    ];
+    for effect in effects {
+        let rx = run_effect_with_fixture(&mut fixture, effect);
+        let error = loop {
+            match recv_effect_message(&rx, Duration::from_secs(2)).expect("operation completes") {
+                Msg::Internal(
+                    crate::msg::InternalMsg::RepoActionFinished {
+                        result: Err(error), ..
+                    }
+                    | crate::msg::InternalMsg::RepoCommandFinished {
+                        result: Err(error), ..
+                    }
+                    | crate::msg::InternalMsg::CommitFinished {
+                        result: Err(error), ..
+                    },
+                ) => break error,
+                _ => continue,
+            }
+        };
+        assert!(error.to_string().contains("AI 修復"), "{error}");
+    }
+    assert!(fixture.origin_calls.lock().unwrap().is_empty());
+    assert!(fixture.worktree_calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn redirected_overwrite_waits_for_ai_repair_in_the_actual_worktree() {
+    let repo_id = RepoId(743);
+    let mut fixture = worktree_redirect_fixture(repo_id, "ai-redirect-mutation", "feature", false);
+    let repair = crate::store::repair_gate::repair(&fixture.worktree, &fixture.worktree).unwrap();
+    let overwrite = || Effect::CheckoutRemoteBranch {
+        repo_id,
+        remote: "origin".into(),
+        branch: "feature".into(),
+        local_branch: "feature".into(),
+        mode: gitcomet_core::services::CheckoutRemoteBranchMode::Overwrite,
+    };
+    let (_, blocked) =
+        recv_until_action_finished(&run_effect_with_fixture(&mut fixture, overwrite()));
+    assert!(
+        matches!(blocked, Msg::Internal(crate::msg::InternalMsg::RepoActionFinishedInWorktree {
+        result: Err(error), ..
+    }) if error.to_string().contains("AI 修復"))
+    );
+    assert!(fixture.opened.lock().unwrap().is_empty());
+    assert!(fixture.worktree_calls.lock().unwrap().is_empty());
+    drop(repair);
+    let (_, finished) =
+        recv_until_action_finished(&run_effect_with_fixture(&mut fixture, overwrite()));
+    assert!(matches!(
+        finished,
+        Msg::Internal(crate::msg::InternalMsg::RepoActionFinishedInWorktree { result: Ok(()), .. })
+    ));
+    assert_eq!(fixture.worktree_calls.lock().unwrap().len(), 1);
+}

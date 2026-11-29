@@ -36,20 +36,25 @@ fn spawn_repo_action(
         move |repo, msg_tx| {
             let gate = super::super::mutation_gate::for_repo(repo.as_ref());
             let _mutation = gate.read().unwrap_or_else(|error| error.into_inner());
-            if let Err(error) = super::super::repository_requirement::check(
+            let admission = super::super::repository_requirement::check(
                 repo.as_ref(),
                 action.repository_requirement(),
-            ) {
-                send_or_log(
-                    &msg_tx,
-                    Msg::Internal(InternalMsg::RepoActionFinished {
-                        repo_id,
-                        action,
-                        result: Err(error),
-                    }),
-                );
-                return;
-            }
+            )
+            .and_then(|()| super::super::repair_gate::git(&repo.spec().workdir));
+            let _worktree = match admission {
+                Ok(lease) => lease,
+                Err(error) => {
+                    send_or_log(
+                        &msg_tx,
+                        Msg::Internal(InternalMsg::RepoActionFinished {
+                            repo_id,
+                            action,
+                            result: Err(error),
+                        }),
+                    );
+                    return;
+                }
+            };
             let tracking_repo = action.changes_tracking().then(|| Arc::clone(&repo));
             let tracking_sender = msg_tx.clone();
             task(repo, msg_tx);
@@ -140,7 +145,8 @@ fn schedule_repo_action_with_result<T, F, M>(
                 repo.as_ref(),
                 gitcomet_core::domain::RepositoryRequirement::WorkingTree,
             )
-            .and_then(|()| run(Arc::clone(&repo)))
+            .and_then(|()| super::super::repair_gate::git(&repo.spec().workdir))
+            .and_then(|_worktree| run(Arc::clone(&repo)))
         };
         msg_tx.refresh_other_tracking(repo_id, repo.as_ref());
         let outcome = GitOperationTask::outcome(&result);
@@ -319,8 +325,12 @@ fn schedule_branch_action(
                         let (result, ran) = match redirect {
                             WorktreeRedirect::OpenOnly => (Ok(()), false),
                             WorktreeRedirect::RunThere => (
-                                open_worktree_holding_branch(&*backend, &*repo, &path, &branch)
-                                    .and_then(|handle| run(&*handle)),
+                                super::super::repair_gate::git(&path).and_then(|_target| {
+                                    let handle = open_worktree_holding_branch(
+                                        &*backend, &*repo, &path, &branch,
+                                    )?;
+                                    run(&*handle)
+                                }),
                                 true,
                             ),
                         };

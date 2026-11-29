@@ -990,7 +990,56 @@ where
         allow_exit_code_one,
         None,
         git_command_timeout(),
+        Stdio::null(),
         parse_stdout,
+    )
+}
+
+/// Apply the worktree change while Git holds the reviewed refs. Use the same
+/// monitored process as checkout so hook output, cancellation and timeouts work.
+pub(crate) fn run_git_prepared_transaction(
+    cmd: Command,
+    label: &str,
+    updates: String,
+    apply: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    use std::io::Write as _;
+
+    let (stdin, mut writer) = io::pipe()?;
+    let operation = git_operation::current();
+    run_git_parsed_stdout_maybe_cancellable(
+        cmd,
+        label,
+        false,
+        None,
+        git_command_timeout(),
+        stdin.into(),
+        move |stdout| {
+            let _scope = operation.as_ref().map(git_operation::attach);
+            let mut reader = io::BufReader::new(stdout);
+            write!(writer, "start\n{updates}prepare\n")?;
+            for expected in ["start: ok", "prepare: ok"] {
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                if line.trim_end() != expected {
+                    return Err(Error::new(ErrorKind::Backend(
+                        "Git did not prepare the reviewed reference transaction.".into(),
+                    )));
+                }
+            }
+            // On any error, closing stdin aborts the prepared transaction.
+            apply()?;
+            writer.write_all(b"commit\n")?;
+            drop(writer);
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            if line.trim_end() != "commit: ok" {
+                return Err(Error::new(ErrorKind::Backend(
+                    "Git did not confirm the reviewed reference transaction.".into(),
+                )));
+            }
+            Ok(())
+        },
     )
 }
 
@@ -1005,7 +1054,15 @@ where
     T: Send + 'static,
     F: FnOnce(ActivityReader<ChildStdout>) -> Result<T> + Send + 'static,
 {
-    run_git_parsed_stdout_maybe_cancellable(cmd, label, false, None, Duration::MAX, parse_stdout)
+    run_git_parsed_stdout_maybe_cancellable(
+        cmd,
+        label,
+        false,
+        None,
+        Duration::MAX,
+        Stdio::null(),
+        parse_stdout,
+    )
 }
 
 pub(crate) fn run_git_parsed_stdout_cancellable<T, F>(
@@ -1025,6 +1082,7 @@ where
         allow_exit_code_one,
         Some(cancellation),
         git_command_timeout(),
+        Stdio::null(),
         parse_stdout,
     )
 }
@@ -1035,6 +1093,7 @@ pub(super) fn run_git_parsed_stdout_maybe_cancellable<T, F>(
     allow_exit_code_one: bool,
     cancellation: Option<&CancellationToken>,
     timeout: Duration,
+    stdin: Stdio,
     parse_stdout: F,
 ) -> Result<T>
 where
@@ -1044,7 +1103,7 @@ where
     let mut timing = crate::command_trace::CommandTimer::new(label);
     configure_background_command(&mut cmd);
     configure_git_process_tree(&mut cmd);
-    configure_non_interactive_git(&mut cmd);
+    cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(stdin);
     let operation = git_operation::current();
     reject_cancelled_command(
         cancellation,

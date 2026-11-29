@@ -24,6 +24,7 @@ pub mod orca_dispatcher;
 pub mod orca_merge_repair;
 mod reducer;
 mod reducer_diagnostics;
+mod repair_gate;
 mod repo_load_trace;
 mod repo_monitor;
 mod repository_budget;
@@ -1367,6 +1368,37 @@ impl AppStore {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Run the complete external turn under the same worktree admission used by
+    /// Git effects. The worker owns admission even if its popover closes.
+    pub fn with_worktree_repair<T>(
+        &self,
+        repo_id: RepoId,
+        lifetime: u64,
+        workdir: &std::path::Path,
+        branch: Option<&str>,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let state = self.snapshot();
+        let origin = state
+            .repos
+            .iter()
+            .find(|repo| repo.id == repo_id && repo.lifetime() == lifetime)
+            .ok_or("原工作樹已關閉，請重新檢查目前狀態。")?;
+        let _lease = repair_gate::repair(&origin.spec.workdir, workdir)?;
+        let state = self.snapshot();
+        if !state
+            .repos
+            .iter()
+            .any(|repo| repo.id == repo_id && repo.lifetime() == lifetime)
+        {
+            return Err("原工作樹已關閉，請重新檢查目前狀態。".into());
+        }
+        if state.git_blocks_ai_repair(repo_id, workdir, branch) {
+            return Err("工作樹有進行中的 Git 操作，請完成後再使用 AI 修復。".into());
+        }
+        run()
     }
 
     pub fn dispatch(&self, msg: Msg) {

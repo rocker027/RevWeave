@@ -337,6 +337,98 @@ fn merge_repair_appears_after_refresh_and_survives_log_acknowledgement(
 }
 
 #[gpui::test]
+fn identical_merge_failures_keep_their_repository_and_command(cx: &mut gpui::TestAppContext) {
+    use gitcomet_state::model::{
+        CommandLogEntry, CommandLogKind, CommandSource, DiagnosticEntry, DiagnosticKind,
+    };
+    let (view, cx) = open_view(cx);
+    let summary = "Merge failed: base_head mismatch";
+    let command = CommandLogEntry {
+        source: CommandSource::User,
+        kind: CommandLogKind::Merge,
+        time: std::time::SystemTime::UNIX_EPOCH,
+        ok: false,
+        command: "git merge origin/main".into(),
+        summary: summary.into(),
+        stdout: "".into(),
+        stderr: "base_head mismatch".into(),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: None,
+        hook_operation_id: None,
+    };
+    let mut next = AppState::test_default();
+    for (repo_id, workdir) in [(RepoId(1), "/tmp/repair-a"), (RepoId(2), "/tmp/repair-b")] {
+        let mut repo = opening_repo_state(repo_id, Path::new(workdir));
+        repo.open = Loadable::Ready(());
+        repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+        repo.merge_commit_message = Loadable::Ready(Some("Merge origin/main".into()));
+        repo.feedback_mut().push_command_result(command.clone());
+        repo.feedback_mut().push_diagnostic(DiagnosticEntry {
+            time: command.time,
+            kind: DiagnosticKind::Error,
+            message: summary.into(),
+        });
+        next.repos.push(repo);
+    }
+    next.active_repo = Some(RepoId(1));
+    super::shortcuts::apply_state(cx, &view, Arc::new(next.clone()));
+    next.repos[0].feedback_mut().push_command_result(command);
+    super::shortcuts::apply_state(cx, &view, Arc::new(next));
+    cx.update(|_, app| {
+        let notices = view.read(app).toast_host.read(app).error_notices();
+        let sources: Vec<_> = notices
+            .iter()
+            .map(|(_, n)| (n.repo_id.unwrap(), n.repair_id.unwrap().sequence, n.count))
+            .collect();
+        assert_eq!(
+            sources,
+            [(RepoId(1), 2, 1), (RepoId(2), 1, 1), (RepoId(1), 1, 1)]
+        );
+    });
+}
+
+#[gpui::test]
+fn blocked_checkout_offers_recovery_only_for_a_typed_worktree_receipt(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{CommandLogEntry, CommandLogKind, CommandSource};
+    let (view, cx) = open_view(cx);
+    let workdir = Path::new("/tmp/checkout-with-pending-repair");
+    let repo_id = RepoId(9666);
+    let mut repo = opening_repo_state(repo_id, workdir);
+    repo.open = Loadable::Ready(());
+    repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+    let message =
+        "Checkout failed: previous repair status unknown [RevWeave-receipt:1020304050607080]";
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        source: CommandSource::User,
+        kind: CommandLogKind::RepairBlocked {
+            workdir: workdir.into(),
+        },
+        time: std::time::SystemTime::UNIX_EPOCH,
+        ok: false,
+        command: "Checkout branch".into(),
+        summary: message.into(),
+        stdout: "".into(),
+        stderr: "".into(),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: None,
+        hook_operation_id: None,
+    });
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo, repo_id));
+    report(cx, &view, message);
+    let notices = errors(cx, &view);
+    assert_eq!(notices.len(), 2);
+    click(cx, format!("toast_error_show_{}", notices[0].0));
+    assert!(cx.debug_bounds("confirm_stopped_repair").is_none());
+    click(cx, format!("error_details_row_{}", notices[1].0));
+    assert!(cx.debug_bounds("confirm_stopped_repair").is_some());
+    assert!(cx.debug_bounds("merge_repair").is_none());
+}
+
+#[gpui::test]
 fn local_changes_blocking_pull_show_guidance_output_and_a_review_action(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -424,6 +516,88 @@ Please commit your changes or stash them before you merge.\nAborting\n";
     });
 }
 
+fn failed_operation(id: GitOperationId, label: &str) -> GitHookOperation {
+    GitHookOperation {
+        id,
+        label: label.to_owned(),
+        context: None,
+        time: std::time::SystemTime::now(),
+        duration: None,
+        status: GitHookOperationStatus::Failed,
+        handled_by_prompt: false,
+        hooks: Vec::new(),
+        output: Default::default(),
+        output_bytes: 0,
+        output_truncated: false,
+        latest_line: String::new(),
+        command: None,
+        command_started: true,
+        transfer: None,
+        progress_lane: false,
+        progress: None,
+    }
+}
+
+#[gpui::test]
+fn blocked_fast_forward_reviews_the_original_commits_without_a_pending_merge(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{
+        CommandLogEntry, CommandLogKind, CommandSource, FastForwardContext,
+    };
+    let (view, cx) = open_view(cx);
+    let repo_id = RepoId(9698);
+    let mut repo = opening_repo_state(repo_id, Path::new("/tmp/fast-forward-source"));
+    repo.open = Loadable::Ready(());
+    repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+    repo.merge_commit_message = Loadable::Ready(None);
+    repo.head_commit = Some(CommitId("old".into()));
+    let context = Arc::new(FastForwardContext {
+        workdir: repo.spec.workdir.clone(),
+        head_branch: Some("refs/heads/main".into()),
+        head: repo.head_commit.clone().unwrap(),
+        reference: "refs/remotes/origin/main".into(),
+        incoming: CommitId("new".into()),
+        source_label: "origin/main".into(),
+        setup_tracking_ref: None,
+        merge_autostash: None,
+    });
+    let operation = GitOperationId(23);
+    repo.feedback_mut().hook_activity = vec![failed_operation(operation, "Merge")];
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        source: CommandSource::User,
+        kind: CommandLogKind::FastForward(Arc::clone(&context)),
+        time: std::time::SystemTime::now(),
+        ok: false,
+        command: "Merge".into(),
+        summary: "Fast-forward blocked by hook".into(),
+        stdout: "".into(),
+        stderr: "blocked".into(),
+        announce_success: false,
+        handled_by_prompt: false,
+        failure_id: None,
+        hook_operation_id: Some(operation),
+    });
+    super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo, repo_id));
+    draw_and_drain_test_window(cx);
+    let [(id, _, _)] = errors(cx, &view).try_into().expect("fast-forward failure");
+    click(cx, format!("toast_error_show_{id}"));
+    assert!(cx.debug_bounds("merge_repair").is_some());
+    assert!(cx.debug_bounds("repair_review").is_none());
+    cx.update(|_, app| {
+        let host = view.read(app).popover_host.clone();
+        host.update(app, |host, cx| {
+            host.receive_operation_report_for_test(repo_id, operation, cx)
+        });
+    });
+    draw_and_drain_test_window(cx);
+    click(cx, "repair_review");
+    assert_eq!(
+        popover(cx, &view),
+        Some(PopoverKind::RetryFastForward { repo_id, context })
+    );
+}
+
 #[gpui::test]
 fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
     cx: &mut gpui::TestAppContext,
@@ -444,11 +618,15 @@ fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
         local_branch: "topic".into(),
         tracking_ref: "refs/remotes/origin/topic".into(),
         head_branch: "refs/heads/topic".into(),
-        head: CommitId("old".into()),
+        head: Some(CommitId("old".into())),
         local_tip: CommitId("old".into()),
         remote_tip: CommitId("new".into()),
     };
-    repo.feedback_mut().push_command_result(CommandLogEntry {
+    repo.feedback_mut().hook_activity = vec![
+        failed_operation(GitOperationId(21), "Checkout remote branch"),
+        failed_operation(GitOperationId(22), "Checkout remote branch"),
+    ];
+    let entry = CommandLogEntry {
         source: CommandSource::User,
         kind: CommandLogKind::RemoteOverwrite(Arc::new(context.clone())),
         time: std::time::SystemTime::now(),
@@ -460,22 +638,37 @@ fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
         announce_success: false,
         handled_by_prompt: false,
         failure_id: None,
-        hook_operation_id: None,
+        hook_operation_id: Some(GitOperationId(21)),
+    };
+    repo.feedback_mut().push_command_result(entry.clone());
+    let second_context = RemoteOverwriteContext {
+        workdir: "/tmp/overwrite-second-tree".into(),
+        remote_tip: CommitId("second".into()),
+        ..context.clone()
+    };
+    repo.feedback_mut().push_command_result(CommandLogEntry {
+        kind: CommandLogKind::RemoteOverwrite(Arc::new(second_context)),
+        hook_operation_id: Some(GitOperationId(22)),
+        ..entry
     });
     super::shortcuts::apply_state(cx, &view, app_state_with_repo(repo, repo_id));
     draw_and_drain_test_window(cx);
-    let [(id, _, _)] = errors(cx, &view).try_into().expect("one overwrite error");
-    click(cx, format!("toast_error_show_{id}"));
+    let [(second, _, _), (id, _, _)] = errors(cx, &view)
+        .try_into()
+        .expect("distinct overwrite errors");
+    click(cx, format!("toast_error_show_{second}"));
     assert!(cx.debug_bounds("merge_repair").is_some());
     assert!(cx.debug_bounds("repair_review_worktree").is_some());
     assert!(cx.debug_bounds("repair_review").is_none());
     cx.update(|_, app| {
         let host = view.read(app).popover_host.clone();
         host.update(app, |host, cx| {
-            host.receive_overwrite_report_for_test(repo_id, cx)
+            host.receive_operation_report_for_test(repo_id, GitOperationId(21), cx)
         });
     });
     draw_and_drain_test_window(cx);
+    assert!(cx.debug_bounds("repair_review").is_none());
+    click(cx, format!("error_details_row_{id}"));
     assert!(cx.debug_bounds("merge_repair").is_some());
     assert!(cx.debug_bounds("repair_review").is_some());
     cx.update(|_, app| {
@@ -488,6 +681,19 @@ fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
             .unwrap();
         assert_eq!(result.read(app).text().to_string(), "Verified hook repair");
     });
+    cx.update(|window, app| {
+        view.update(app, |root, cx| {
+            root.open_popover_centered(
+                PopoverKind::HookActivity {
+                    repo_id,
+                    operation_id: Some(GitOperationId(21)),
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw_and_drain_test_window(cx);
     click(cx, "repair_review");
     crate::view::test_support::drain_store_worker(&view, cx);
     cx.update(|_, app| {

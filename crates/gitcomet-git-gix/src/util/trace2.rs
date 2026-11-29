@@ -236,6 +236,12 @@ pub(super) fn lfs_progress_tail_loop(
     }
 }
 
+#[derive(Default)]
+pub(super) struct HookTrace {
+    hooks: rustc_hash::FxHashMap<(String, u64), TracedHook>,
+    merge_sessions: rustc_hash::FxHashSet<String>,
+}
+
 pub(super) struct TracedHook {
     pub(super) id: HookExecutionId,
     pub(super) name: String,
@@ -253,7 +259,7 @@ pub(super) fn trace2_tail_loop(
         return;
     };
     let mut pending = Vec::<u8>::new();
-    let mut hooks = rustc_hash::FxHashMap::<(String, u64), TracedHook>::default();
+    let mut hooks = HookTrace::default();
     loop {
         let before = pending.len();
         let _ = file.read_to_end(&mut pending);
@@ -277,7 +283,7 @@ pub(super) fn parse_trace2_lines(
     pending: &mut Vec<u8>,
     eof: bool,
     context: &GitOperationContext,
-    hooks: &mut rustc_hash::FxHashMap<(String, u64), TracedHook>,
+    hooks: &mut HookTrace,
 ) {
     let consumed = pending
         .iter()
@@ -307,10 +313,21 @@ pub(super) fn trace2_u64(value: &serde_json::Value, key: &str) -> Option<u64> {
 pub(super) fn apply_trace2_event(
     value: &serde_json::Value,
     context: &GitOperationContext,
-    hooks: &mut rustc_hash::FxHashMap<(String, u64), TracedHook>,
+    hooks: &mut HookTrace,
 ) {
     let event = value.get("event").and_then(serde_json::Value::as_str);
     let sid = value.get("sid").and_then(serde_json::Value::as_str);
+    if event == Some("cmd_name") {
+        if let Some(sid) = sid
+            && value
+                .get("hierarchy")
+                .and_then(|v| v.as_str())
+                .is_some_and(|name| name == "merge" || name == "pull/merge")
+        {
+            hooks.merge_sessions.insert(sid.to_owned());
+        }
+        return;
+    }
     let child_id = trace2_u64(value, "child_id");
     let (Some(event), Some(sid), Some(child_id)) = (event, sid, child_id) else {
         return;
@@ -331,7 +348,7 @@ pub(super) fn apply_trace2_event(
                 sid: Arc::<str>::from(sid),
                 child_id,
             };
-            hooks.insert(
+            hooks.hooks.insert(
                 key,
                 TracedHook {
                     id: id.clone(),
@@ -354,7 +371,7 @@ pub(super) fn apply_trace2_event(
             });
         }
         "child_exit" => {
-            let Some(hook) = hooks.remove(&key) else {
+            let Some(hook) = hooks.hooks.remove(&key) else {
                 return;
             };
             let duration = value
@@ -369,6 +386,9 @@ pub(super) fn apply_trace2_event(
                 .and_then(|code| i32::try_from(code).ok());
             if hook.can_reject_refs && exit_code.is_some_and(|code| code != 0) {
                 context.record_ref_transaction_rejection();
+                if hooks.merge_sessions.contains(sid) {
+                    context.record_merge_ref_transaction_rejection();
+                }
             }
             context.emit(GitOperationEvent::HookFinished {
                 id: hook.id,

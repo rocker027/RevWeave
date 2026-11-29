@@ -14,6 +14,7 @@ pub mod diff_engine;
 pub mod domain;
 pub mod edit_signature;
 pub mod error;
+mod fast_forward;
 pub mod file_diff;
 pub mod filesystem;
 pub mod git_operation;

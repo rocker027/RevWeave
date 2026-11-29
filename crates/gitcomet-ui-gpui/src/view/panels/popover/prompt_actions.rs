@@ -262,6 +262,9 @@ impl PopoverHost {
             PopoverKind::ApplyFileChangeConfirm { repo_id, target } => {
                 apply_file_change_confirm::panel(self, repo_id, target, cx)
             }
+            PopoverKind::RetryFastForward { repo_id, context } => {
+                merge_commit_confirm::fast_forward_panel(self, repo_id, context, cx)
+            }
             PopoverKind::MergeCommitConfirm { repo_id, commit_id } => {
                 merge_commit_confirm::panel(self, repo_id, commit_id, cx)
             }

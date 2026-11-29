@@ -177,6 +177,20 @@ impl PaneStore {
         })
     }
 
+    pub fn with_worktree_repair<T>(
+        &self,
+        repo_id: RepoId,
+        lifetime: u64,
+        workdir: &std::path::Path,
+        branch: Option<&str>,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.store
+            .upgrade()
+            .ok_or("工作區已關閉。")?
+            .with_worktree_repair(repo_id, lifetime, workdir, branch, run)
+    }
+
     pub fn snapshot(&self) -> Option<Arc<AppState>> {
         self.store.upgrade().map(|store| store.snapshot())
     }

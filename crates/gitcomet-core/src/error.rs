@@ -12,6 +12,7 @@ struct ErrorData {
     kind: ErrorKind,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
     context: Option<ErrorContext>,
+    pending_repair: Option<PathBuf>,
 }
 
 /// The operation and native path associated with a failure. Diagnostic context
@@ -39,6 +40,7 @@ impl Error {
                 kind,
                 source: None,
                 context: None,
+                pending_repair: None,
             }),
         }
     }
@@ -86,6 +88,24 @@ impl Error {
 
     pub fn context(&self) -> Option<&ErrorContext> {
         self.data.context.as_ref()
+    }
+
+    /// The actual worktree whose earlier AI turn must finish before a Git write.
+    pub fn pending_repair(workdir: &Path, message: String) -> Self {
+        let mut error = Self::new(ErrorKind::Backend(message));
+        Arc::make_mut(&mut error.data).pending_repair = Some(workdir.to_owned());
+        error
+    }
+
+    pub fn pending_repair_workdir(&self) -> Option<&Path> {
+        self.data.pending_repair.as_deref()
+    }
+
+    pub fn with_fast_forward(mut self, context: crate::domain::FastForwardContext) -> Self {
+        if let ErrorKind::Git(failure) = &mut Arc::make_mut(&mut self.data).kind {
+            failure.extras_mut().fast_forward = Some(Arc::new(context));
+        }
+        self
     }
 
     pub fn with_remote_overwrite(mut self, context: crate::domain::RemoteOverwriteContext) -> Self {
@@ -202,6 +222,7 @@ pub struct GitFailure {
 struct GitFailureExtras {
     apply_file_change_retry: Option<crate::domain::ApplyFileChangeRetry>,
     auth_outcome: Option<crate::auth::AuthOutcome>,
+    fast_forward: Option<Arc<crate::domain::FastForwardContext>>,
     remote_overwrite: Option<Arc<crate::domain::RemoteOverwriteContext>>,
 }
 
@@ -273,6 +294,10 @@ impl GitFailure {
 
     pub fn apply_file_change_retry(&self) -> Option<&crate::domain::ApplyFileChangeRetry> {
         self.extras.as_ref()?.apply_file_change_retry.as_ref()
+    }
+
+    pub fn fast_forward(&self) -> Option<&Arc<crate::domain::FastForwardContext>> {
+        self.extras.as_ref()?.fast_forward.as_ref()
     }
 
     pub fn remote_overwrite(&self) -> Option<&Arc<crate::domain::RemoteOverwriteContext>> {

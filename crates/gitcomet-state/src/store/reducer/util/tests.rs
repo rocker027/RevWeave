@@ -1617,3 +1617,33 @@ fn stage_git_auth_env_stages_and_clears_shared_auth_slot() {
     clear_staged_git_auth_env();
     assert!(gitcomet_core::auth::take_staged_git_auth().is_none());
 }
+
+#[test]
+fn uncertain_ai_receipt_keeps_the_actual_worktree_in_command_and_action_logs() {
+    let mut repo = repo_state(4);
+    let target = Path::new("/linked/repair-target");
+    let error = Error::pending_repair(target, "尚無法確認 AI 已停止".into());
+    let inputs = crate::store::reducer::test_inputs::clock();
+    push_command_log(
+        &inputs,
+        &mut repo,
+        false,
+        &RepoCommandKind::MergeAbort,
+        &command_output("git merge --abort", "", ""),
+        Some(&error),
+        false,
+    );
+    push_action_log(
+        &inputs,
+        &mut repo,
+        false,
+        "Checkout".into(),
+        error.to_string(),
+        Some(&error),
+        false,
+    );
+    assert_eq!(repo.feedback.command_log.len(), 2);
+    assert!(repo.feedback.command_log.iter().all(|entry| matches!(
+        &entry.kind, CommandLogKind::RepairBlocked { workdir } if workdir == target
+    )));
+}

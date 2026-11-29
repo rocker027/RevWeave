@@ -1349,6 +1349,8 @@ impl WindowHostImpl for HostWindow {
                     root.report_error(
                         ErrorReport {
                             repo_id: root.active_repo_id(),
+                            repair_id: None,
+                            repair_guard_workdir: None,
                             message: message.to_string(),
                             display_message: None,
                             actions: actions.into_iter().map(ErrorAction::Hosted).collect(),

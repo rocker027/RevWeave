@@ -1137,6 +1137,10 @@ pub enum Msg {
         remote: String,
         branch: String,
     },
+    RetryFastForward {
+        repo_id: RepoId,
+        context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
+    },
     MergeRef {
         repo_id: RepoId,
         reference: String,

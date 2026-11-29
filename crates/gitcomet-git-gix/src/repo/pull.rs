@@ -177,7 +177,13 @@ impl GixRepo {
         command
     }
 
-    fn pull_target(&self, target: &PullTarget, mode: PullMode) -> Result<CommandOutput> {
+    fn pull_target(
+        &self,
+        target: &PullTarget,
+        mode: PullMode,
+        setup_tracking_ref: Option<&str>,
+    ) -> Result<CommandOutput> {
+        let destination = self.integration_destination();
         let command = self.pull_command(target, mode);
         let label = pull_command_label(&command);
         if let Some(operation) = gitcomet_core::git_operation::current() {
@@ -187,7 +193,27 @@ impl GixRepo {
                 },
             );
         }
-        self.run_integrating_git(command, &label)
+        self.run_integrating_git(command, &label).map_err(|error| {
+            if !gitcomet_core::git_operation::current()
+                .is_some_and(|op| op.merge_ref_transaction_rejected())
+            {
+                return error;
+            }
+            let incoming = self.resolve_ref_commit_impl("FETCH_HEAD").ok().flatten();
+            let source = format!(
+                "{} {}",
+                redact_url_userinfo(&target.repository),
+                target.source_ref.as_bstr()
+            );
+            self.fast_forward_failure(
+                error,
+                destination,
+                "FETCH_HEAD",
+                &source,
+                incoming,
+                setup_tracking_ref,
+            )
+        })
     }
 
     pub(super) fn pull_with_output_impl(&self, mode: PullMode) -> Result<CommandOutput> {
@@ -197,7 +223,7 @@ impl GixRepo {
             ))
         })?;
         if let Some(target) = self.configured_pull_target(&branch)? {
-            return self.pull_target(&target, mode);
+            return self.pull_target(&target, mode, None);
         }
 
         let remote = self.preferred_remote_name()?.ok_or_else(|| {
@@ -209,16 +235,25 @@ impl GixRepo {
         let repo = self.reopen_repo()?;
         let tracking_ref = automatic_upstream_tracking_ref(&repo, &target, &branch)?;
 
-        let output = self.pull_target(&target, mode)?;
+        let output = self.pull_target(&target, mode, Some(&tracking_ref))?;
+        self.set_pull_upstream(&tracking_ref, &branch)?;
+        Ok(output)
+    }
+
+    pub(super) fn pull_has_configured_target(&self, branch: &str) -> Result<bool> {
+        self.configured_pull_target(branch)
+            .map(|target| target.is_some())
+    }
+
+    pub(super) fn set_pull_upstream(&self, tracking_ref: &str, branch: &str) -> Result<()> {
         let mut set_upstream = self.git_workdir_cmd();
         set_upstream
             .args(["branch", "--set-upstream-to"])
             .arg(tracking_ref)
             .arg("--")
-            .arg(&branch);
+            .arg(branch);
         let label = pull_command_label(&set_upstream);
-        run_git_simple(set_upstream, &label)?;
-        Ok(output)
+        run_git_simple(set_upstream, &label)
     }
 
     pub(super) fn pull_branch_with_output_impl(
@@ -228,7 +263,7 @@ impl GixRepo {
     ) -> Result<CommandOutput> {
         validate_ref_like_arg(branch, "branch name")?;
         let target = PullTarget::new(remote.to_string(), format!("refs/heads/{branch}"))?;
-        self.pull_target(&target, PullMode::Merge)
+        self.pull_target(&target, PullMode::Merge, None)
     }
 }
 

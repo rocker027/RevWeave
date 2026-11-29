@@ -259,6 +259,8 @@ pub(in super::super) struct PopoverHost {
     /// The error shown in the error details dialog, by its toast id.
     error_details_selected: Option<u64>,
     merge_repairs: FxHashMap<(RepoId, merge_repair::RepairKind), merge_repair::MergeRepair>,
+    superseded_merge_operations: FxHashSet<(RepoId, GitOperationId)>,
+    confirming_stopped_repairs: FxHashSet<std::path::PathBuf>,
     error_details_text: error_details::TextState,
     error_details_scroll: ScrollHandle,
     error_details_rail_scroll: ScrollHandle,
@@ -751,6 +753,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
             | PopoverKind::InteractiveCherryPickConfirm { .. }
             | PopoverKind::RevertCommitConfirm { .. }
             | PopoverKind::ApplyFileChangeConfirm { .. }
+            | PopoverKind::RetryFastForward { .. }
             | PopoverKind::MergeCommitConfirm { .. }
             | PopoverKind::MergeRepair { .. }
             | PopoverKind::MergeAbortConfirm { .. }
@@ -1117,6 +1120,7 @@ fn popover_anchor_corner(kind: &PopoverKind) -> Anchor {
         | PopoverKind::InteractiveCherryPickConfirm { .. }
         | PopoverKind::RevertCommitConfirm { .. }
         | PopoverKind::ApplyFileChangeConfirm { .. }
+        | PopoverKind::RetryFastForward { .. }
         | PopoverKind::MergeCommitConfirm { .. }
         | PopoverKind::MergeRepair { .. }
         | PopoverKind::MergeAbortConfirm { .. }
@@ -1216,6 +1220,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         | PopoverKind::InteractiveCherryPickConfirm { .. }
         | PopoverKind::RevertCommitConfirm { .. }
         | PopoverKind::ApplyFileChangeConfirm { .. }
+        | PopoverKind::RetryFastForward { .. }
         | PopoverKind::MergeCommitConfirm { .. } => Some(DIALOG_380_WIDTH),
         PopoverKind::BranchExistsPrompt { .. } | PopoverKind::FilesystemConflict(_) => {
             Some(DIALOG_540_WIDTH)

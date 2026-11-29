@@ -1171,6 +1171,14 @@ fn command_success_is_worth_announcing(command: &RepoCommandKind) -> bool {
     )
 }
 
+fn blocked_repair_kind(error: Option<&Error>) -> Option<CommandLogKind> {
+    error?
+        .pending_repair_workdir()
+        .map(|path| CommandLogKind::RepairBlocked {
+            workdir: path.to_owned(),
+        })
+}
+
 pub(super) fn push_command_log(
     inputs: &ReducerInputs,
     repo_state: &mut RepoState,
@@ -1183,17 +1191,28 @@ pub(super) fn push_command_log(
     let (command_text, summary) = summarize_command(command, output, ok, error);
     mark_prompt_hook_operation(repo_state, handled_by_prompt);
 
+    let fast_forward = error.and_then(|error| match error.kind() {
+        ErrorKind::Git(failure) => failure.fast_forward().cloned(),
+        _ => None,
+    });
     let entry = CommandLogEntry {
         source: crate::model::CommandSource::User,
         time: inputs.now(),
         ok,
-        kind: match command {
-            RepoCommandKind::MergeRef { .. } => CommandLogKind::Merge,
-            RepoCommandKind::Pull { .. } | RepoCommandKind::PullBranch { .. } => {
-                CommandLogKind::Pull
-            }
-            _ => CommandLogKind::Other,
-        },
+        kind: blocked_repair_kind(error).unwrap_or_else(|| {
+            fast_forward.map_or_else(
+                || match command {
+                    RepoCommandKind::MergeRef { .. } | RepoCommandKind::RetryFastForward { .. } => {
+                        CommandLogKind::Merge
+                    }
+                    RepoCommandKind::Pull { .. } | RepoCommandKind::PullBranch { .. } => {
+                        CommandLogKind::Pull
+                    }
+                    _ => CommandLogKind::Other,
+                },
+                CommandLogKind::FastForward,
+            )
+        }),
         command: command_text,
         summary,
         stdout: command_log_text(&output.stdout),
@@ -1229,7 +1248,7 @@ pub(super) fn push_action_log(
         source: crate::model::CommandSource::User,
         time: inputs.now(),
         ok,
-        kind: CommandLogKind::Other,
+        kind: blocked_repair_kind(error).unwrap_or(CommandLogKind::Other),
         command,
         summary,
         stdout: Arc::from(""),
@@ -1433,7 +1452,7 @@ fn summarize_command(
             RepoCommandKind::RunMaintenance => "Maintenance",
             RepoCommandKind::Pull { .. } => "Pull",
             RepoCommandKind::PullBranch { .. } => "Pull",
-            RepoCommandKind::MergeRef { .. } => "Merge",
+            RepoCommandKind::MergeRef { .. } | RepoCommandKind::RetryFastForward { .. } => "Merge",
             RepoCommandKind::SquashRef { .. } => "Squash",
             RepoCommandKind::PushWithTags { request } => request.mode.label(),
             RepoCommandKind::Push | RepoCommandKind::PushBranch { .. } => "Push",
@@ -1577,6 +1596,9 @@ fn summarize_command(
                 "Completed"
             };
             format!("Pull {remote}/{branch}: {base}")
+        }
+        RepoCommandKind::RetryFastForward { context } => {
+            format!("Fast-forwarded to {}", context.incoming)
         }
         RepoCommandKind::MergeRef { reference } => {
             let base = if output.stdout.contains("Already up to date") {

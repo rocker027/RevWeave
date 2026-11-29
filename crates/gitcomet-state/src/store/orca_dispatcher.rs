@@ -22,6 +22,7 @@ const MAX_ASSISTANT_MESSAGE_CHARS: usize = 280;
 pub struct OrcaCliDispatcher {
     override_executable: Option<PathBuf>,
     command_timeout: Option<std::time::Duration>,
+    local_environment: bool,
 }
 
 impl OrcaCliDispatcher {
@@ -29,6 +30,7 @@ impl OrcaCliDispatcher {
         Self {
             override_executable: None,
             command_timeout: None,
+            local_environment: false,
         }
     }
 
@@ -38,6 +40,14 @@ impl OrcaCliDispatcher {
         Self {
             override_executable: Some(executable),
             command_timeout: None,
+            local_environment: false,
+        }
+    }
+
+    pub(super) fn for_local_repair(&self) -> Self {
+        Self {
+            local_environment: true,
+            ..self.clone()
         }
     }
 
@@ -84,6 +94,12 @@ impl OrcaCliDispatcher {
 
         let mut command = Command::new(&exe);
         command.args(args);
+        if self.local_environment {
+            command.args(["--environment", "local"]);
+            command
+                .env_remove("ORCA_PAIRING_CODE")
+                .env_remove("ORCA_REMOTE_PAIRING");
+        }
         let output = match self.command_timeout {
             Some(timeout) => gitcomet_core::process::probe_output(
                 command,
@@ -324,6 +340,7 @@ fn find_executable_in_path(
 fn extract_operation_id(json: &Value) -> Option<String> {
     json.get("operationId")
         .or_else(|| json.get("error").and_then(|e| e.get("operationId")))
+        .or_else(|| json.pointer("/error/data/operationId"))
         .or_else(|| json.get("result").and_then(|r| r.get("operationId")))
         .or_else(|| {
             json.get("result")

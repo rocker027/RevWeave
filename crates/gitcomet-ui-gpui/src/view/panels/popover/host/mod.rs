@@ -926,6 +926,8 @@ impl PopoverHost {
             hook_activity_output_scroll: ScrollHandle::new(),
             error_details_selected: None,
             merge_repairs: FxHashMap::default(),
+            superseded_merge_operations: FxHashSet::default(),
+            confirming_stopped_repairs: FxHashSet::default(),
             error_details_text: Default::default(),
             error_details_scroll: ScrollHandle::new(),
             error_details_rail_scroll: ScrollHandle::new(),
@@ -1366,13 +1368,14 @@ impl PopoverHost {
     /// close it once none is left.
     pub(in crate::view) fn error_notices_changed(
         &mut self,
-        errors: usize,
+        errors: &[(u64, Rc<ErrorNotice>)],
         cx: &mut gpui::Context<Self>,
     ) {
+        self.retain_visible_operation_repairs(errors);
         if !matches!(self.popover, Some(PopoverKind::ErrorDetails { .. })) {
             return;
         }
-        if errors == 0 {
+        if errors.is_empty() {
             self.close_popover(cx);
         } else {
             cx.notify();
@@ -1881,8 +1884,12 @@ impl PopoverHost {
             self.explain_working_tree_required(cx);
             return;
         }
-        if let PopoverKind::MergeRepair { repo_id } = &kind {
-            self.invalidate_merge_panel_check(*repo_id);
+        match &kind {
+            PopoverKind::MergeRepair { repo_id } | PopoverKind::HookActivity { repo_id, .. } => {
+                self.invalidate_merge_panel_check(Some(*repo_id))
+            }
+            PopoverKind::ErrorDetails { .. } => self.invalidate_merge_panel_check(None),
+            _ => {}
         }
         self.focus_return = focus_return;
         self.markdown_image_approval = markdown_image_approval;

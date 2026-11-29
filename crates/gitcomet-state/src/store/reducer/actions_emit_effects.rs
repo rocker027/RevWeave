@@ -854,7 +854,8 @@ fn command_may_change_large_file_support(command: &RepoCommandKind) -> bool {
         // New commits or checked-out files can bring other `.gitattributes`.
         RepoCommandKind::Pull { .. }
         | RepoCommandKind::PullBranch { .. }
-        | RepoCommandKind::MergeRef { .. }
+        | RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::MergeRef { .. }
         | RepoCommandKind::SquashRef { .. }
         | RepoCommandKind::Reset { .. }
         | RepoCommandKind::SquashCommits { .. }
@@ -920,7 +921,8 @@ fn command_may_change_large_file_support(command: &RepoCommandKind) -> bool {
 fn tracks_local_actions_in_flight(command: &RepoCommandKind) -> bool {
     matches!(
         command,
-        RepoCommandKind::MergeRef { .. }
+        RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::Reset { .. }
             | RepoCommandKind::SquashCommits { .. }
@@ -966,7 +968,8 @@ fn tracks_local_actions_in_flight(command: &RepoCommandKind) -> bool {
 pub(super) fn command_touches_sequencer_state(command: &RepoCommandKind) -> bool {
     matches!(
         command,
-        RepoCommandKind::MergeRef { .. }
+        RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::SquashCommits { .. }
             | RepoCommandKind::RewordCommit { .. }
@@ -991,6 +994,7 @@ fn command_clears_pending_force_push_lease(
         command,
         RepoCommandKind::Pull { .. }
             | RepoCommandKind::PullBranch { .. }
+            | RepoCommandKind::RetryFastForward { .. }
             | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::PushWithTags { .. }

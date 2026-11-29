@@ -7,11 +7,19 @@ use gitcomet_core::text_format::TextFormat;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+/// Identifies the command result within its repository, across close and reopen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RepairNoticeId {
+    pub(crate) lifetime: u64,
+    pub(crate) sequence: u64,
+}
+
 /// An error to show the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ErrorReport {
     pub(crate) repo_id: Option<RepoId>,
-    /// The source message is also the key for repeated errors.
+    pub(crate) repair_id: Option<RepairNoticeId>,
+    pub(crate) repair_guard_workdir: Option<PathBuf>,
     pub(crate) message: String,
     pub(crate) display_message: Option<String>,
     pub(crate) actions: Vec<ErrorAction>,
@@ -21,6 +29,8 @@ impl ErrorReport {
     pub(crate) fn message(repo_id: Option<RepoId>, message: impl Into<String>) -> Self {
         Self {
             repo_id,
+            repair_id: None,
+            repair_guard_workdir: None,
             message: message.into(),
             display_message: None,
             actions: Vec::new(),
@@ -37,6 +47,12 @@ impl ErrorReport {
         entry: &gitcomet_state::model::CommandLogEntry,
         language: Language,
     ) -> Self {
+        use gitcomet_state::model::CommandLogKind;
+        if let CommandLogKind::RepairBlocked { workdir } = &entry.kind {
+            let mut report = Self::message(Some(repo_id), entry.summary.clone());
+            report.repair_guard_workdir = Some(workdir.clone());
+            return report;
+        }
         if entry.failure_id != Some(gitcomet_core::error::GitFailureId::WorktreeWouldBeOverwritten)
             || entry.kind != gitcomet_state::model::CommandLogKind::Pull
         {
@@ -163,7 +179,8 @@ impl ErrorAction {
 #[derive(Clone, Debug)]
 pub(crate) struct ErrorNotice {
     pub(crate) repo_id: Option<RepoId>,
-    /// As reported; identical messages share one notice.
+    pub(crate) repair_id: Option<RepairNoticeId>,
+    pub(crate) repair_guard_workdir: Option<PathBuf>,
     pub(crate) message: String,
     pub(crate) text: ErrorText,
     pub(crate) actions: Vec<ErrorAction>,
@@ -177,6 +194,8 @@ impl ErrorNotice {
         Self {
             text: report.display_text(),
             repo_id: report.repo_id,
+            repair_id: report.repair_id,
+            repair_guard_workdir: report.repair_guard_workdir,
             message: report.message,
             actions: report.actions,
             time: SystemTime::now(),
@@ -184,11 +203,17 @@ impl ErrorNotice {
         }
     }
 
-    /// The same error again.
+    pub(crate) fn matches_report(&self, report: &ErrorReport) -> bool {
+        self.repo_id == report.repo_id
+            && self.repair_id == report.repair_id
+            && self.repair_guard_workdir == report.repair_guard_workdir
+            && self.message == report.message
+    }
+
     pub(crate) fn repeat(&mut self, report: ErrorReport) {
+        debug_assert!(self.matches_report(&report));
         self.count = self.count.saturating_add(1);
         self.time = SystemTime::now();
-        self.repo_id = self.repo_id.or(report.repo_id);
         self.text = report.display_text();
         if !report.actions.is_empty() {
             self.actions = report.actions;
@@ -427,12 +452,22 @@ mod tests {
     }
 
     #[test]
-    fn repeats_count_and_keep_the_first_repo() {
-        let mut notice = ErrorNotice::new(ErrorReport::message(None, "boom"));
+    fn repeats_count_within_the_same_repository_and_operation() {
+        let mut notice = ErrorNotice::new(ErrorReport::message(Some(RepoId(3)), "boom"));
         notice.repeat(ErrorReport::message(Some(RepoId(3)), "boom"));
-        notice.repeat(ErrorReport::message(Some(RepoId(4)), "boom"));
-        assert_eq!(notice.count, 3);
-        assert_eq!(notice.repo_id, Some(RepoId(3)));
+        assert_eq!(notice.count, 2);
+        assert!(!notice.matches_report(&ErrorReport::message(Some(RepoId(4)), "boom")));
+        assert!(!notice.matches_report(&ErrorReport::message(None, "boom")));
+        let mut repair = ErrorReport::message(Some(RepoId(3)), "boom");
+        repair.repair_id = Some(RepairNoticeId {
+            lifetime: 1,
+            sequence: 2,
+        });
+        assert!(!notice.matches_report(&repair));
+        let first = ErrorNotice::new(repair.clone());
+        assert!(first.matches_report(&repair));
+        repair.repair_id.as_mut().unwrap().sequence += 1;
+        assert!(!first.matches_report(&repair));
     }
 
     #[test]

@@ -3131,6 +3131,48 @@ fn f9_live_terminal_opened_after_confirm_blocks_cleanup_on_real_repo() {
 }
 
 #[test]
+fn ai_repair_rechecks_queued_git_work_and_finish_and_releases_a_failed_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path();
+    let (mut state, mut repos, ids, id) = setup_state_with_repo(target);
+    let lifetime = state.repos[0].lifetime();
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    state.repos[0].local_actions_in_flight = 1;
+    store.replace_snapshot_for_test(Arc::new(state.clone()));
+    assert!(
+        store
+            .with_worktree_repair::<()>(id, lifetime, target, None, || panic!("Git is active"))
+            .is_err()
+    );
+
+    state.repos[0].local_actions_in_flight = 0;
+    store.replace_snapshot_for_test(Arc::new(state.clone()));
+    assert_eq!(
+        store.with_worktree_repair::<()>(id, lifetime, target, None, || Err("agent failed".into())),
+        Err("agent failed".into())
+    );
+    assert!(crate::store::repair_gate::git(target).is_ok());
+
+    preview_and_confirm_single(
+        &mut state,
+        &mut repos,
+        &ids,
+        id,
+        FinishMode::MergeInto,
+        false,
+        true,
+    );
+    store.replace_snapshot_for_test(Arc::new(state));
+    assert!(
+        store
+            .with_worktree_repair::<()>(id, lifetime, target, Some("feat/a"), || panic!(
+                "Finish is active"
+            ))
+            .is_err()
+    );
+}
+
+#[test]
 fn f10_active_finish_run_blocks_conflicting_mutations_and_allows_conflict_tools() {
     let (mut state, mut repos, id_alloc, repo_id) =
         setup_state_with_repo(Path::new("/tmp/repo-main"));
@@ -3146,6 +3188,7 @@ fn f10_active_finish_run_blocks_conflicting_mutations_and_allows_conflict_tools(
     assert!(state.worktree_finish_owns_workdir(Path::new("/tmp/repo-main")));
     assert!(state.worktree_finish_owns_workdir(Path::new("/tmp/repo-wt-a")));
     assert!(state.repo_history_rewrite_busy(repo_id));
+    assert!(state.git_blocks_ai_repair(repo_id, Path::new("/tmp/repo-wt-a"), Some("feat/a")));
 
     // All conflicting mutating messages on protected worktrees must be blocked (zero effects).
     let blocked_msgs = vec![

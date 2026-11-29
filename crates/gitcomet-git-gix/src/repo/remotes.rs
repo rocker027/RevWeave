@@ -4,7 +4,7 @@ use crate::util::{
     bytes_to_text_preserving_utf8, describe_path_list, run_git_capture, run_git_simple,
     run_git_with_output, validate_ref_like_arg,
 };
-use gitcomet_core::domain::{CommitId, Remote, RemoteBranch, Upstream};
+use gitcomet_core::domain::{CommitId, FastForwardContext, Remote, RemoteBranch, Upstream};
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::remote_url::{RemoteUrlPolicy, validate_remote_url_with_policy};
 use gitcomet_core::services::{CancellationToken, CommandOutput, RemoteUrlKind, Result};
@@ -1469,6 +1469,10 @@ impl GixRepo {
     pub(super) fn merge_ref_with_output_impl(&self, reference: &str) -> Result<CommandOutput> {
         validate_ref_like_arg(reference, "reference")?;
 
+        let destination = self.integration_destination();
+        let expected = destination
+            .as_ref()
+            .and_then(|_| self.resolve_ref_commit_impl(reference).ok().flatten());
         let command_str = format!("git merge --ff --no-edit {reference}");
         let mut cmd = self.git_workdir_cmd();
         cmd.args(NO_COLOR_CONFIG)
@@ -1479,6 +1483,163 @@ impl GixRepo {
             .arg("--")
             .arg(reference);
         self.run_integrating_git(cmd, &command_str)
+            .map_err(|error| {
+                self.fast_forward_failure(error, destination, reference, reference, expected, None)
+            })
+    }
+
+    pub(super) fn integration_destination(&self) -> Option<(Option<String>, CommitId)> {
+        gitcomet_core::git_operation::current()?;
+        let branch = self
+            .current_branch_name()
+            .ok()?
+            .map(|name| format!("refs/heads/{name}"));
+        Some((branch, self.head_commit_id_impl().ok()??))
+    }
+
+    pub(super) fn fast_forward_failure(
+        &self,
+        error: Error,
+        destination: Option<(Option<String>, CommitId)>,
+        reference: &str,
+        source_label: &str,
+        incoming: Option<CommitId>,
+        setup_tracking_ref: Option<&str>,
+    ) -> Error {
+        let (Some((head_branch, head)), Some(incoming)) = (destination, incoming) else {
+            return error;
+        };
+        if !gitcomet_core::git_operation::current()
+            .is_some_and(|op| op.merge_ref_transaction_rejected())
+        {
+            return error;
+        }
+        let Ok(merge_autostash) = self.resolve_ref_commit_impl("MERGE_AUTOSTASH") else {
+            return error;
+        };
+        let context = FastForwardContext {
+            merge_autostash,
+            workdir: gitcomet_core::path_utils::canonicalize_or_original(self.spec.workdir.clone()),
+            head_branch,
+            head,
+            reference: reference.to_owned(),
+            incoming,
+            source_label: source_label.to_owned(),
+            setup_tracking_ref: setup_tracking_ref.map(str::to_owned),
+        };
+        if context.verify(&self.spec.workdir).is_ok() {
+            error.with_fast_forward(context)
+        } else {
+            error
+        }
+    }
+
+    pub(super) fn retry_fast_forward_impl(
+        &self,
+        context: &FastForwardContext,
+    ) -> Result<CommandOutput> {
+        context.verify(&self.spec.workdir)?;
+        let upstream = context.setup_tracking_ref.as_deref().zip(
+            context
+                .head_branch
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/")),
+        );
+        if let Some((tracking, branch)) = upstream
+            && (self.pull_has_configured_target(branch)?
+                || self.resolve_ref_commit_impl(tracking)?.as_ref() != Some(&context.incoming))
+        {
+            return Err(Error::new(ErrorKind::Unsupported(
+                "The proposed upstream has changed. Review the pull again.",
+            )));
+        }
+        // Updating HEAD with its expected old oid locks both the worktree HEAD
+        // and its referent. Verify the symbolic branch under those locks too:
+        // another branch could point at the same old oid.
+        let mut updates = format!("update HEAD {} {}\n", context.incoming, context.head);
+        let orig = self.resolve_ref_commit_impl("ORIG_HEAD")?;
+        if orig.as_ref() != Some(&context.head) {
+            let zero = "0".repeat(context.head.as_ref().len());
+            updates.push_str(&format!(
+                "update ORIG_HEAD {} {}\n",
+                context.head,
+                orig.as_ref().map_or(zero.as_str(), AsRef::as_ref)
+            ));
+        }
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "update-ref",
+            "--stdin",
+            "-m",
+            &format!("merge {}: Fast-forward", context.reference),
+        ]);
+        let pinned = context.clone();
+        let label = format!("Fast-forward {} to {}", context.head, context.incoming);
+        crate::util::run_git_prepared_transaction(cmd, &label, updates, move || {
+            pinned.verify(&pinned.workdir)?;
+            let mut sync = crate::util::git_workdir_cmd_for(&pinned.workdir);
+            sync.args([
+                "read-tree",
+                "-u",
+                "-m",
+                pinned.head.as_ref(),
+                pinned.incoming.as_ref(),
+            ]);
+            run_git_simple(sync, "git read-tree during reviewed fast-forward")
+        })
+        .map_err(|err| {
+            if gitcomet_core::git_operation::current()
+                .is_some_and(|op| op.ref_transaction_rejected())
+                && context.verify(&self.spec.workdir).is_ok()
+            {
+                err.with_fast_forward(context.clone())
+            } else {
+                err
+            }
+        })?;
+        // The branch has moved. Any subsequent failure needs attention but
+        // must never offer another attempt to move the branch.
+        let mut post = self.git_workdir_cmd();
+        post.args(["hook", "run", "--ignore-missing", "post-merge", "--", "0"]);
+        let post_result = run_git_simple(post, "git post-merge hook");
+        if let Some(stash) = &context.merge_autostash {
+            let pinned = context.clone();
+            let stash_id = stash.clone();
+            let updates = format!(
+                "verify HEAD {}\ndelete MERGE_AUTOSTASH {}\n",
+                context.incoming, stash
+            );
+            let mut cmd = self.git_workdir_cmd();
+            cmd.args([
+                "update-ref",
+                "--stdin",
+                "-m",
+                "apply autostash after fast-forward",
+            ]);
+            crate::util::run_git_prepared_transaction(cmd, "restore autostash after fast-forward", updates, move || {
+                pinned.verify_branch(&pinned.workdir)?;
+                let mut apply = crate::util::git_workdir_cmd_for(&pinned.workdir);
+                apply.args(["stash", "apply", stash_id.as_ref()]);
+                run_git_simple(apply, "git stash apply MERGE_AUTOSTASH")
+            }).map_err(|error| Error::new(ErrorKind::Backend(format!(
+                "Fast-forward completed. Review the working tree and the original autostash ({stash}): {error}"
+            ))).with_source(error))?;
+        }
+        if let Some((tracking, branch)) = upstream {
+            self.set_pull_upstream(tracking, branch).map_err(|error| {
+                Error::new(ErrorKind::Backend(format!(
+                    "Fast-forward completed but the upstream could not be set: {error}"
+                )))
+                .with_source(error)
+            })?;
+        }
+        post_result.map_err(|error| {
+            Error::new(ErrorKind::Backend(format!(
+                "Fast-forward completed but the post-merge hook failed: {error}"
+            )))
+            .with_source(error)
+        })?;
+        Ok(CommandOutput::empty_success(label))
     }
 
     /// Runs a pull or merge. A failure that leaves a new merge or rebase

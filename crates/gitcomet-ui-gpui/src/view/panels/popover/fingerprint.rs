@@ -339,6 +339,7 @@ fn repo_for_popover<'a>(
         | PopoverKind::InteractiveCherryPickConfirm { repo_id, .. }
         | PopoverKind::ApplyFileChangeConfirm { repo_id, .. }
         | PopoverKind::RevertCommitConfirm { repo_id, .. }
+        | PopoverKind::RetryFastForward { repo_id, .. }
         | PopoverKind::MergeCommitConfirm { repo_id, .. }
         | PopoverKind::MergeRepair { repo_id }
         | PopoverKind::MergeAbortConfirm { repo_id }
@@ -704,6 +705,7 @@ fn hash_repo_for_popover<H: Hasher>(
         | PopoverKind::InteractiveRebaseAutosquashMenu
         | PopoverKind::RebaseReword { .. }
         | PopoverKind::RebaseOntoConfirm { .. }
+        | PopoverKind::RetryFastForward { .. }
         | PopoverKind::MergeCommitConfirm { .. }
         | PopoverKind::MergeAbortConfirm { .. }
         | PopoverKind::ResetPrompt { .. }
@@ -972,6 +974,10 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
                 entry.commit_id.hash(hasher);
                 std::mem::discriminant(&entry.action).hash(hasher);
             }
+        }
+        PopoverKind::RetryFastForward { repo_id, context } => {
+            repo_id.hash(hasher);
+            context.hash(hasher);
         }
         PopoverKind::MergeCommitConfirm { repo_id, commit_id } => {
             repo_id.hash(hasher);

@@ -1265,9 +1265,9 @@ impl GitCometView {
 
         // The error details dialog shows what the toast host holds.
         let toast_errors_subscription = cx.observe(&toast_host, |this, toast_host, cx| {
-            let errors = toast_host.read(cx).error_notices().len();
+            let errors = toast_host.read(cx).error_notices();
             this.popover_host
-                .update(cx, |host, cx| host.error_notices_changed(errors, cx));
+                .update(cx, |host, cx| host.error_notices_changed(&errors, cx));
         });
 
         let closing_view = cx.weak_entity();

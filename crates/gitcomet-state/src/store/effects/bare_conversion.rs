@@ -75,6 +75,7 @@ pub(super) fn disable(
             super::super::bare_conversion::quiesce(&common_dir, operation.cancellation())?;
             let gate = super::super::mutation_gate::for_repo(repo.as_ref());
             let _mutation = gate.write().unwrap_or_else(|error| error.into_inner());
+            let _worktree = super::super::repair_gate::git(&repo.spec().workdir)?;
             let _scope = operation.attach();
             let result = repo.disable_bare_mode_cancellable(&preview, operation.cancellation())?;
             if let Err(error) = msg_tx

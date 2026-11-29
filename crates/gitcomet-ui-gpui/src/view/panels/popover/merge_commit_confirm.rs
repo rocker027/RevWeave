@@ -95,6 +95,68 @@ pub(super) fn panel(
     )
 }
 
+pub(super) fn fast_forward_panel(
+    this: &mut PopoverHost,
+    repo_id: RepoId,
+    context: Arc<gitcomet_state::model::FastForwardContext>,
+    cx: &mut gpui::Context<PopoverHost>,
+) -> gpui::Div {
+    let ready = move |state: &AppState| {
+        let repo = state.repos.iter().find(|repo| repo.id == repo_id);
+        merge_commit_is_allowed(repo, &state.large_file_settings)
+            && !state.worktree_finish_blocks_workdir_mutation(repo_id)
+    };
+    let destination = context
+        .head_branch
+        .as_deref()
+        .and_then(|name| name.strip_prefix("refs/heads/"))
+        .unwrap_or("HEAD");
+    let source = &context.source_label;
+    let head = context.head.short();
+    let incoming = context.incoming.short();
+    let message = match Language::current(cx) {
+        Language::English => {
+            format!("Fast-forward {destination} from {head} to {source} ({incoming})?")
+        }
+        Language::TraditionalChinese => {
+            format!("要將 {destination} 從 {head} 快轉到 {source}（{incoming}）嗎？")
+        }
+    };
+    let theme = this.theme;
+    ConfirmDialog::new(
+        text(cx, "Confirm fast-forward", "重新確認快轉"),
+        DIALOG_380_WIDTH,
+    )
+    .text(theme, message)
+    .note(
+        theme,
+        text(
+            cx,
+            "Git will verify both revisions and run your hooks again.",
+            "Git 會重新核對兩端提交並執行 hooks。",
+        ),
+    )
+    .render(
+        theme,
+        dialog_cancel_button("fast_forward_cancel", "fast_forward_cancel_hint", theme, cx),
+        div().child(
+            components::Button::new("fast_forward_confirm", text(cx, "Fast-forward", "快轉"))
+                .disabled(!ready(&this.state))
+                .style(components::ButtonStyle::Filled)
+                .on_click(theme, cx, move |this, _, _, cx| {
+                    if this.history_store.snapshot().as_deref().is_some_and(ready) {
+                        this.store.dispatch(Msg::RetryFastForward {
+                            repo_id,
+                            context: Arc::clone(&context),
+                        });
+                        this.close_popover(cx);
+                    }
+                }),
+        ),
+        cx,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

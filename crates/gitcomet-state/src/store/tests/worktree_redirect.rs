@@ -191,9 +191,11 @@ fi
     assert_eq!(context.tracking_ref, tracking_ref);
     assert_eq!(context.head_branch, "feature");
     assert_eq!(context.local_tip.as_ref(), old);
-    assert_eq!(context.head.as_ref(), old);
+    assert_eq!(context.head.as_ref().map(AsRef::as_ref), Some(old.as_str()));
     assert_eq!(context.remote_tip.as_ref(), target);
     fs::write(&validator, "valid\n").unwrap();
+    fs::write(linked.join("a.txt"), "keep my staged change\n").unwrap();
+    run_git(&linked, &["add", "a.txt"]);
     let prompt = BranchExistsPromptState::for_remote_overwrite(repo_id, context);
     let review = || {
         store.dispatch(Msg::ShowBranchExistsPrompt {
@@ -227,6 +229,18 @@ fi
     wait_for_active_tab(&store, &linked);
     assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), target);
     assert_eq!(
+        git_output(
+            &linked,
+            &["rev-parse", "--symbolic-full-name", "@{upstream}"]
+        ),
+        tracking_ref
+    );
+    assert_eq!(fs::read_to_string(linked.join("b.txt")).unwrap(), "two\n");
+    assert_eq!(
+        git_output(&linked, &["show", ":a.txt"]),
+        "keep my staged change"
+    );
+    assert_eq!(
         git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
         "main"
     );
@@ -235,6 +249,17 @@ fi
 #[cfg(unix)]
 #[test]
 fn remote_overwrite_hook_repair_pins_partial_checkout_after_only_head_switch_was_refused() {
+    check_partial_checkout_repair(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_overwrite_hook_repair_from_an_unborn_head() {
+    check_partial_checkout_repair(true);
+}
+
+#[cfg(unix)]
+fn check_partial_checkout_repair(unborn: bool) {
     use crate::model::CommandLogKind;
     use gitcomet_core::services::CheckoutRemoteBranchMode;
 
@@ -242,6 +267,9 @@ fn remote_overwrite_hook_repair_pins_partial_checkout_after_only_head_switch_was
     run_git(&origin, &["branch", "destination", "feature"]);
     let tracking_ref = "refs/remotes/custom/incoming";
     run_git(&origin, &["update-ref", tracking_ref, "main"]);
+    if unborn {
+        run_git(&origin, &["switch", "--orphan", "unborn"]);
+    }
     install_overwrite_validator(
         &origin,
         r#"#!/bin/sh
@@ -282,16 +310,86 @@ done
         })
         .unwrap();
     assert_eq!(context.workdir, origin);
-    assert_eq!(context.head_branch, "main");
+    let original_branch = if unborn { "unborn" } else { "main" };
+    assert_eq!(context.head_branch, original_branch);
+    assert_eq!(context.head.is_none(), unborn);
     assert_eq!(
         git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
-        "main"
+        original_branch
     );
     assert_eq!(
         context.local_tip.as_ref(),
         git_output(&origin, &["rev-parse", "destination"])
     );
     assert_eq!(context.local_tip, context.remote_tip);
+    let retry = || Msg::CheckoutRemoteBranch {
+        repo_id,
+        remote: "origin".into(),
+        branch: "incoming".into(),
+        local_branch: "destination".into(),
+        mode: CheckoutRemoteBranchMode::OverwriteIfUnchanged(Arc::clone(context)),
+    };
+    gitcomet_core::test_support::script::install_hook(
+        &origin,
+        "reference-transaction",
+        "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho 'validator still refuses' >&2\nexit 1\n",
+    );
+    store.dispatch(retry());
+    wait_until(
+        "another hook refusal to produce a new repair receipt",
+        || {
+            store.snapshot().repos[0]
+                .feedback
+                .command_log
+                .iter()
+                .any(|entry| {
+                    matches!(entry.kind, CommandLogKind::RemoteOverwrite(_))
+                        && entry.stderr.contains("validator still refuses")
+                })
+        },
+    );
+    assert_eq!(
+        git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
+        original_branch
+    );
+    gitcomet_core::test_support::script::install_hook(
+        &origin,
+        "reference-transaction",
+        "#!/bin/sh\nexit 0\n",
+    );
+    gitcomet_core::test_support::script::install_hook(
+        &origin,
+        "post-checkout",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(git rev-parse --git-path checkout-args)\"\n",
+    );
+    store.dispatch(retry());
+    wait_until(
+        "reviewed checkout to attach HEAD and run post-checkout",
+        || {
+            fs::read_to_string(origin.join(".git/checkout-args"))
+                .is_ok_and(|args| args.ends_with("1\n"))
+        },
+    );
+    assert_eq!(
+        git_output(&origin, &["symbolic-ref", "--short", "HEAD"]),
+        "destination"
+    );
+    assert_eq!(
+        git_output(
+            &origin,
+            &["rev-parse", "--symbolic-full-name", "@{upstream}"]
+        ),
+        tracking_ref
+    );
+    let old = context
+        .head
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "0".repeat(context.remote_tip.as_ref().len()));
+    assert_eq!(
+        fs::read_to_string(origin.join(".git/checkout-args")).unwrap(),
+        format!("{old}\n{}\n1\n", context.remote_tip)
+    );
 }
 
 #[test]

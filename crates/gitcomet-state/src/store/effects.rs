@@ -251,6 +251,7 @@ pub(super) fn schedule_effect(
                 let mut last_sent: Option<std::time::Instant> = None;
                 let mut withheld: Option<gitcomet_core::filesystem::Progress> = None;
                 let mut operation_leases = Vec::new();
+                let mut worktree_leases = Vec::new();
                 let mut checked_roots = std::collections::HashSet::new();
                 let result = msg_tx
                     .filesystem
@@ -269,6 +270,8 @@ pub(super) fn schedule_effect(
                                 continue;
                             }
                             let repository = target.repository.as_ref().ok_or_else(|| std::io::Error::other("Wait for this repository to finish opening before changing its files."))?;
+                            worktree_leases.push(super::repair_gate::git(&repository.spec().workdir)
+                                .map_err(|error| std::io::Error::other(error.to_string()))?);
                             operation_leases.push(repository.acquire_operation_lease()
                                 .map_err(|error| std::io::Error::other(error.to_string()))?);
                             super::repository_requirement::check(repository.as_ref(), gitcomet_core::domain::RepositoryRequirement::WorkingTree)

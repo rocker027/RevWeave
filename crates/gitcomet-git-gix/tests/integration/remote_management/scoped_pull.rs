@@ -385,3 +385,173 @@ fn automatic_upstream_rejects_a_destination_shared_by_other_sources_before_fetch
         assert_eq!(fs::read(work.join(".git/config")).unwrap(), config);
     }
 }
+
+#[cfg(unix)]
+fn reject_ref(workdir: &Path, reference: &str) {
+    fs::create_dir_all(workdir.join(".git/hooks")).unwrap();
+    run_git(workdir, &["config", "core.hooksPath", ".git/hooks"]);
+    gitcomet_core::test_support::script::install_hook(
+        workdir,
+        "reference-transaction",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nwhile read -r old new ref; do\n  [ \"$ref\" != '{reference}' ] || exit 1\ndone\n"
+        ),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_forward_hook_graph_retry_binds_both_tips_and_preserves_worktree_edits() {
+    use gitcomet_core::git_operation::{self, GitOperationContext};
+    let _guard = remote_management_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (_, work) = init_work_repo_with_remote(dir.path(), "origin");
+    run_git(&work, &["checkout", "-b", "incoming"]);
+    fs::write(work.join("new-file"), "incoming\n").unwrap();
+    run_git(&work, &["add", "new-file"]);
+    run_git(&work, &["commit", "-qm", "incoming"]);
+    let incoming = run_git_capture(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["checkout", "main"]);
+    let before = run_git_capture(&work, &["rev-parse", "HEAD"]);
+    reject_ref(&work, "refs/heads/main");
+    let opened = GixBackend.open(&work).unwrap();
+    let op = GitOperationContext::new("Merge", |_, _| {});
+    let failure = {
+        let _scope = git_operation::attach(&op);
+        opened.merge_ref_with_output("incoming").unwrap_err()
+    };
+    let ErrorKind::Git(failure) = failure.kind() else {
+        panic!("{failure}")
+    };
+    let ctx = failure.fast_forward().expect("typed fast-forward failure");
+    assert_eq!(ctx.head.as_ref(), before.trim());
+    assert_eq!(ctx.incoming.as_ref(), incoming.trim());
+    assert_eq!(ctx.head_branch.as_deref(), Some("refs/heads/main"));
+    assert!(!work.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        run_git_capture(&work, &["diff", "--cached", "--name-only"]).trim(),
+        "new-file"
+    );
+    let invalid = gitcomet_core::domain::FastForwardContext {
+        workdir: dir.path().to_owned(),
+        ..ctx.as_ref().clone()
+    };
+    assert!(opened.retry_fast_forward(&invalid).is_err());
+    assert!(
+        opened.retry_fast_forward(ctx).is_err(),
+        "the hook must still run"
+    );
+    run_git(&work, &["branch", "-f", "incoming", "main"]);
+    assert!(opened.retry_fast_forward(ctx).is_err());
+    run_git(&work, &["branch", "-f", "incoming", incoming.trim()]);
+    fs::write(work.join("file.txt"), "user edit\n").unwrap();
+    run_git(&work, &["branch", "peer", "main"]);
+    gitcomet_core::test_support::script::install_hook(
+        &work,
+        "reference-transaction",
+        r#"#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+    if [ "$ref" = refs/heads/main ]; then
+        # A checkout to another branch at the same SHA must not redirect the retry.
+        if git -c core.filesRefLockTimeout=0 symbolic-ref HEAD refs/heads/peer; then exit 1; fi
+        echo locked > .git/observed-fast-forward-lock
+    fi
+done
+"#,
+    );
+    gitcomet_core::test_support::script::install_hook(
+        &work,
+        "post-merge",
+        "#!/bin/sh\nprintf '%s' \"$1\" > .git/observed-post-merge\n",
+    );
+    assert_eq!(run_git_capture(&work, &["rev-parse", "HEAD"]), before);
+    opened.retry_fast_forward(ctx).unwrap();
+    assert_eq!(run_git_capture(&work, &["rev-parse", "HEAD"]), incoming);
+    assert_eq!(
+        run_git_capture(&work, &["rev-parse", "peer", "ORIG_HEAD"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [before.trim(), before.trim()]
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".git/observed-fast-forward-lock"))
+            .unwrap()
+            .trim(),
+        "locked"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".git/observed-post-merge")).unwrap(),
+        "0"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("file.txt")).unwrap(),
+        "user edit\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_forward_hook_pull_recovers_only_from_the_integration_phase() {
+    use gitcomet_core::git_operation::{self, GitOperationContext};
+    let _guard = remote_management_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (remote, work) = init_work_repo_with_remote(dir.path(), "origin");
+    let incoming = advance_main(dir.path(), &remote);
+    run_git(&work, &["branch", "--unset-upstream"]);
+    let before = run_git_capture(&work, &["rev-parse", "HEAD"]);
+    let opened = GixBackend.open(&work).unwrap();
+    let attempt = || {
+        let op = GitOperationContext::new("Pull", |_, _| {});
+        let _scope = git_operation::attach(&op);
+        opened.pull(PullMode::FastForwardOnly).unwrap_err()
+    };
+    reject_ref(&work, "refs/remotes/origin/main");
+    let fetch_error = attempt();
+    let ErrorKind::Git(fetch) = fetch_error.kind() else {
+        panic!("{fetch_error}")
+    };
+    assert!(
+        fetch.fast_forward().is_none(),
+        "fetch did not integrate any commit"
+    );
+
+    run_git(&work, &["config", "merge.autoStash", "true"]);
+    fs::write(work.join("file.txt"), "my uncommitted edit\n").unwrap();
+    reject_ref(&work, "refs/heads/main");
+    let error = attempt();
+    let ErrorKind::Git(merge) = error.kind() else {
+        panic!("{error}")
+    };
+    let ctx = merge.fast_forward().expect("fast-forward phase of pull");
+    assert!(
+        ctx.merge_autostash.is_some(),
+        "the interrupted pull stashed the edit"
+    );
+    assert_eq!(ctx.reference, "FETCH_HEAD");
+    assert_eq!(ctx.incoming.as_ref(), incoming.trim());
+    assert_eq!(
+        ctx.setup_tracking_ref.as_deref(),
+        Some("refs/remotes/origin/main")
+    );
+    assert!(!work.join(".git/MERGE_HEAD").exists());
+    assert_eq!(run_git_capture(&work, &["rev-parse", "HEAD"]), before);
+    reject_ref(&work, "refs/heads/protected");
+    opened.retry_fast_forward(ctx).unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("file.txt")).unwrap(),
+        "my uncommitted edit\n"
+    );
+    assert!(
+        !run_git_status(
+            &work,
+            &["rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH"]
+        )
+        .success()
+    );
+    assert_eq!(run_git_capture(&work, &["rev-parse", "HEAD"]), incoming);
+    assert_eq!(
+        run_git_capture(&work, &["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(),
+        "origin/main"
+    );
+}

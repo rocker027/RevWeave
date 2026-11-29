@@ -1992,6 +1992,12 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    fn retry_fast_forward(&self, _context: &FastForwardContext) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "retrying a fast-forward is not implemented for this backend",
+        )))
+    }
+
     fn squash_ref_with_output(&self, _reference: &str) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "squashing a specific ref is not implemented for this backend",

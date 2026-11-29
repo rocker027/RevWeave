@@ -166,7 +166,8 @@ fn begin_local_action(state: &mut AppState, repo_id: RepoId) {
 /// [`crate::msg::RepoCommandKind`] in `repo_command_finished`.
 fn sequencer_effect_repo(effect: &Effect) -> Option<RepoId> {
     match effect {
-        Effect::RepoCommand(RepoCommandEffect::MergeRef { repo_id, .. })
+        Effect::RepoCommand(RepoCommandEffect::RetryFastForward { repo_id, .. })
+        | Effect::RepoCommand(RepoCommandEffect::MergeRef { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::SquashRef { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::SquashCommits { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::RewordCommit { repo_id, .. })
@@ -343,6 +344,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::StartRepoMaintenance { .. }
             | Msg::Pull { .. }
             | Msg::PullBranch { .. }
+            | Msg::RetryFastForward { .. }
             | Msg::MergeRef { .. }
             | Msg::SquashRef { .. }
             | Msg::PushWithTags { .. }
@@ -1093,6 +1095,7 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
         .flatten(),
         Msg::CheckoutCommit { repo_id, .. }
         | Msg::Bisect { repo_id, .. }
+        | Msg::RetryFastForward { repo_id, .. }
         | Msg::MergeRef { repo_id, .. }
         | Msg::SquashRef { repo_id, .. }
         | Msg::Rebase { repo_id, .. }
@@ -2220,6 +2223,16 @@ fn reduce_inner(
         }
         Msg::RedoGitOperation { repo_id } => {
             git_undo::request(inputs, state, repo_id, crate::model::GitUndoDirection::Redo)
+        }
+        Msg::RetryFastForward { repo_id, context } => {
+            if let Some(effects) = annex_adjusted_refusal(inputs, state, repo_id, "Merge") {
+                return effects;
+            }
+            begin_local_action(state, repo_id);
+            vec![Effect::RepoCommand(RepoCommandEffect::RetryFastForward {
+                repo_id,
+                context,
+            })]
         }
         Msg::MergeRef { repo_id, reference } => {
             if let Some(effects) = annex_adjusted_refusal(inputs, state, repo_id, "Merge") {

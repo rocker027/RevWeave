@@ -860,6 +860,21 @@ pub struct RemoteBranch {
     pub target: CommitId,
 }
 
+/// The local integration Git attempted before a reference hook vetoed a fast-forward.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct FastForwardContext {
+    pub workdir: PathBuf,
+    pub head_branch: Option<String>,
+    pub head: CommitId,
+    /// A graph reference, or FETCH_HEAD from the completed fetch phase of pull.
+    pub reference: String,
+    pub incoming: CommitId,
+    pub source_label: String,
+    /// Set only for a first pull that would have installed an upstream after integration.
+    pub setup_tracking_ref: Option<String>,
+    pub merge_autostash: Option<CommitId>,
+}
+
 /// Identity of a confirmed remote overwrite, captured in the worktree where checkout runs.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct RemoteOverwriteContext {
@@ -869,7 +884,8 @@ pub struct RemoteOverwriteContext {
     pub local_branch: String,
     pub tracking_ref: String,
     pub head_branch: String,
-    pub head: CommitId,
+    /// An unborn symbolic HEAD has a branch name and no commit yet.
+    pub head: Option<CommitId>,
     pub local_tip: CommitId,
     pub remote_tip: CommitId,
 }

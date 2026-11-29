@@ -106,6 +106,8 @@ pub(super) fn schedule(
                 let result = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
+                    let _origin = super::super::repair_gate::git(&origin_repo.spec().workdir)?;
+                    let _worktree = super::super::repair_gate::git(&temp_path)?;
                     let _lease = origin_repo.acquire_operation_lease()?;
                     if let Some(parent) = temp_path.parent() {
                         std::fs::create_dir_all(parent)
@@ -441,6 +443,8 @@ pub(super) fn schedule(
                 let result = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
+                    let _origin = super::super::repair_gate::git(&origin_repo.spec().workdir)?;
+                    let _worktree = super::super::repair_gate::git(&path)?;
                     let _lease = origin_repo.acquire_operation_lease()?;
 
                     // F9: re-check live built-in terminal occupancy right inside the mutation gate.
@@ -527,6 +531,10 @@ pub(super) fn schedule(
                 let (removed, note) = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
+                    let Ok(_worktrees) = super::super::repair_gate::git(&origin_repo.spec().workdir)
+                        .and_then(|origin| super::super::repair_gate::git(&temp_path).map(|target| (origin, target))) else {
+                        return (false, Some(format!("Temporary worktree kept at {} (AI repair pending).", temp_path.display())));
+                    };
                     let Ok(_lease) = origin_repo.acquire_operation_lease() else {
                         return (
                             false,
@@ -908,22 +916,27 @@ fn run_step(
 
     let gate = super::super::mutation_gate::for_repo(site_repo.as_ref());
     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
-    let _lease = match site_repo.acquire_operation_lease() {
-        Ok(lease) => lease,
-        Err(err) => {
-            return WorktreeFinishInternalMsg::StepFinished {
-                run_id,
-                item,
-                step,
-                before: Default::default(),
-                after: None,
-                command: Err(err),
-                precheck_violation: None,
-                rebased_range: None,
-                target_is_ancestor: None,
-            };
-        }
-    };
+    let _leases =
+        match super::super::repair_gate::git(&site_repo.spec().workdir).and_then(|worktree| {
+            site_repo
+                .acquire_operation_lease()
+                .map(|operation| (worktree, operation))
+        }) {
+            Ok(lease) => lease,
+            Err(err) => {
+                return WorktreeFinishInternalMsg::StepFinished {
+                    run_id,
+                    item,
+                    step,
+                    before: Default::default(),
+                    after: None,
+                    command: Err(err),
+                    precheck_violation: None,
+                    rebased_range: None,
+                    target_is_ancestor: None,
+                };
+            }
+        };
 
     // F1: verify live on-disk common_dir (not only a cached tab handle) and snapshot inside the
     // mutation gate before any Git mutation.

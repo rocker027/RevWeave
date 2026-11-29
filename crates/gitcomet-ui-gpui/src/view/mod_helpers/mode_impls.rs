@@ -292,6 +292,10 @@ pub(crate) enum PopoverKind {
         repo_id: RepoId,
         target: gitcomet_core::domain::ApplyChangeTarget,
     },
+    RetryFastForward {
+        repo_id: RepoId,
+        context: Arc<gitcomet_state::model::FastForwardContext>,
+    },
     MergeCommitConfirm {
         repo_id: RepoId,
         commit_id: CommitId,

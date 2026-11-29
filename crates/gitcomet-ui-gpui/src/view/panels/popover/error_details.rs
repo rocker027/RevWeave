@@ -98,6 +98,7 @@ pub(super) fn select(this: &mut PopoverHost, toast_id: u64, cx: &mut gpui::Conte
         return;
     }
     this.error_details_selected = Some(toast_id);
+    this.invalidate_merge_panel_check(None);
     this.error_details_text = TextState::default();
     this.error_details_scroll = ScrollHandle::new();
     cx.notify();
@@ -277,7 +278,10 @@ fn detail(
                 )),
         );
     }
-    if let Some(result) = this.merge_repair_notice_result(notice).map(str::to_owned) {
+    if let Some(result) = this
+        .merge_repair_notice_result(notice, cx)
+        .map(str::to_owned)
+    {
         body = body.child(
             div()
                 .flex()
@@ -341,8 +345,12 @@ fn detail(
         actions = actions.child(button);
     }
     actions = actions.children(this.repair_notice_actions(notice, cx));
+    if let Some(workdir) = &notice.repair_guard_workdir {
+        actions =
+            actions.children(this.confirm_stopped_action(workdir.clone(), &notice.message, cx));
+    }
     let mut copy = notice.details_for_copy();
-    if let Some(result) = this.merge_repair_notice_result(notice) {
+    if let Some(result) = this.merge_repair_notice_result(notice, cx) {
         copy.push_str("\n\n");
         copy.push_str(result);
     }

@@ -1,3 +1,4 @@
+use super::error_notices::RepairNoticeId;
 use super::*;
 use crate::localization::Language;
 
@@ -339,9 +340,9 @@ impl GitCometView {
             .hook_activity_workflow_repo_id(cx)
             .or_else(|| self.pending_hook_activity_open.map(|(repo_id, _)| repo_id));
 
-        // Reported once each after the diff: some failures are recorded both
-        // as a notification and as a diagnostic, and one event is one error.
         let mut error_reports: Vec<ErrorReport> = Vec::new();
+        let mut global_errors = Vec::new();
+        let mut diagnostic_messages = FxHashSet::default();
         let new_notifications = next
             .notifications_after(previous.map_or(0, |state| state.notifications_seq))
             .to_vec();
@@ -357,7 +358,7 @@ impl GitCometView {
                     components::ToastKind::Success
                 }
                 AppNotificationKind::Error => {
-                    error_reports.push(ErrorReport::message(None, notification.message));
+                    global_errors.push(notification.message);
                     continue;
                 }
             };
@@ -389,16 +390,11 @@ impl GitCometView {
                 });
             }
 
-            let new_diag_messages = new_diagnostics
-                .iter()
-                .filter(|d| d.kind == DiagnosticKind::Error)
-                .map(|d| d.message.clone())
-                .collect::<Vec<_>>();
-            for msg in new_diag_messages {
-                error_reports.push(ErrorReport::message(Some(next_repo.id), msg));
-            }
-
-            for entry in new_command_entries {
+            let repo_reports_start = error_reports.len();
+            let before_entries = feedback
+                .command_log_seq
+                .wrapping_sub(new_command_entries.len() as u64);
+            for (index, entry) in new_command_entries.iter().enumerate() {
                 cx.emit(CommandResultShown {
                     repo_id: next_repo.id,
                     entry: entry.clone(),
@@ -410,11 +406,14 @@ impl GitCometView {
                     continue;
                 }
 
-                if !entry.ok {
-                    self.popover_host.update(cx, |host, cx| {
-                        host.record_merge_failure(next_repo, entry, cx);
+                let id = RepairNoticeId {
+                    lifetime: next_repo.lifetime(),
+                    sequence: before_entries.wrapping_add(index as u64 + 1),
+                };
+                let repairable = !entry.ok
+                    && self.popover_host.update(cx, |host, cx| {
+                        host.record_merge_failure(next_repo, entry, id, cx)
                     });
-                }
                 if let Some(operation_id) = entry.hook_operation_id {
                     let outer_failure_after_hooks = !entry.ok
                         && next_repo
@@ -423,14 +422,9 @@ impl GitCometView {
                             .iter()
                             .find(|operation| operation.id == operation_id)
                             .is_some_and(outer_failure_after_hooks);
-                    if outer_failure_after_hooks {
-                        error_reports.push(ErrorReport::command_failure(
-                            next_repo.id,
-                            entry,
-                            language,
-                        ));
+                    if !outer_failure_after_hooks {
+                        continue;
                     }
-                    continue;
                 }
 
                 if entry.ok {
@@ -442,7 +436,27 @@ impl GitCometView {
                         );
                     }
                 } else {
-                    error_reports.push(ErrorReport::command_failure(next_repo.id, entry, language));
+                    let mut report = ErrorReport::command_failure(next_repo.id, entry, language);
+                    report.repair_id = repairable.then_some(id);
+                    error_reports.push(report);
+                }
+            }
+            // Command results retain the operation and actions when the same
+            // failure is also reported as an unstructured repo diagnostic.
+            let command_messages: FxHashSet<_> = error_reports[repo_reports_start..]
+                .iter()
+                .map(|report| report.message.clone())
+                .collect();
+            for diagnostic in new_diagnostics
+                .iter()
+                .filter(|d| d.kind == DiagnosticKind::Error)
+            {
+                diagnostic_messages.insert(diagnostic.message.as_str());
+                if !command_messages.contains(&diagnostic.message) {
+                    error_reports.push(ErrorReport::message(
+                        Some(next_repo.id),
+                        diagnostic.message.clone(),
+                    ));
                 }
             }
 
@@ -509,9 +523,21 @@ impl GitCometView {
                 self.pending_pull_reconcile_prompt = Some(next_repo.id);
             }
         }
+        // A session persistence failure can also be emitted as a global notification.
+        error_reports.extend(
+            global_errors
+                .into_iter()
+                .filter(|message| !diagnostic_messages.contains(message.as_str()))
+                .map(|message| ErrorReport::message(None, message)),
+        );
         let mut reported = FxHashSet::default();
         for report in error_reports {
-            if reported.insert(report.message.clone()) {
+            if reported.insert((
+                report.repo_id,
+                report.repair_id,
+                report.repair_guard_workdir.clone(),
+                report.message.clone(),
+            )) {
                 self.report_error(report, cx);
             }
         }

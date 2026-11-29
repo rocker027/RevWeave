@@ -122,6 +122,9 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
         RepoCommandKind::PullBranch { remote, branch } => {
             format!("{remote}/{branch} → current branch")
         }
+        RepoCommandKind::RetryFastForward { context } => {
+            format!("{} → {}", context.head.short(), context.incoming.short())
+        }
         RepoCommandKind::MergeRef { reference } => format!("{reference} → current branch"),
         RepoCommandKind::SquashRef { reference } => reference.clone(),
         RepoCommandKind::PushWithTags { request } => format!(
@@ -372,6 +375,19 @@ fn schedule_repo_command_task<F>(
                 })
                 .and_then(|()| {
                     let _scope = operation.attach();
+                    let root = &repo.spec().workdir;
+                    let _worktree = command
+                        .holds_mutation_gate()
+                        .then(|| super::super::repair_gate::git(root))
+                        .transpose()?;
+                    let _linked = match &command {
+                        RepoCommandKind::AddWorktree { path, .. }
+                        | RepoCommandKind::RemoveWorktree { path, .. }
+                        | RepoCommandKind::ForceRemoveWorktree { path, .. } => {
+                            Some(super::super::repair_gate::git(&root.join(path))?)
+                        }
+                        _ => None,
+                    };
                     run(Arc::clone(&repo), &mut command)
                 });
             if fetches_objects {
@@ -2832,6 +2848,18 @@ pub(super) fn schedule(
             worktree_finish_protected_branches(thread_state, repo_id),
             auth,
         ),
+        RepoCommandEffect::RetryFastForward { repo_id, context } => {
+            schedule_repo_command(
+                executor,
+                repos,
+                msg_tx,
+                repo_id,
+                RepoCommandKind::RetryFastForward {
+                    context: context.clone(),
+                },
+                move |repo| repo.retry_fast_forward(&context),
+            );
+        }
         RepoCommandEffect::MergeRef { repo_id, reference } => {
             schedule_merge_ref(executor, repos, msg_tx, repo_id, reference);
         }

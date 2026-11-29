@@ -5,7 +5,7 @@
 //! untrusted text for the user to review.
 
 use super::orca_dispatcher::{OrcaCliDispatcher, parse_agent_launch, parse_installed_agents};
-use gitcomet_core::worktree_finish::{AgentLaunch, sanitize_assistant_message};
+use gitcomet_core::worktree_finish::sanitize_assistant_message;
 use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -168,7 +168,7 @@ impl OrcaCliDispatcher {
     fn launch_chat(&self, workdir: &Path, prompt: &str) -> Result<String, String> {
         let selector = format!("path:{}", workdir.display());
         let agent = self.default_agent_id(&selector)?;
-        self.launch_chat_receipt(&selector, &agent, prompt, None)?
+        parse_agent_launch(&self.launch_chat_receipt(&selector, &agent, prompt, None)?)
             .session_id
             .ok_or_else(|| {
                 "Orca 沒有回傳 agent 的 session ID。請在 Orca 確認是否已啟動。".to_string()
@@ -181,7 +181,7 @@ impl OrcaCliDispatcher {
         agent: &str,
         prompt: &str,
         retry: Option<&str>,
-    ) -> Result<AgentLaunch, String> {
+    ) -> Result<Value, String> {
         let mut launch_args = [
             "agent",
             "launch",
@@ -200,7 +200,7 @@ impl OrcaCliDispatcher {
         if let Some(id) = retry {
             launch_args.extend(["--retry-launch".to_owned(), id.to_owned()]);
         }
-        Ok(parse_agent_launch(&self.run_orca(&launch_args)?))
+        self.run_orca(&launch_args)
     }
 
     pub(super) fn read_chat_reply(

@@ -1122,6 +1122,17 @@ fn finish_repo_action(
             }
             RepoActionCompletion::ExpectedNoop => {}
             RepoActionCompletion::Failed(e) => {
+                if e.pending_repair_workdir().is_some() {
+                    super::util::push_action_log(
+                        inputs,
+                        repo_state,
+                        false,
+                        action.hook_activity_label().to_owned(),
+                        super::util::format_error_for_user(&e),
+                        Some(&e),
+                        false,
+                    );
+                }
                 if action == RepoActionKind::CheckoutRemoteBranch {
                     super::util::log_remote_overwrite_refusal(inputs, repo_state, &e);
                 }

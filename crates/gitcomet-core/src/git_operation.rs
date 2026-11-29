@@ -99,6 +99,7 @@ struct GitOperationInner {
     label: Arc<str>,
     cancellation: CancellationToken,
     ref_transaction_rejected: AtomicBool,
+    merge_ref_transaction_rejected: AtomicBool,
     sink: Arc<EventSink>,
 }
 
@@ -146,6 +147,7 @@ impl GitOperationContext {
                 label: label.into(),
                 cancellation,
                 ref_transaction_rejected: AtomicBool::new(false),
+                merge_ref_transaction_rejected: AtomicBool::new(false),
                 sink: Arc::new(sink),
             }),
         }
@@ -176,6 +178,18 @@ impl GitOperationContext {
         self.inner
             .ref_transaction_rejected
             .store(true, Ordering::Relaxed);
+    }
+
+    pub fn record_merge_ref_transaction_rejection(&self) {
+        self.inner
+            .merge_ref_transaction_rejected
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub fn merge_ref_transaction_rejected(&self) -> bool {
+        self.inner
+            .merge_ref_transaction_rejected
+            .load(Ordering::Relaxed)
     }
 
     pub fn ref_transaction_rejected(&self) -> bool {

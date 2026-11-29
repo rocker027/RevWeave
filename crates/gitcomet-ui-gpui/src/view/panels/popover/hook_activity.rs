@@ -120,6 +120,9 @@ fn select_run(
         return;
     }
     this.hook_activity_selected = Some(operation_id);
+    if let Some(PopoverKind::HookActivity { repo_id, .. }) = this.popover.as_ref() {
+        this.invalidate_merge_panel_check(Some(*repo_id));
+    }
     this.hook_activity_text.clear_detail();
     this.hook_activity_hooks_scroll = ScrollHandle::new();
     this.hook_activity_hooks_scroll.scroll_to_bottom();
@@ -485,7 +488,7 @@ fn operation_detail(
     let terminal_background = terminal_default_background(theme);
     let terminal_foreground = terminal_default_foreground(theme);
     let mut output = operation.combined_output();
-    if let Some(report) = this.merge_repair_result(repo_id, operation_id) {
+    if let Some(report) = this.merge_repair_result(repo_id, operation_id, cx) {
         if !output.is_empty() {
             output.push_str("\n\n");
         }

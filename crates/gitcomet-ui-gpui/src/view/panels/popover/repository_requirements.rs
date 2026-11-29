@@ -17,6 +17,7 @@ impl PopoverKind {
             | Self::InteractiveCherryPickConfirm { repo_id, .. }
             | Self::RevertCommitConfirm { repo_id, .. }
             | Self::ApplyFileChangeConfirm { repo_id, .. }
+            | Self::RetryFastForward { repo_id, .. }
             | Self::MergeCommitConfirm { repo_id, .. }
             | Self::MergeRepair { repo_id }
             | Self::MergeAbortConfirm { repo_id }

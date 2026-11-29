@@ -263,14 +263,13 @@ impl ToastHost {
         );
     }
 
-    /// Show `report` until the user closes it. The same message again bumps
-    /// the toast already showing it instead of stacking a copy.
+    /// Show the report until dismissed, counting repeats from the same source.
     pub(super) fn push_error(&mut self, report: ErrorReport, cx: &mut gpui::Context<Self>) {
         if report.message.trim().is_empty() {
             return;
         }
         let existing = self.toasts.iter().position(|toast| {
-            matches!(&toast.body, ToastBody::Error(notice) if notice.message == report.message)
+            matches!(&toast.body, ToastBody::Error(notice) if notice.matches_report(&report))
         });
         if let Some(ix) = existing {
             let mut toast = self.toasts.remove(ix);

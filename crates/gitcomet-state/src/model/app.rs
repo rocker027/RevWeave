@@ -280,6 +280,32 @@ impl AppState {
         })
     }
 
+    /// Check the origin tab and actual worktree before dispatching external edits.
+    pub fn git_blocks_ai_repair(
+        &self,
+        origin: RepoId,
+        workdir: &std::path::Path,
+        branch: Option<&str>,
+    ) -> bool {
+        let finish = !self.worktree_finish_runs.is_empty();
+        let target = std::cell::OnceCell::new();
+        self.repos.iter().any(|repo| {
+            (repo.local_actions_in_flight > 0
+                || repo.git_operation_in_flight()
+                || (finish && self.worktree_finish_blocks_workdir_mutation(repo.id)))
+                && (repo.id == origin
+                    || repo.spec.workdir == workdir
+                    || &gitcomet_core::path_utils::canonicalize_or_original(
+                        repo.spec.workdir.clone(),
+                    ) == target.get_or_init(|| {
+                        gitcomet_core::path_utils::canonicalize_or_original(workdir.to_owned())
+                    }))
+        }) || (finish
+            && (self.worktree_finish_protects_worktree(origin, workdir)
+                || branch
+                    .is_some_and(|branch| self.worktree_finish_protects_branch(origin, branch))))
+    }
+
     /// Whether an active (non-draft) Worktree Finish run protects local branch `branch`
     /// for `repo_id` (either as target branch or as any source branch) across the shared
     /// canonical `common_dir`.

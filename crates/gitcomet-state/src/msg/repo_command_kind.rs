@@ -50,6 +50,9 @@ pub enum RepoCommandKind {
         remote: String,
         branch: String,
     },
+    RetryFastForward {
+        context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
+    },
     MergeRef {
         reference: String,
     },
@@ -266,6 +269,7 @@ impl RepoCommandKind {
                 self,
                 Self::SetUpstreamBranch { .. }
                     | Self::UnsetUpstreamBranch { .. }
+                    | Self::RetryFastForward { .. }
                     | Self::MergeRef { .. }
                     | Self::SquashRef { .. }
                     | Self::Reset { .. }
@@ -352,6 +356,7 @@ impl RepoCommandKind {
             Self::LargeFile { command } => command.repository_requirement(),
             Self::Pull { .. }
             | Self::PullBranch { .. }
+            | Self::RetryFastForward { .. }
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Rebase { .. }
@@ -402,6 +407,7 @@ impl RepoCommandKind {
         match self {
             Self::Pull { .. }
             | Self::PullBranch { .. }
+            | Self::RetryFastForward { .. }
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Reset { .. }
@@ -510,6 +516,7 @@ impl RepoCommandKind {
             | Self::DeleteRemoteTag { .. } => false,
             Self::Pull { .. }
             | Self::PullBranch { .. }
+            | Self::RetryFastForward { .. }
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Reset { .. }
@@ -582,7 +589,7 @@ impl RepoCommandKind {
             Self::PruneLocalTags => "Prune tags",
             Self::RunMaintenance => "Maintenance",
             Self::Pull { .. } | Self::PullBranch { .. } => "Pull",
-            Self::MergeRef { .. } => "Merge",
+            Self::MergeRef { .. } | Self::RetryFastForward { .. } => "Merge",
             Self::SquashRef { .. } | Self::SquashCommits { .. } => "Squash",
             Self::RewordCommit { .. } => "Edit commit message",
             Self::PushBranch {

@@ -201,6 +201,10 @@ pub enum RepoCommandEffect {
         branch: String,
         auth: Option<StagedGitAuth>,
     },
+    RetryFastForward {
+        repo_id: RepoId,
+        context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
+    },
     MergeRef {
         repo_id: RepoId,
         reference: String,
@@ -428,6 +432,7 @@ macro_rules! match_git_auth {
             | RepoCommandEffect::PruneLocalTags { .. }
             | RepoCommandEffect::CheckRepoMaintenance { .. }
             | RepoCommandEffect::RunMaintenance { .. }
+            | RepoCommandEffect::RetryFastForward { .. }
             | RepoCommandEffect::MergeRef { .. }
             | RepoCommandEffect::SquashRef { .. }
             | RepoCommandEffect::SetUpstreamBranch { .. }
@@ -720,6 +725,9 @@ impl RepoCommandEffect {
                 branch,
                 ..
             } => Some(RepoCommandKind::PullBranch { remote, branch }.finished(repo_id, Err(error))),
+            RepoCommandEffect::RetryFastForward { repo_id, context } => {
+                Some(RepoCommandKind::RetryFastForward { context }.finished(repo_id, Err(error)))
+            }
             RepoCommandEffect::MergeRef { repo_id, reference } => {
                 Some(RepoCommandKind::MergeRef { reference }.finished(repo_id, Err(error)))
             }
