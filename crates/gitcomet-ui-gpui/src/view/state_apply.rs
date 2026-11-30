@@ -658,8 +658,11 @@ impl GitCometView {
             .retain(|repo_id| next.repos.iter().any(|repo| repo.id == *repo_id));
         self.sync_minimized_hook_activity_indicator(cx);
 
+        // Hook runs and plain commands report through the progress card and
+        // the completion notice; only transfers open Activity on their own.
         let newly_started_hook_chains = next_hook_progress
             .iter()
+            .filter(|(_, operation)| operation.transfer.is_some())
             .filter(|(repo_id, operation)| {
                 !self
                     .state

@@ -963,7 +963,7 @@ pub(super) fn panel(
         .and_then(|selected| operations.iter().find(|operation| operation.id == selected));
 
     let minimize_tooltip: SharedString =
-        "Minimize to a toast and keep future hook activity minimized".into();
+        "Minimize to a toast and keep future transfers minimized".into();
     let minimize_tooltip_for_move = minimize_tooltip.clone();
     let minimize_tooltip_host_for_move = this.tooltip_host.clone();
     let minimize_tooltip_host_for_hover = this.tooltip_host.clone();
@@ -995,7 +995,7 @@ pub(super) fn panel(
         }));
 
     let close_tooltip: SharedString =
-        "Close and automatically reopen when new hook activity starts".into();
+        "Close and automatically reopen when a new transfer starts".into();
     let close_tooltip_for_move = close_tooltip.clone();
     let close_tooltip_host_for_move = this.tooltip_host.clone();
     let close_tooltip_host_for_hover = this.tooltip_host.clone();

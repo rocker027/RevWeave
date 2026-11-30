@@ -54,6 +54,27 @@ fn running_hook_activity(operation_id: u64) -> GitHookOperation {
     }
 }
 
+fn open_hook_activity(
+    cx: &mut gpui::VisualTestContext,
+    view: &Entity<GitCometView>,
+    repo_id: RepoId,
+    operation_id: u64,
+) {
+    cx.update(|window, app| {
+        view.update(app, |root, cx| {
+            root.open_popover_centered(
+                PopoverKind::HookActivity {
+                    repo_id,
+                    operation_id: Some(GitOperationId(operation_id)),
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw_and_drain_test_window(cx);
+}
+
 fn hook_activity_state_for_two_repos(
     active_repo: RepoId,
     first: RepoState,
@@ -89,6 +110,11 @@ fn silent_annex_command_exposes_stop_without_hooks_or_progress(cx: &mut gpui::Te
     repo.feedback_mut().hook_activity_rev += 1;
     apply_state(cx, &view, app_state_with_active_repo(repo));
     draw_and_drain_test_window(cx);
+    assert!(
+        cx.debug_bounds("hook_activity_panel").is_none(),
+        "a command without a transfer must not open Activity on its own"
+    );
+    open_hook_activity(cx, &view, repo_id, 730);
     let stop = cx
         .debug_bounds("hook_activity_stop_730")
         .expect("silent annex command exposes Stop");
@@ -191,6 +217,7 @@ fn hook_activity_text_selects_copies_and_keeps_run_clicks(cx: &mut gpui::TestApp
     repo.feedback_mut().hook_activity_rev = 1;
     apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
     draw_and_drain_test_window(cx);
+    open_hook_activity(cx, &view, repo_id, 721);
 
     for key in [
         "hook_activity_text_title",
@@ -291,6 +318,7 @@ fn hook_activity_live_output_preserves_selection_and_view(cx: &mut gpui::TestApp
     repo.feedback_mut().hook_activity_rev = 1;
     apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
     draw_and_drain_test_window(cx);
+    open_hook_activity(cx, &view, repo_id, 722);
     let input = activity_text(cx, &view, "output_722");
     let viewport = cx.debug_bounds("hook_activity_output_scroll").unwrap();
     let start = point(viewport.left() + px(15.0), viewport.top() + px(25.0));
@@ -628,9 +656,10 @@ fn hook_activity_dialog_only_hides_progress_for_its_own_repository(cx: &mut gpui
         hook_activity_state_for_two_repos(first_id, first.clone(), second.clone()),
     );
     draw_and_drain_test_window(cx);
+    open_hook_activity(cx, &view, first_id, 718);
     assert!(
         cx.debug_bounds("hook_activity_panel").is_some(),
-        "the first repository's running hook should open Activity"
+        "the first repository's running hook should show in Activity"
     );
 
     second
@@ -747,9 +776,7 @@ fn hook_activity_dialog_only_suppresses_completion_for_its_own_repository(
 }
 
 #[gpui::test]
-fn hook_activity_auto_opens_centered_and_minimizes_to_compact_progress(
-    cx: &mut gpui::TestAppContext,
-) {
+fn hook_activity_opens_centered_and_minimizes_to_compact_progress(cx: &mut gpui::TestAppContext) {
     // Measures Compact layout; a fresh session now defaults to Comfortable.
     cx.update(crate::appearance::pin_compact_for_test);
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
@@ -815,13 +842,22 @@ fn hook_activity_auto_opens_centered_and_minimizes_to_compact_progress(
         "the cached bottom bar must repaint when a hook starts"
     );
     assert!(
+        cx.debug_bounds("hook_activity_panel").is_none(),
+        "a running hook must stay in compact progress instead of opening Activity"
+    );
+    let open = cx
+        .debug_bounds("hook_progress_open")
+        .expect("expected compact progress Open action for a running hook");
+    cx.simulate_click(open.center(), Modifiers::default());
+    draw_and_drain_test_window(cx);
+    assert!(
         cx.debug_bounds("hook_progress_toast").is_none(),
         "the compact hook toast must stay hidden while the Activity dialog is open"
     );
 
     let panel = cx
         .debug_bounds("hook_activity_panel")
-        .expect("expected hook Activity to open automatically");
+        .expect("expected hook Activity to open from compact progress");
     let window_size = cx.update(|window, _app| window.window_bounds().get_bounds().size);
     let window_width: f32 = window_size.width.into();
     let window_height: f32 = window_size.height.into();
@@ -954,7 +990,7 @@ fn hook_activity_auto_opens_centered_and_minimizes_to_compact_progress(
     crate::view::test_support::wait_for_native_tooltip(cx);
     assert_eq!(
         crate::view::test_support::tooltip_text(cx, &view),
-        Some("Minimize to a toast and keep future hook activity minimized".into())
+        Some("Minimize to a toast and keep future transfers minimized".into())
     );
     let close = cx
         .debug_bounds("hook_activity_close")
@@ -963,7 +999,7 @@ fn hook_activity_auto_opens_centered_and_minimizes_to_compact_progress(
     crate::view::test_support::wait_for_native_tooltip(cx);
     assert_eq!(
         crate::view::test_support::tooltip_text(cx, &view),
-        Some("Close and automatically reopen when new hook activity starts".into())
+        Some("Close and automatically reopen when a new transfer starts".into())
     );
 
     let output_is_near_bottom = |cx: &mut gpui::VisualTestContext| {
@@ -1188,15 +1224,24 @@ fn hook_activity_auto_opens_centered_and_minimizes_to_compact_progress(
         app_state_with_active_repo(repo_with_hook.clone()),
     );
     draw_and_drain_test_window(cx);
+    assert!(
+        cx.debug_bounds("hook_activity_panel").is_none(),
+        "a new hook run must not reopen Activity after X closes it"
+    );
+    let open = cx
+        .debug_bounds("hook_progress_open")
+        .expect("expected compact progress Open action for the next run");
+    cx.simulate_click(open.center(), Modifiers::default());
+    draw_and_drain_test_window(cx);
     let selected = cx
         .debug_bounds("hook_activity_selected_run")
-        .expect("expected selected run marker after X restored auto-open");
+        .expect("expected selected run marker after opening the next run");
     let run_716 = cx
         .debug_bounds("hook_activity_run_716")
-        .expect("expected newly auto-opened run");
+        .expect("expected the next run");
     assert!(
         run_716.contains(&selected.center()),
-        "closing with X should make the next hook activity auto-open and select its run"
+        "opening Activity from the next run's progress should select that run"
     );
 
     repo_with_hook
@@ -1483,11 +1528,6 @@ fn pull_keeps_a_direct_stop_control_when_another_repository_starts_hooks(
     repo.feedback_mut().hook_activity = vec![pull];
     repo.feedback_mut().hook_activity_rev = 1;
     apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
-    draw_and_drain_test_window(cx);
-    let minimize = cx
-        .debug_bounds("hook_activity_minimize")
-        .expect("hook activity opens");
-    cx.simulate_click(minimize.center(), Modifiers::default());
     draw_and_drain_test_window(cx);
     let mut other = shortcut_fixture_repo(
         RepoId(754),
