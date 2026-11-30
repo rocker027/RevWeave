@@ -1,4 +1,5 @@
 use super::*;
+use crate::git_cli::git_stdout;
 
 #[test]
 fn stash_create_list_apply_and_drop_work() {
@@ -2650,4 +2651,226 @@ fn unstaging_everything_during_a_merge_reaches_outside_the_process_directory() {
         ""
     );
     assert!(repo.join(".git/MERGE_HEAD").exists(), "the merge goes on");
+}
+
+#[test]
+fn selected_stash_preserves_unselected_index_and_contents_and_limits_the_stash_itself() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Stash Test"]);
+    run_git(repo, &["config", "user.email", "stash@example.com"]);
+    for name in ["[x]", "x", "other"] {
+        write(repo, name, "base\n");
+    }
+    run_git(repo, &["add", "."]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+    for name in ["[x]", "x", "other"] {
+        write(repo, name, "staged\n");
+    }
+    run_git(repo, &["add", "."]);
+    for name in ["[x]", "x", "other", "-selected", "unselected"] {
+        write(repo, name, "worktree\n");
+    }
+
+    let opened = GixBackend.open(repo).unwrap();
+    opened
+        .stash_create_selected("selected", &["[x]".into(), "-selected".into()])
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(repo.join("[x]")).unwrap(), "base\n");
+    assert!(!repo.join("-selected").exists());
+    for name in ["x", "other", "unselected"] {
+        assert_eq!(fs::read_to_string(repo.join(name)).unwrap(), "worktree\n");
+    }
+    for name in ["x", "other"] {
+        assert_eq!(git_stdout(repo, &["show", &format!(":{name}")]), "staged");
+        assert_eq!(
+            git_stdout(repo, &["show", &format!("stash:{name}")]),
+            "base"
+        );
+        assert_eq!(
+            git_stdout(repo, &["show", &format!("stash^2:{name}")]),
+            "base"
+        );
+    }
+    assert_eq!(git_stdout(repo, &["show", ":[x]"]), "base");
+    assert_eq!(git_stdout(repo, &["show", "stash:[x]"]), "worktree");
+    assert_eq!(git_stdout(repo, &["show", "stash^2:[x]"]), "staged");
+    assert_eq!(
+        git_stdout(repo, &["ls-tree", "--name-only", "stash^3"]),
+        "-selected"
+    );
+
+    opened.stash_apply(0).unwrap();
+    for name in ["[x]", "-selected", "x", "other", "unselected"] {
+        assert_eq!(fs::read_to_string(repo.join(name)).unwrap(), "worktree\n");
+    }
+    for name in ["x", "other"] {
+        assert_eq!(git_stdout(repo, &["show", &format!(":{name}")]), "staged");
+    }
+}
+
+#[test]
+fn selected_stash_rejects_empty_stale_directory_and_rename_paths_before_writing() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Stash Test"]);
+    run_git(repo, &["config", "user.email", "stash@example.com"]);
+    write(repo, "original", "base\n");
+    run_git(repo, &["add", "."]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+    run_git(repo, &["mv", "original", "renamed"]);
+    fs::create_dir(repo.join("folder")).unwrap();
+    write(repo, "folder/child", "untracked\n");
+    let index_before = fs::read(repo.join(".git/index")).unwrap();
+    let opened = GixBackend.open(repo).unwrap();
+    for paths in [
+        vec![],
+        vec!["folder".into()],
+        vec!["missing".into()],
+        vec!["original".into()],
+        vec!["renamed".into()],
+    ] {
+        assert!(
+            opened.stash_create_selected("", &paths).is_err(),
+            "{paths:?}"
+        );
+    }
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::read_to_string(repo.join("folder/child")).unwrap(),
+        "untracked\n"
+    );
+    assert_eq!(fs::read_to_string(repo.join("renamed")).unwrap(), "base\n");
+    assert!(git_stdout(repo, &["stash", "list"]).is_empty());
+}
+
+#[test]
+fn selected_stash_lock_or_store_failure_keeps_original_changes_for_retry() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init", "--ref-format=files"]);
+    run_git(repo, &["config", "user.name", "Stash Test"]);
+    run_git(repo, &["config", "user.email", "stash@example.com"]);
+    write(repo, "a", "base\n");
+    run_git(repo, &["add", "."]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+    write(repo, "a", "staged\n");
+    run_git(repo, &["add", "a"]);
+    write(repo, "a", "worktree\n");
+    let opened = GixBackend.open(repo).unwrap();
+    let paths = ["a".into()];
+    let index_before = fs::read(repo.join(".git/index")).unwrap();
+    for lock in [".git/index.lock", ".git/refs/stash.lock"] {
+        fs::write(repo.join(lock), "another writer").unwrap();
+        let error = opened
+            .stash_create_selected("", &paths)
+            .unwrap_err()
+            .to_string();
+        if lock.ends_with("stash.lock") {
+            assert!(error.contains("No new stash tip was observed"), "{error}");
+        }
+        assert_eq!(
+            fs::read_to_string(repo.join(lock)).unwrap(),
+            "another writer"
+        );
+        fs::remove_file(repo.join(lock)).unwrap();
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index_before);
+        assert_eq!(fs::read_to_string(repo.join("a")).unwrap(), "worktree\n");
+        assert!(git_stdout(repo, &["stash", "list"]).is_empty());
+    }
+    opened.stash_create_selected("", &paths).unwrap();
+    assert_eq!(git_stdout(repo, &["show", "stash^2:a"]), "staged");
+    assert_eq!(git_stdout(repo, &["show", "stash:a"]), "worktree");
+}
+
+#[test]
+fn selected_stash_requires_unstaging_a_deletion_and_stashes_the_unstaged_deletion_once() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Stash Test"]);
+    run_git(repo, &["config", "user.email", "stash@example.com"]);
+    write(repo, "file", "base\n");
+    run_git(repo, &["add", "."]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+    run_git(repo, &["rm", "file"]);
+    let opened = GixBackend.open(repo).unwrap();
+    let paths = ["file".into()];
+    let before = fs::read(repo.join(".git/index")).unwrap();
+    for _ in 0..2 {
+        assert!(
+            opened
+                .stash_create_selected("", &paths)
+                .unwrap_err()
+                .to_string()
+                .contains("Unstage the deletion")
+        );
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
+        assert!(git_stdout(repo, &["stash", "list"]).is_empty());
+        assert!(!repo.join("file").exists());
+    }
+    run_git(repo, &["restore", "--staged", "--", "file"]);
+    opened.stash_create_selected("deletion", &paths).unwrap();
+    assert_eq!(git_stdout(repo, &["stash", "list"]).lines().count(), 1);
+    assert_eq!(
+        git_stdout(repo, &["diff", "--name-status", "stash^1", "stash"]),
+        "D\tfile"
+    );
+    assert_eq!(git_stdout(repo, &["show", ":file"]), "base");
+    assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "base\n");
+}
+
+#[test]
+fn selected_stash_partial_cleanup_reports_the_stash_oid_for_recovery() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Stash Test"]);
+    run_git(repo, &["config", "user.email", "stash@example.com"]);
+    run_git(repo, &["config", "filter.partial.clean", "cat"]);
+    run_git(repo, &["config", "filter.partial.smudge", "cat"]);
+    run_git(repo, &["config", "filter.partial.required", "true"]);
+    write(repo, ".gitattributes", "file filter=partial\n");
+    write(repo, "file", "base\n");
+    run_git(repo, &["add", "."]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+    write(repo, "file", "staged\n");
+    run_git(repo, &["add", "file"]);
+    write(repo, "file", "worktree\n");
+    run_git(repo, &["config", "filter.partial.smudge", "false"]);
+    let opened = GixBackend.open(repo).unwrap();
+    let original_index = fs::read(repo.join(".git/index")).unwrap();
+    let error = opened
+        .stash_create_selected("", &["file".into()])
+        .unwrap_err()
+        .to_string();
+    let oid = git_stdout(repo, &["rev-parse", "refs/stash"]);
+    assert!(error.contains(&oid), "{error}");
+    assert!(error.contains("before retrying"), "{error}");
+    assert_eq!(git_stdout(repo, &["show", "stash:file"]), "worktree");
+    assert_eq!(git_stdout(repo, &["show", "stash^2:file"]), "staged");
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), original_index);
 }

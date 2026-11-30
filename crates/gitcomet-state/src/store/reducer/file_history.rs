@@ -53,6 +53,7 @@ pub(super) fn file_history_loaded(
                 Err(e) => {
                     // Keep what is loaded; clearing the cursor stops the
                     // picker from reporting that older commits are coming.
+                    repo_state.history_state.file_history_incomplete = Some(request);
                     push_diagnostic(inputs, repo_state, DiagnosticKind::Error, e.to_string());
                     None
                 }
@@ -78,6 +79,24 @@ pub(super) fn file_history_loaded(
         .collect();
     repo_state.history_state.file_history = Loadable::Ready(page);
     effects
+}
+
+pub(super) fn retry_file_history(
+    state: &mut AppState,
+    repo_id: RepoId,
+    path: PathBuf,
+    request: crate::model::FileHistoryRequestId,
+    limit: usize,
+) -> Vec<Effect> {
+    let retryable = state.repos.iter().any(|repo| {
+        repo.id == repo_id
+            && repo.history_state.file_history_incomplete == Some(request)
+            && repo.history_state.file_history_path.as_ref() == Some(&path)
+    });
+    if !retryable {
+        return Vec::new();
+    }
+    load_file_history(state, repo_id, path, limit)
 }
 
 pub(super) fn load_file_history(

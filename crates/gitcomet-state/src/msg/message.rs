@@ -680,6 +680,12 @@ pub enum Msg {
         repo_id: RepoId,
         commit_id: CommitId,
     },
+    RetryFileHistory {
+        repo_id: RepoId,
+        path: PathBuf,
+        request: crate::model::FileHistoryRequestId,
+        limit: usize,
+    },
     LoadFileHistory {
         repo_id: RepoId,
         path: PathBuf,
@@ -1451,6 +1457,7 @@ pub enum Msg {
     },
     Stash {
         repo_id: RepoId,
+        selected_paths: Option<Arc<[PathBuf]>>,
         message: String,
         include_untracked: bool,
     },

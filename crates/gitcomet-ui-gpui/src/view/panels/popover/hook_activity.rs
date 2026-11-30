@@ -1,6 +1,7 @@
 use super::dialog_size::DialogSize;
 use super::*;
 use crate::kit::interaction as controls;
+use gitcomet_state::model::GitHookOutputChunk;
 use gitcomet_ui_terminal::{terminal_default_background, terminal_default_foreground};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -11,6 +12,51 @@ pub(super) enum TextSection {
     Command,
     Hooks,
     Output,
+}
+
+/// A weak reference detects changes through Arc::make_mut without forcing the
+/// reducer to clone the output queue each time it appends a chunk.
+struct CachedOutput {
+    chunks: std::sync::Weak<std::collections::VecDeque<GitHookOutputChunk>>,
+    truncated: bool,
+    report_label: &'static str,
+    report: Option<Box<str>>,
+    text: SharedString,
+}
+
+impl CachedOutput {
+    fn for_operation(
+        previous: Option<Self>,
+        operation: &GitHookOperation,
+        report_label: &'static str,
+        report: Option<&str>,
+    ) -> Self {
+        if let Some(cached) = previous
+            && cached.chunks.as_ptr() == Arc::as_ptr(&operation.output)
+            && cached.truncated == operation.output_truncated
+            && cached.report_label == report_label
+            && cached.report.as_deref() == report
+        {
+            return cached;
+        }
+
+        let mut output = operation.combined_output();
+        if let Some(report) = report {
+            if !output.is_empty() {
+                output.push_str("\n\n");
+            }
+            output.push_str(report_label);
+            output.push('\n');
+            output.push_str(report);
+        }
+        Self {
+            chunks: Arc::downgrade(&operation.output),
+            truncated: operation.output_truncated,
+            report_label,
+            report: report.map(Box::from),
+            text: output.into(),
+        }
+    }
 }
 
 struct TextField {
@@ -24,6 +70,7 @@ struct TextField {
 #[derive(Default)]
 pub(super) struct TextState {
     repo_id: Option<RepoId>,
+    output: Option<CachedOutput>,
     fields: rustc_hash::FxHashMap<String, TextField>,
     run_clicks:
         rustc_hash::FxHashMap<GitOperationId, crate::kit::click::SubtargetClick<GitOperationId>>,
@@ -46,6 +93,7 @@ impl TextState {
     }
 
     fn clear_detail(&mut self) {
+        self.output = None;
         self.fields
             .retain(|_, field| matches!(field.section, TextSection::Header | TextSection::History));
     }
@@ -487,18 +535,13 @@ fn operation_detail(
     let color = status_color(theme, operation.status);
     let terminal_background = terminal_default_background(theme);
     let terminal_foreground = terminal_default_foreground(theme);
-    let mut output = operation.combined_output();
-    if let Some(report) = this.merge_repair_result(repo_id, operation_id, cx) {
-        if !output.is_empty() {
-            output.push_str("\n\n");
-        }
-        output.push_str(
-            crate::localization::Language::current(cx).text("AI repair report", "AI 修復報告"),
-        );
-        output.push('\n');
-        output.push_str(report);
-    }
-    let copy_output = output.clone();
+    let report_label =
+        crate::localization::Language::current(cx).text("AI repair report", "AI 修復報告");
+    let previous = this.hook_activity_text.output.take();
+    let report = this.merge_repair_result(repo_id, operation_id, cx);
+    let cached = CachedOutput::for_operation(previous, operation, report_label, report);
+    let output = cached.text.clone();
+    this.hook_activity_text.output = Some(cached);
     let active = operation.status.is_active();
 
     let hooks_content = div()
@@ -621,9 +664,9 @@ fn operation_detail(
             this,
             format!("output_{}", operation_id.0),
             if output.is_empty() {
-                "No output captured yet.".to_string()
+                "No output captured yet.".into()
             } else {
-                output
+                output.clone()
             },
             TextSection::Output,
             cx,
@@ -723,11 +766,11 @@ fn operation_detail(
                 "Copy output",
             )
             .style(components::ButtonStyle::Outlined)
-            .disabled(copy_output.is_empty())
+            .disabled(output.is_empty())
             .on_click(theme, cx, move |_this, _e, _window, cx| {
                 crate::clipboard::write_text(
                     cx,
-                    copy_output.clone(),
+                    output.to_string(),
                     crate::clipboard::CopySource::HookActivity,
                 );
             }),
@@ -1149,4 +1192,59 @@ pub(super) fn panel(
         .run_clicks
         .retain(|id, _| operations.iter().any(|operation| operation.id == *id));
     panel
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn hook_activity_output_reuses_text_until_displayed_content_changes() {
+        let mut operation = GitHookOperation {
+            id: GitOperationId(1),
+            label: "Commit".into(),
+            context: None,
+            time: std::time::SystemTime::UNIX_EPOCH,
+            duration: None,
+            status: GitHookOperationStatus::Running,
+            handled_by_prompt: false,
+            hooks: Vec::new(),
+            output: Arc::new(std::collections::VecDeque::from([GitHookOutputChunk {
+                stream: gitcomet_core::git_operation::GitOutputStream::Stdout,
+                text: "A".repeat(256 * 1024).into(),
+            }])),
+            output_bytes: 256 * 1024,
+            output_truncated: false,
+            latest_line: String::new(),
+            command: None,
+            command_started: true,
+            transfer: None,
+            progress_lane: false,
+            progress: None,
+        };
+        let heading = "AI repair report";
+        let mut cache = CachedOutput::for_operation(None, &operation, heading, None);
+        let initial = cache.text.clone();
+        for _ in 1..10 {
+            cache = CachedOutput::for_operation(Some(cache), &operation, heading, None);
+            assert_eq!(cache.text.as_ptr(), initial.as_ptr());
+        }
+
+        // A full rolling log can change without changing its byte or chunk count.
+        Arc::make_mut(&mut operation.output)[0].text = "B".repeat(256 * 1024).into();
+        cache = CachedOutput::for_operation(Some(cache), &operation, heading, None);
+        assert_eq!(cache.text.as_str(), operation.output[0].text.as_ref());
+        operation.output_truncated = true;
+        cache = CachedOutput::for_operation(Some(cache), &operation, heading, None);
+        assert_eq!(cache.text.as_str(), operation.combined_output());
+
+        cache = CachedOutput::for_operation(Some(cache), &operation, heading, Some("first"));
+        assert!(cache.text.ends_with("\n\nAI repair report\nfirst"));
+        cache = CachedOutput::for_operation(Some(cache), &operation, heading, Some("later"));
+        assert!(cache.text.ends_with("\n\nAI repair report\nlater"));
+        cache = CachedOutput::for_operation(Some(cache), &operation, "AI 修復報告", Some("later"));
+        assert!(cache.text.ends_with("\n\nAI 修復報告\nlater"));
+        cache = CachedOutput::for_operation(Some(cache), &operation, heading, None);
+        assert_eq!(cache.text.as_str(), operation.combined_output());
+    }
 }

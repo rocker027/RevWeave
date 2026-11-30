@@ -2,7 +2,7 @@ use super::super::path_display;
 use super::super::*;
 use crate::kit::text_truncation::path_alignment_visible_signature;
 use crate::localization::text;
-use crate::view::pending_commit::PendingCommit;
+use crate::view::pending_commit::{AiCommitDraft, AiCommitText, PendingCommit};
 use gitcomet_core::history_find::HistoryFindQuery;
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
@@ -159,6 +159,7 @@ pub(in super::super) struct DetailsPaneView {
     pub(in super::super) pending_commits: FxHashMap<RepoId, PendingCommit>,
     /// The AI commit message being generated for a repository's staged changes.
     pub(in super::super) commit_message_generation: Option<(RepoId, gpui::Task<()>)>,
+    pub(in crate::view) ai_commit_drafts: FxHashMap<RepoId, AiCommitDraft>,
     pending_amend_prefill: Option<RepoId>,
     /// Suggestion (repo and rev) already offered to the commit box, so git's
     /// prepared message is applied once and never re-applied.
@@ -437,7 +438,15 @@ impl DetailsPaneView {
             let next = Arc::clone(&model.read(cx).state);
             let next_fingerprint = Self::notify_fingerprint(&next);
             let was_empty = this.is_empty_working_copy();
-            if this.advance_pending_commits(&next, cx) {
+            let drafts_before = this.ai_commit_drafts.len();
+            this.ai_commit_drafts.retain(|id, draft| {
+                next.repos
+                    .iter()
+                    .any(|repo| repo.id == *id && draft.matches(repo))
+            });
+            if this.advance_pending_commits(&next, cx)
+                || drafts_before != this.ai_commit_drafts.len()
+            {
                 cx.notify();
             }
             if next_fingerprint == this.notify_fingerprint {
@@ -672,6 +681,7 @@ impl DetailsPaneView {
             commit_skip_hooks_enabled: false,
             pending_commits: FxHashMap::default(),
             commit_message_generation: None,
+            ai_commit_drafts: FxHashMap::default(),
             pending_amend_prefill: None,
             applied_commit_suggestions: rustc_hash::FxHashMap::default(),
             extension_commit_items: Vec::new(),
@@ -2822,8 +2832,14 @@ impl DetailsPaneView {
         }
         if switched_repo {
             if let Some(prev_repo_id) = prev_active_repo_id {
-                let current: SharedString =
-                    self.commit_message_input.read(cx).text().to_string().into();
+                let input = self.commit_message_input.read(cx);
+                if let Some(draft) = self.ai_commit_drafts.get_mut(&prev_repo_id)
+                    && let AiCommitText::Original(original) = &draft.text
+                    && input.text_snapshot() != *original
+                {
+                    draft.text = AiCommitText::Edited;
+                }
+                let current: SharedString = input.text().to_owned().into();
                 if current.is_empty() {
                     self.commit_message_drafts.remove(&prev_repo_id);
                 } else {
@@ -2843,6 +2859,16 @@ impl DetailsPaneView {
                 .unwrap_or_default();
             restored_commit_message = Some(restore.clone());
             self.set_commit_message_programmatically(restore.to_string(), cx);
+            // Switching tabs restores a different draft in the shared text input.
+            if let Some(draft) = next_repo_id.and_then(|id| self.ai_commit_drafts.get_mut(&id))
+                && let AiCommitText::Original(original) = &draft.text
+            {
+                draft.text = if restore.as_ref() == original.as_str() {
+                    AiCommitText::Original(self.commit_message_input.read(cx).text_snapshot())
+                } else {
+                    AiCommitText::Edited
+                };
+            }
         } else if switched_commit {
             self.commit_scroll.set_offset(point(px(0.0), px(0.0)));
             self.commit_files_scroll

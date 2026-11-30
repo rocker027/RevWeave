@@ -679,7 +679,12 @@ impl PopoverHost {
             &stash_message_input,
             window,
             cx,
-            |this| matches!(this.popover, Some(PopoverKind::StashPrompt)),
+            |this| {
+                matches!(
+                    this.popover,
+                    Some(PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. })
+                )
+            },
             |this, window, cx| this.submit_stash(window, cx),
         ));
         prompt_input_subscriptions.push(Self::prompt_enter_subscription(
@@ -1574,7 +1579,7 @@ impl PopoverHost {
             Some(PopoverKind::CreateBranchFromRefPrompt { .. })
                 | Some(PopoverKind::RenameBranchPrompt { .. })
                 | Some(PopoverKind::CheckoutRemoteBranchPrompt { .. })
-                | Some(PopoverKind::StashPrompt)
+                | Some(PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. })
                 | Some(PopoverKind::CommitPrompt { .. })
                 | Some(PopoverKind::CloneRepo)
                 | Some(PopoverKind::CreateTagPrompt { .. })
@@ -1691,7 +1696,7 @@ impl PopoverHost {
         match self.popover.as_ref() {
             Some(PopoverKind::CreateBranchFromRefPrompt { .. })
             | Some(PopoverKind::RenameBranchPrompt { .. })
-            | Some(PopoverKind::StashPrompt)
+            | Some(PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. })
             | Some(PopoverKind::CommitPrompt { .. })
             | Some(PopoverKind::StashPickerPrompt { .. })
             | Some(PopoverKind::FileHistoryFilePicker { .. })
@@ -2009,7 +2014,7 @@ impl PopoverHost {
                 &kind,
                 PopoverKind::CreateBranchFromRefPrompt { .. }
                     | PopoverKind::RenameBranchPrompt { .. }
-                    | PopoverKind::StashPrompt
+                    | PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. }
                     | PopoverKind::CommitPrompt { .. }
                     | PopoverKind::StashPickerPrompt { .. }
                     | PopoverKind::FileHistoryFilePicker { .. }
@@ -2218,7 +2223,7 @@ impl PopoverHost {
                         .read_with(cx, |i, _| i.focus_handle());
                     window.focus(&focus, cx);
                 }
-                PopoverKind::StashPrompt => {
+                PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. } => {
                     self.stash_include_untracked = true;
                     self.stash_message_input.update(cx, |input, cx| {
                         input.clear_transient_key_presses();

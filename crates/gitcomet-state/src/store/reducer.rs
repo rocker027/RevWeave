@@ -274,6 +274,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::PreviewTagPush { .. }
             | Msg::LoadHoverCommitMessage { .. }
             | Msg::ResolveCommitLookup { .. }
+            | Msg::RetryFileHistory { .. }
             | Msg::LoadFileHistory { .. }
             | Msg::LoadBlame { .. }
             | Msg::LoadWorktrees { .. }
@@ -1545,6 +1546,12 @@ fn reduce_inner(
         Msg::LoadRecentCommitMessages { repo_id, limit } => {
             effects::load_recent_commit_messages(state, repo_id, limit)
         }
+        Msg::RetryFileHistory {
+            repo_id,
+            path,
+            request,
+            limit,
+        } => file_history::retry_file_history(state, repo_id, path, request, limit),
         Msg::LoadFileHistory {
             repo_id,
             path,
@@ -2761,12 +2768,14 @@ fn reduce_inner(
         }
         Msg::Stash {
             repo_id,
+            selected_paths,
             message,
             include_untracked,
         } => {
             begin_local_action(state, repo_id);
             vec![Effect::Stash {
                 repo_id,
+                selected_paths,
                 message,
                 include_untracked,
             }]

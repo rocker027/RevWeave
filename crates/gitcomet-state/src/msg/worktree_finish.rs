@@ -182,6 +182,7 @@ pub enum WorktreeFinishInternalMsg {
     AgentPolled {
         run_id: WorktreeFinishRunId,
         item: usize,
+        request_id: u64,
         sessions: Result<Vec<AgentSession>, Error>,
     },
     CleanupChecked {
@@ -308,6 +309,7 @@ pub enum WorktreeFinishEffect {
     PollAgent {
         run_id: WorktreeFinishRunId,
         item: usize,
+        request_id: u64,
         site: PathBuf,
     },
     CheckCleanup {

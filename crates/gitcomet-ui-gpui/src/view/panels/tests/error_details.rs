@@ -694,6 +694,19 @@ fn typed_overwrite_failure_offers_ai_and_the_actual_worktree_without_a_merge(
         });
     });
     draw_and_drain_test_window(cx);
+    let displayed = cx.update(|_, app| {
+        let host = view.read(app).popover_host.read(app);
+        host.hook_activity_text_for_test("output_21")
+            .read(app)
+            .text()
+            .to_owned()
+    });
+    assert!(displayed.ends_with("Verified hook repair"));
+    click(cx, "hook_activity_copy_21");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(displayed)
+    );
     click(cx, "repair_review");
     crate::view::test_support::drain_store_worker(&view, cx);
     cx.update(|_, app| {

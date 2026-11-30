@@ -205,6 +205,22 @@ pub(super) fn notify_fingerprint(
                     src.conflict_stops.hash(&mut hasher);
                     src.result_head.hash(&mut hasher);
                     src.agent_receipt_unknown.hash(&mut hasher);
+                    if let gitcomet_state::model::ItemPhase::AgentDispatched {
+                        last_polled_at,
+                        agent_state,
+                        last_assistant_message,
+                        timed_out,
+                        ..
+                    } = &src.phase
+                    {
+                        last_polled_at.is_some().hash(&mut hasher);
+                        agent_state
+                            .as_ref()
+                            .map(std::mem::discriminant)
+                            .hash(&mut hasher);
+                        last_assistant_message.hash(&mut hasher);
+                        timed_out.hash(&mut hasher);
+                    }
                 }
             }
         }
@@ -316,6 +332,7 @@ fn repo_for_popover<'a>(
 
         // Popovers that carry an explicit repo id.
         PopoverKind::CommitPrompt { repo_id }
+        | PopoverKind::StashFilesPrompt { repo_id, .. }
         | PopoverKind::StashPickerPrompt { repo_id, .. }
         | PopoverKind::StashRestoreMenu { repo_id }
         | PopoverKind::FileHistoryFilePicker { repo_id }
@@ -519,7 +536,7 @@ fn hash_repo_for_popover<H: Hasher>(
             repo.annex_unused_rev.hash(hasher);
         }
 
-        PopoverKind::StashPrompt => {
+        PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. } => {
             repo.stashes_rev.hash(hasher);
             repo.status_cache_rev().hash(hasher);
         }
@@ -833,6 +850,10 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
             branch.hash(hasher);
         }
         PopoverKind::StashPrompt => {}
+        PopoverKind::StashFilesPrompt { repo_id, paths } => {
+            repo_id.hash(hasher);
+            paths.hash(hasher);
+        }
         PopoverKind::StashDropConfirm {
             repo_id,
             index,

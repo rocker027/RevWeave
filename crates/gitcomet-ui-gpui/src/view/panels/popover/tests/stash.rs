@@ -671,3 +671,33 @@ fn a_stash_node_in_the_graph_opens_the_stash_menu(cx: &mut gpui::TestAppContext)
             if matches!(action.as_ref(), ContextMenuAction::PopStash { .. })
     )));
 }
+
+#[gpui::test]
+fn selected_stash_prompt_enter_dispatches_only_the_captured_paths(cx: &mut gpui::TestAppContext) {
+    let (view, cx, repo) = open_stash_prompt(cx, "selected-stash");
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.popover_host.update(cx, |host, cx| {
+                let repo_id = host.active_repo_id().unwrap();
+                host.open_popover_centered(
+                    PopoverKind::StashFilesPrompt {
+                        repo_id,
+                        paths: vec![std::path::PathBuf::from("a"), std::path::PathBuf::from("b")]
+                            .into(),
+                    },
+                    window,
+                    cx,
+                );
+                host.stash_message_input
+                    .update(cx, |input, cx| input.set_text("some", cx));
+            });
+        });
+        let _ = window.draw(app);
+    });
+    assert!(cx.debug_bounds("stash_include_untracked_toggle").is_none());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wait_until("stash selected paths", || {
+        repo.actions() == [r#"stash-selected:some:["a", "b"]"#]
+    });
+}

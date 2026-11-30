@@ -67,7 +67,7 @@ pub(super) fn reduce(
         WorktreeFinishMsg::DispatchAgent { run_id, agent_id } => {
             dispatch_agent(inputs, state, run_id, agent_id)
         }
-        WorktreeFinishMsg::PollAgent { run_id } => poll_agent(inputs, state, run_id),
+        WorktreeFinishMsg::PollAgent { run_id } => poll_agent(state, run_id),
         WorktreeFinishMsg::SwitchToManual { run_id } => switch_to_manual(state, run_id),
         WorktreeFinishMsg::ResolveDrift { run_id, choice } => resolve_drift(state, run_id, choice),
         WorktreeFinishMsg::RetryCredential { run_id } => retry_credential(state, run_id),
@@ -197,8 +197,9 @@ pub(super) fn reduce_internal(
         WorktreeFinishInternalMsg::AgentPolled {
             run_id,
             item,
+            request_id,
             sessions,
-        } => agent_polled(inputs, state, run_id, item, sessions),
+        } => agent_polled(inputs, state, run_id, item, request_id, sessions),
         WorktreeFinishInternalMsg::CleanupChecked {
             run_id,
             results,
@@ -2106,6 +2107,7 @@ fn agent_launched(
                 operation_id: launch.operation_id,
                 launched_at: inputs.now(),
                 last_polled_at: None,
+                pending_poll_id: None,
                 agent_state: None,
                 last_assistant_message: detail,
                 timed_out: false,
@@ -2139,11 +2141,7 @@ fn agent_launched(
     Vec::new()
 }
 
-fn poll_agent(
-    inputs: &ReducerInputs,
-    state: &mut AppState,
-    run_id: WorktreeFinishRunId,
-) -> Vec<Effect> {
+fn poll_agent(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
     };
@@ -2152,25 +2150,20 @@ fn poll_agent(
     };
     let ItemPhase::AgentDispatched {
         site,
-        launched_at,
-        timed_out,
+        pending_poll_id,
         ..
     } = &mut run.sources[current].phase
     else {
         return Vec::new();
     };
-    if let Ok(elapsed) = inputs.now().duration_since(*launched_at)
-        && elapsed >= AGENT_POLL_TIMEOUT
-    {
-        // T-A7: mark unresponsive without killing the agent; open manual fallback.
-        *timed_out = true;
-        return Vec::new();
-    }
-    let site = site.clone();
+    let request_id = run.next_agent_request_id;
+    run.next_agent_request_id = run.next_agent_request_id.saturating_add(1);
+    *pending_poll_id = Some(request_id);
     vec![Effect::WorktreeFinish(WorktreeFinishEffect::PollAgent {
         run_id,
         item: current,
-        site,
+        request_id,
+        site: site.clone(),
     })]
 }
 
@@ -2179,6 +2172,7 @@ fn agent_polled(
     state: &mut AppState,
     run_id: WorktreeFinishRunId,
     item: usize,
+    request_id: u64,
     sessions: Result<Vec<AgentSession>, Error>,
 ) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
@@ -2199,6 +2193,7 @@ fn agent_polled(
         session_id,
         launched_at,
         last_polled_at,
+        pending_poll_id,
         agent_state,
         last_assistant_message,
         timed_out,
@@ -2208,24 +2203,27 @@ fn agent_polled(
         return Vec::new();
     };
 
-    *last_polled_at = Some(inputs.now());
-    if let Ok(elapsed) = inputs.now().duration_since(*launched_at)
-        && elapsed >= AGENT_POLL_TIMEOUT
-    {
-        *timed_out = true;
+    if *pending_poll_id != Some(request_id) {
+        return Vec::new();
     }
+    *pending_poll_id = None;
+    *last_polled_at = Some(inputs.now());
+    // D5: only the exact dispatched session can establish the agent's current state.
+    let matched = sessions.as_ref().ok().and_then(|sessions| {
+        sessions
+            .iter()
+            .find(|session| Some(session.session_id.as_str()) == session_id.as_deref())
+    });
+    let Some(matched) = matched else {
+        *agent_state = None;
+        *timed_out = inputs
+            .now()
+            .duration_since(*launched_at)
+            .is_ok_and(|elapsed| elapsed >= AGENT_POLL_TIMEOUT);
+        return Vec::new();
+    };
 
-    let Ok(sessions) = sessions else {
-        return Vec::new();
-    };
-    // D5: match strictly by exact session_id; never guess by latest same-agent session.
-    let Some(expected_id) = session_id.as_deref() else {
-        return Vec::new();
-    };
-    let Some(matched) = sessions.iter().find(|s| s.session_id == expected_id) else {
-        return Vec::new();
-    };
-
+    *timed_out = false;
     *agent_state = Some(matched.state.clone());
     if let Some(msg) = &matched.last_assistant_message {
         *last_assistant_message = Some(msg.clone());

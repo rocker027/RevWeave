@@ -344,7 +344,12 @@ pub(super) fn schedule(
                 );
             });
         }
-        WorktreeFinishEffect::PollAgent { run_id, item, site } => {
+        WorktreeFinishEffect::PollAgent {
+            run_id,
+            item,
+            site,
+            request_id,
+        } => {
             let dispatcher = Arc::clone(agent_dispatcher);
             executor.spawn(move || {
                 let sessions = dispatcher.sessions(&site, &CancellationToken::new());
@@ -353,6 +358,7 @@ pub(super) fn schedule(
                     WorktreeFinishInternalMsg::AgentPolled {
                         run_id,
                         item,
+                        request_id,
                         sessions,
                     },
                 );

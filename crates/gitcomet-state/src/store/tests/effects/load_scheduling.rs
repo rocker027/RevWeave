@@ -2882,6 +2882,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
         ),
         (
             Effect::Stash {
+                selected_paths: None,
                 repo_id,
                 message: "wip".to_string(),
                 include_untracked: false,

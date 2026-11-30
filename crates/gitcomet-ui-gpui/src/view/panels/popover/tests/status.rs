@@ -649,13 +649,18 @@ fn status_menu_for(
     selection: &[&str],
     clicked: &str,
 ) -> ContextMenuModel {
-    status_menu_kind_for(cx, entries, selection, clicked, |repo_id, path| {
-        PopoverKind::StatusFileMenu {
+    status_menu_kind_for(
+        cx,
+        DiffArea::Unstaged,
+        entries,
+        selection,
+        clicked,
+        |repo_id, path| PopoverKind::StatusFileMenu {
             repo_id,
             area: DiffArea::Unstaged,
             path,
-        }
-    })
+        },
+    )
 }
 
 /// As `status_menu_for`, for the menu a conflicted row's "Resolve…" opens.
@@ -665,17 +670,23 @@ fn status_conflict_menu_for(
     selection: &[&str],
     clicked: &str,
 ) -> ContextMenuModel {
-    status_menu_kind_for(cx, entries, selection, clicked, |repo_id, path| {
-        PopoverKind::StatusConflictMenu {
+    status_menu_kind_for(
+        cx,
+        DiffArea::Unstaged,
+        entries,
+        selection,
+        clicked,
+        |repo_id, path| PopoverKind::StatusConflictMenu {
             repo_id,
             area: DiffArea::Unstaged,
             path,
-        }
-    })
+        },
+    )
 }
 
 fn status_menu_kind_for(
     cx: &mut gpui::TestAppContext,
+    lane: DiffArea,
     entries: &[(&str, gitcomet_core::domain::FileStatusKind)],
     selection: &[&str],
     clicked: &str,
@@ -690,7 +701,7 @@ fn status_menu_kind_for(
         std::process::id()
     ));
 
-    let unstaged: Vec<_> = entries
+    let files: Vec<_> = entries
         .iter()
         .map(|(path, kind)| gitcomet_core::domain::FileStatus {
             path: std::path::PathBuf::from(path),
@@ -709,9 +720,13 @@ fn status_menu_kind_for(
                     workdir: workdir.clone(),
                 },
             );
+            let (staged, unstaged) = match lane {
+                DiffArea::Staged => (files, vec![]),
+                DiffArea::Unstaged => (vec![], files),
+            };
             repo.status = Loadable::Ready(
                 gitcomet_core::domain::RepoStatus {
-                    staged: std::sync::Arc::new(vec![]),
+                    staged: std::sync::Arc::new(staged),
                     unstaged: std::sync::Arc::new(unstaged),
                 }
                 .into(),
@@ -1010,4 +1025,69 @@ fn discard_dialogs_note_ours_only_for_conflicted_targets() {
     assert!(note(&["a.txt"]).is_some_and(|note| note.contains("ours")));
     assert!(note(&["b.txt", "a.txt"]).is_some());
     assert_eq!(note(&["b.txt"]), None);
+}
+
+#[gpui::test]
+fn selected_stash_menu_captures_files_and_rejects_rename_selections(cx: &mut gpui::TestAppContext) {
+    use gitcomet_core::domain::FileStatusKind::{Modified, Renamed};
+    let entries = [("a", Modified), ("b", Modified), ("c", Renamed)];
+    for (selection, clicked, expected, enabled) in [
+        (vec!["a", "b"], "b", vec!["a", "b"], true),
+        (vec!["b", "c"], "a", vec!["a"], true),
+        (vec!["a", "c"], "a", vec!["a", "c"], false),
+    ] {
+        let model = status_menu_for(cx, &entries, &selection, clicked);
+        let (disabled, paths) = model
+            .items
+            .iter()
+            .find_map(|item| {
+                let ContextMenuItem::Entry {
+                    action, disabled, ..
+                } = item
+                else {
+                    return None;
+                };
+                match action.as_ref() {
+                    ContextMenuAction::OpenPopover {
+                        kind:
+                            PopoverKind::StashFilesPrompt {
+                                repo_id: RepoId(7),
+                                paths,
+                            },
+                    } => Some((*disabled, paths)),
+                    _ => None,
+                }
+            })
+            .expect("expected selected stash entry");
+        assert_eq!(!disabled, enabled);
+        assert_eq!(
+            paths.as_ref(),
+            expected
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[gpui::test]
+fn selected_stash_menu_allows_only_unstaged_deletions(cx: &mut gpui::TestAppContext) {
+    for area in [DiffArea::Staged, DiffArea::Unstaged] {
+        let model = status_menu_kind_for(
+            cx,
+            area,
+            &[("file", gitcomet_core::domain::FileStatusKind::Deleted)],
+            &[],
+            "file",
+            |repo_id, path| PopoverKind::StatusFileMenu {
+                repo_id,
+                area,
+                path,
+            },
+        );
+        assert!(menu_entries(&model).contains(&(
+            "Stash selected files (1)…".to_string(),
+            area == DiffArea::Unstaged
+        )));
+    }
 }

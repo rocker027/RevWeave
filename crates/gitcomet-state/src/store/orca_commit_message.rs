@@ -28,6 +28,7 @@ const MAX_DIFF_BYTES: usize = 100_000;
 #[cfg(windows)]
 const MAX_DIFF_BYTES: usize = 24_000;
 const MAX_MESSAGE_CHARS: usize = 8_000;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -36,9 +37,12 @@ pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 pub fn generate_commit_message(workdir: &Path, template: &str) -> Result<String, String> {
     let diff = read_staged_diff(workdir)?;
     let prompt = build_prompt(template, &diff);
-    let dispatcher = OrcaCliDispatcher::new();
-    let id = dispatcher.launch_chat(workdir, &prompt)?;
-    dispatcher.read_chat_reply(&id, POLL_INTERVAL, REPLY_TIMEOUT)
+    OrcaCliDispatcher::new().request_commit_message(
+        workdir,
+        &prompt,
+        COMMAND_TIMEOUT,
+        POLL_INTERVAL,
+    )
 }
 
 fn read_staged_diff(workdir: &Path) -> Result<String, String> {
@@ -165,14 +169,24 @@ fn fresh_repair_reply(json: &Value, marker: &str) -> Result<Option<String>, Stri
 }
 
 impl OrcaCliDispatcher {
-    fn launch_chat(&self, workdir: &Path, prompt: &str) -> Result<String, String> {
+    fn request_commit_message(
+        self,
+        workdir: &Path,
+        prompt: &str,
+        command_timeout: Duration,
+        poll_interval: Duration,
+    ) -> Result<String, String> {
+        // A read may echo the full staged diff before the assistant's message.
+        let dispatcher = self.with_timeout_and_stdout_limit(command_timeout, usize::MAX);
         let selector = format!("path:{}", workdir.display());
-        let agent = self.default_agent_id(&selector)?;
-        parse_agent_launch(&self.launch_chat_receipt(&selector, &agent, prompt, None)?)
-            .session_id
-            .ok_or_else(|| {
-                "Orca 沒有回傳 agent 的 session ID。請在 Orca 確認是否已啟動。".to_string()
-            })
+        let agent = dispatcher.default_agent_id(&selector)?;
+        let id =
+            parse_agent_launch(&dispatcher.launch_chat_receipt(&selector, &agent, prompt, None)?)
+                .session_id
+                .ok_or_else(|| {
+                    "Orca 沒有回傳 agent 的 session ID。請在 Orca 確認是否已啟動。".to_string()
+                })?;
+        dispatcher.read_repair_turn(&id, poll_interval, REPLY_TIMEOUT, None)
     }
 
     pub(super) fn launch_chat_receipt(
@@ -201,15 +215,6 @@ impl OrcaCliDispatcher {
             launch_args.extend(["--retry-launch".to_owned(), id.to_owned()]);
         }
         self.run_orca(&launch_args)
-    }
-
-    pub(super) fn read_chat_reply(
-        &self,
-        session_id: &str,
-        poll_interval: Duration,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        self.read_repair_turn(session_id, poll_interval, timeout, None)
     }
 
     pub(super) fn read_repair_turn(
@@ -329,16 +334,16 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn fake_orca_cli_generates_message_from_launch_and_read() {
+    fn fake_orca(dir: &Path) -> OrcaCliDispatcher {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fake_orca = dir.path().join("fake-orca");
-        let arg_dump = dir.path().join("args.txt");
+        let fake_orca = dir.join("fake-orca");
+        let arg_dump = dir.join("args.txt");
         let script = format!(
             r#"#!/bin/sh
 printf '%s\n' "$@" >> "{dump}"
+if test -f "$0.$2.wait"; then exec sleep 5; fi
+if test "$2" = read && test -f "$0.reply"; then exec cat "$0.reply"; fi
 case "$2" in
   installed) printf '{{"ok":true,"result":{{"agents":[{{"id":"codex","default":false}},{{"id":"claude","default":true}}]}}}}\n' ;;
   launch) printf '{{"ok":true,"result":{{"outcome":{{"kind":"structured","sessionId":"sess_9"}}}}}}\n' ;;
@@ -352,19 +357,74 @@ esac
         perms.set_mode(0o755);
         std::fs::set_permissions(&fake_orca, perms).unwrap();
 
-        let dispatcher = OrcaCliDispatcher::with_executable(fake_orca);
-        let id = dispatcher
-            .launch_chat(dir.path(), "prompt with $(touch should_not_exist)")
-            .expect("launch chat");
+        OrcaCliDispatcher::with_executable(fake_orca)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_orca_cli_generates_message_from_launch_and_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dispatcher = fake_orca(dir.path());
         let message = dispatcher
-            .read_chat_reply(&id, Duration::ZERO, Duration::from_secs(5))
+            .request_commit_message(
+                dir.path(),
+                "prompt with $(touch should_not_exist)",
+                COMMAND_TIMEOUT,
+                Duration::ZERO,
+            )
             .expect("generate via fake orca");
         assert_eq!(message, "feat: generated\n\n- body");
         assert!(!dir.path().join("should_not_exist").exists());
 
-        let dumped = std::fs::read_to_string(&arg_dump).expect("read dumped args");
+        let dumped =
+            std::fs::read_to_string(dir.path().join("args.txt")).expect("read dumped args");
         assert!(dumped.contains("--agent\nclaude\n"));
         assert!(dumped.contains("--surface\nchat\n"));
         assert!(dumped.contains("orca_session_id:sess_9"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_message_times_out_stuck_commands_and_allows_another_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatcher = fake_orca(dir.path());
+        for command in ["installed", "launch", "read"] {
+            let marker = dir.path().join(format!("fake-orca.{command}.wait"));
+            std::fs::write(&marker, "").unwrap();
+            let error = dispatcher
+                .clone()
+                .request_commit_message(
+                    dir.path(),
+                    "prompt",
+                    Duration::from_millis(500),
+                    Duration::ZERO,
+                )
+                .unwrap_err();
+            assert!(
+                error.contains(&std::io::ErrorKind::TimedOut.to_string()),
+                "{command}: {error}"
+            );
+            std::fs::remove_file(marker).unwrap();
+        }
+        let message = dispatcher
+            .request_commit_message(dir.path(), "retry", COMMAND_TIMEOUT, Duration::ZERO)
+            .unwrap();
+        assert_eq!(message, "feat: generated\n\n- body");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_message_reads_a_transcript_larger_than_the_probe_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatcher = fake_orca(dir.path());
+        let json = serde_json::json!({"ok": true, "result": {"state": "done", "entries": [
+            {"kind": "message", "role": "user", "text": "x".repeat(80_000)},
+            {"kind": "message", "role": "assistant", "text": "feat: final"}
+        ]}});
+        std::fs::write(dir.path().join("fake-orca.reply"), json.to_string()).unwrap();
+        let message = dispatcher
+            .request_commit_message(dir.path(), "prompt", COMMAND_TIMEOUT, Duration::ZERO)
+            .unwrap();
+        assert_eq!(message, "feat: final");
     }
 }

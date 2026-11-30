@@ -1075,6 +1075,7 @@ fn popover_anchor_corner(kind: &PopoverKind) -> Anchor {
         | PopoverKind::CreateBranchFromRefPrompt { .. }
         | PopoverKind::RenameBranchPrompt { .. }
         | PopoverKind::StashPrompt
+        | PopoverKind::StashFilesPrompt { .. }
         | PopoverKind::StashDropConfirm { .. }
         | PopoverKind::DeleteTagConfirm { .. }
         | PopoverKind::DiscardAllConfirm { .. }
@@ -1174,6 +1175,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         }
         | PopoverKind::UpstreamPicker { .. } => Some(LARGE_PICKER_WIDTH),
         PopoverKind::StashPrompt
+        | PopoverKind::StashFilesPrompt { .. }
         | PopoverKind::CommitPrompt { .. }
         | PopoverKind::StashPickerPrompt { .. }
         | PopoverKind::FileHistoryFilePicker { .. }

@@ -21,7 +21,8 @@ const MAX_ASSISTANT_MESSAGE_CHARS: usize = 280;
 #[derive(Clone, Debug, Default)]
 pub struct OrcaCliDispatcher {
     override_executable: Option<PathBuf>,
-    command_timeout: Option<std::time::Duration>,
+    // The optional stdout limit allows JSON replies to retain their full transcript.
+    timed_command: Option<(std::time::Duration, usize)>,
     local_environment: bool,
 }
 
@@ -29,7 +30,7 @@ impl OrcaCliDispatcher {
     pub fn new() -> Self {
         Self {
             override_executable: None,
-            command_timeout: None,
+            timed_command: None,
             local_environment: false,
         }
     }
@@ -39,7 +40,7 @@ impl OrcaCliDispatcher {
     pub fn with_executable(executable: PathBuf) -> Self {
         Self {
             override_executable: Some(executable),
-            command_timeout: None,
+            timed_command: None,
             local_environment: false,
         }
     }
@@ -51,8 +52,16 @@ impl OrcaCliDispatcher {
         }
     }
 
-    pub(super) fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.command_timeout = Some(timeout);
+    pub(super) fn with_timeout(self, timeout: std::time::Duration) -> Self {
+        self.with_timeout_and_stdout_limit(timeout, 64 * 1024)
+    }
+
+    pub(super) fn with_timeout_and_stdout_limit(
+        mut self,
+        timeout: std::time::Duration,
+        stdout_limit: usize,
+    ) -> Self {
+        self.timed_command = Some((timeout, stdout_limit));
         self
     }
 
@@ -100,11 +109,12 @@ impl OrcaCliDispatcher {
                 .env_remove("ORCA_PAIRING_CODE")
                 .env_remove("ORCA_REMOTE_PAIRING");
         }
-        let output = match self.command_timeout {
-            Some(timeout) => gitcomet_core::process::probe_output(
+        let output = match self.timed_command {
+            Some((timeout, stdout_limit)) => gitcomet_core::process::output_with_stdout_limit(
                 command,
                 timeout,
                 cancellation.unwrap_or(&CancellationToken::new()),
+                stdout_limit,
             ),
             None => command.output(),
         }

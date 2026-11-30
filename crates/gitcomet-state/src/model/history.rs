@@ -57,6 +57,7 @@ impl HistoryState {
     }
 
     pub(crate) fn clear_file_history(&mut self) {
+        self.file_history_incomplete = None;
         self.file_history_path = None;
         self.file_history = Loadable::NotLoaded;
     }
@@ -64,6 +65,7 @@ impl HistoryState {
     pub(crate) fn begin_file_history(&mut self, path: PathBuf) -> FileHistoryRequestId {
         self.file_history_request =
             FileHistoryRequestId(self.file_history_request.0.wrapping_add(1));
+        self.file_history_incomplete = None;
         self.file_history_path = Some(path);
         self.file_history = Loadable::Loading;
         self.file_history_request
@@ -110,6 +112,8 @@ pub struct HistoryState {
     pub log_rev: u64,
     pub file_history_path: Option<PathBuf>,
     pub file_history: Loadable<Shared<LogPage>>,
+    /// The partial result whose older commits failed to load.
+    pub file_history_incomplete: Option<FileHistoryRequestId>,
     file_history_request: FileHistoryRequestId,
     pub selected_commit: Option<CommitId>,
     pub selected_commit_rev: u64,
@@ -288,6 +292,7 @@ impl Default for HistoryState {
             log_rev: 0,
             file_history_path: None,
             file_history: Loadable::NotLoaded,
+            file_history_incomplete: None,
             file_history_request: FileHistoryRequestId::default(),
             selected_commit: None,
             selected_commit_rev: 0,

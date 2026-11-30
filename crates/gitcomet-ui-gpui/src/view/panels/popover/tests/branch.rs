@@ -512,6 +512,14 @@ impl GitRepository for TrackingRepo {
         Ok(())
     }
 
+    fn stash_create_selected(&self, message: &str, paths: &[PathBuf]) -> Result<()> {
+        self.actions
+            .lock()
+            .unwrap()
+            .push(format!("stash-selected:{message}:{paths:?}"));
+        Ok(())
+    }
+
     fn stash_list(
         &self,
         cancellation: &gitcomet_core::services::CancellationToken,

@@ -101,7 +101,9 @@ impl PopoverHost {
                 target,
                 operation,
             } => branch_exists_prompt::panel(self, repo_id, name, target, operation, cx),
-            PopoverKind::StashPrompt => stash_prompt::panel(self, cx),
+            PopoverKind::StashPrompt | PopoverKind::StashFilesPrompt { .. } => {
+                stash_prompt::panel(self, cx)
+            }
             PopoverKind::CommitPrompt { repo_id } => commit_prompt::panel(self, repo_id, cx),
             PopoverKind::FileHistoryFilePicker { repo_id } => {
                 file_history_file_picker::panel(self, repo_id, cx)

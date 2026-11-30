@@ -577,6 +577,142 @@ fn commit_message_focus_after_initial_draw_accepts_typed_input(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn ai_commit_message_preserves_edits_until_explicitly_applied(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = new_commit_view(cx);
+    let a = staged_repo(41);
+    let b = staged_repo(42);
+    let id = a.id;
+    for background in [false, true] {
+        commit_box_window(cx, &view, two_repo_state(a.clone(), b.clone(), id));
+        set_commit_box_text(cx, &view, "original");
+        cx.update(|_, app| {
+            view.read(app).details_pane.clone().update(app, |pane, cx| {
+                assert_eq!(pane.begin_ai_commit_message(cx).unwrap().0, id);
+            });
+        });
+        set_commit_box_text(cx, &view, "my changes");
+        if background {
+            commit_box_window(cx, &view, two_repo_state(a.clone(), b.clone(), b.id));
+            set_commit_box_text(cx, &view, "other repo");
+        }
+        cx.update(|_, app| {
+            view.read(app).details_pane.clone().update(app, |pane, cx| {
+                pane.receive_ai_commit_message(id, "AI suggestion".into(), cx);
+            });
+        });
+        if background {
+            assert_eq!(commit_box_text_of(cx, &view), "other repo");
+            commit_box_window(cx, &view, two_repo_state(a.clone(), b.clone(), id));
+        }
+        assert_eq!(commit_box_text_of(cx, &view), "my changes");
+        cx.update(|window, app| {
+            let _ = window.draw(app);
+        });
+        let button = cx
+            .debug_bounds("apply_ai_commit_suggestion")
+            .expect("offer suggestion");
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(commit_box_text_of(cx, &view), "AI suggestion");
+    }
+}
+
+#[gpui::test]
+fn ai_commit_message_applies_to_unchanged_draft_and_ignores_a_submitted_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = new_commit_view(cx);
+    let repo = staged_repo(61);
+    let id = repo.id;
+    commit_box_window(cx, &view, app_state_with_repo(repo, id));
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            assert!(pane.begin_ai_commit_message(cx).is_some());
+            pane.receive_ai_commit_message(id, "generated".into(), cx);
+        });
+    });
+    assert_eq!(commit_box_text_of(cx, &view), "generated");
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            assert!(pane.begin_ai_commit_message(cx).is_some());
+        });
+    });
+    submit_commit_box(cx, &view);
+    set_commit_box_text(cx, &view, "");
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            pane.receive_ai_commit_message(id, "late".into(), cx);
+            assert!(!pane.ai_commit_drafts.contains_key(&id));
+        });
+    });
+    assert_eq!(commit_box_text_of(cx, &view), "");
+}
+
+#[gpui::test]
+fn ai_commit_message_respects_restored_text_and_checkout_changes(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = new_commit_view(cx);
+    let mut repo = staged_repo(44);
+    let id = repo.id;
+    repo.head_branch = gitcomet_state::model::Loadable::Ready("main".into());
+    commit_box_window(cx, &view, app_state_with_repo(repo.clone(), id));
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            assert!(pane.begin_ai_commit_message(cx).is_some());
+        });
+    });
+    set_commit_box_text(cx, &view, "changed my mind");
+    set_commit_box_text(cx, &view, "");
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            pane.receive_ai_commit_message(id, "suggestion".into(), cx);
+        });
+    });
+    assert_eq!(commit_box_text_of(cx, &view), "");
+    // Both branches may point at the same commit.
+    repo.head_branch = gitcomet_state::model::Loadable::Ready("feature".into());
+    repo.head_branch_rev += 1;
+    commit_box_window(cx, &view, app_state_with_repo(repo, id));
+    cx.update(|_, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            pane.apply_ai_commit_suggestion(id, cx);
+        });
+    });
+    assert_eq!(commit_box_text_of(cx, &view), "");
+}
+
+#[gpui::test]
+fn ai_commit_message_ignores_a_checkout_in_progress_or_just_completed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = new_commit_view(cx);
+    for in_progress in [true, false] {
+        let mut repo = staged_repo(62);
+        let id = repo.id;
+        commit_box_window(cx, &view, app_state_with_repo(repo.clone(), id));
+        cx.update(|_, app| {
+            view.read(app).details_pane.clone().update(app, |pane, cx| {
+                assert!(pane.begin_ai_commit_message(cx).is_some());
+            });
+        });
+        if in_progress {
+            repo.local_actions_in_flight = 1;
+        } else {
+            repo.local_worktree_write_rev += 1;
+        }
+        commit_box_window(cx, &view, app_state_with_repo(repo, id));
+        cx.update(|_, app| {
+            view.read(app).details_pane.clone().update(app, |pane, cx| {
+                pane.receive_ai_commit_message(id, "obsolete".into(), cx);
+                assert!(!pane.ai_commit_drafts.contains_key(&id));
+                if in_progress {
+                    assert!(pane.begin_ai_commit_message(cx).is_none());
+                }
+            });
+        });
+        assert_eq!(commit_box_text_of(cx, &view), "");
+    }
+}
+
+#[gpui::test]
 fn ai_commit_message_button_sits_above_the_input_and_needs_staged_changes(
     cx: &mut gpui::TestAppContext,
 ) {

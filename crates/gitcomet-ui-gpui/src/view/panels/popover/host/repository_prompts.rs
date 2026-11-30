@@ -260,7 +260,13 @@ impl PopoverHost {
     ) -> bool {
         // The message is optional, as in GitKraken: Git names an unnamed
         // stash "WIP on <branch>".
-        self.active_repo_id().is_some()
+        match &self.popover {
+            Some(PopoverKind::StashFilesPrompt { repo_id, paths }) => {
+                self.active_repo_id() == Some(*repo_id) && !paths.is_empty()
+            }
+            Some(PopoverKind::StashPrompt) => self.active_repo_id().is_some(),
+            _ => false,
+        }
     }
 
     pub(in crate::view::panels::popover) fn submit_commit_prompt(
@@ -390,6 +396,13 @@ impl PopoverHost {
         let Some(repo_id) = self.active_repo_id() else {
             return;
         };
+        if !self.can_submit_stash(cx) {
+            return;
+        }
+        let selected_paths = match &self.popover {
+            Some(PopoverKind::StashFilesPrompt { paths, .. }) => Some(paths.clone()),
+            _ => None,
+        };
         let message = self
             .stash_message_input
             .read_with(cx, |input, _| input.text().trim().to_string());
@@ -397,7 +410,8 @@ impl PopoverHost {
         self.store.dispatch(Msg::Stash {
             repo_id,
             message,
-            include_untracked: self.stash_include_untracked,
+            include_untracked: selected_paths.is_some() || self.stash_include_untracked,
+            selected_paths,
         });
         self.dismiss_inline_popover(window, cx);
     }

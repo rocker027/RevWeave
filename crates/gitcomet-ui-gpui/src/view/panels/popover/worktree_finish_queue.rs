@@ -232,11 +232,15 @@ pub(super) fn panel(
                 agent_id,
                 session_id,
                 agent_state,
+                last_polled_at,
                 timed_out,
                 ..
             } => {
                 let state_s = if *timed_out {
-                    language.text("Unresponsive (timed out)", "無回應（逾時）")
+                    language.text(
+                        "Session status unavailable (timed out)",
+                        "查無工作階段狀態（逾時）",
+                    )
                 } else {
                     match agent_state {
                         Some(AgentSessionState::Working) => language.text("Working", "進行中"),
@@ -247,7 +251,11 @@ pub(super) fn panel(
                         Some(AgentSessionState::Done) => {
                             language.text("Ended (rechecking Git)", "已結束（核對 Git 中）")
                         }
-                        _ => language.text("Dispatched", "已派工"),
+                        Some(AgentSessionState::Unknown(_)) => language.text("Unknown", "狀態未知"),
+                        None if last_polled_at.is_some() => {
+                            language.text("Session status unavailable", "查無工作階段狀態")
+                        }
+                        None => language.text("Dispatched", "已派工"),
                     }
                 };
                 match session_id {

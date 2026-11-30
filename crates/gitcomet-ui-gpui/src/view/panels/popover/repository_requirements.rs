@@ -9,6 +9,7 @@ impl PopoverKind {
         match self {
             Self::CheckoutRemoteBranchPrompt { repo_id, .. }
             | Self::CommitPrompt { repo_id }
+            | Self::StashFilesPrompt { repo_id, .. }
             | Self::StashDropConfirm { repo_id, .. }
             | Self::DiscardAllConfirm { repo_id }
             | Self::StashPickerPrompt { repo_id, .. }

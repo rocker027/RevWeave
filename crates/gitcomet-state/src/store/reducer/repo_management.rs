@@ -361,6 +361,7 @@ pub(in crate::store) fn park_repository(repo: &mut RepoState, repos: &mut Reposi
     repo.set_log(Loadable::NotLoaded);
     repo.history_state.retained_log_while_loading = None;
     repo.history_state.file_history = Loadable::NotLoaded;
+    repo.history_state.file_history_incomplete = None;
     repo.set_commit_details(Loadable::NotLoaded);
     if repo.history_state.range_selection.is_some() || repo.history_state.range_files_in_flight {
         repo.release_range_files();

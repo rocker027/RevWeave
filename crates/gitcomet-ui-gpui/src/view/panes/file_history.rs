@@ -264,18 +264,16 @@ impl FileHistoryPaneView {
         self.state.repos.iter().find(|repo| repo.id == repo_id)
     }
 
-    /// The loaded page, but only when it belongs to the tab's file: the state
-    /// holds one history slot per repository.
+    // The store holds one file history slot per repository.
+    fn target_history_state(&self) -> Option<&gitcomet_state::model::HistoryState> {
+        let (repo_id, path) = self.target.as_ref()?;
+        let history = &self.repo(*repo_id)?.history_state;
+        (history.file_history_path.as_ref() == Some(path)).then_some(history)
+    }
+
     fn history(&self) -> &Loadable<Arc<gitcomet_core::domain::LogPage>> {
-        let Some((repo_id, path)) = &self.target else {
-            return &Loadable::Loading;
-        };
-        match self.repo(*repo_id) {
-            Some(repo) if repo.history_state.file_history_path.as_ref() == Some(path) => {
-                &repo.history_state.file_history
-            }
-            _ => &Loadable::Loading,
-        }
+        self.target_history_state()
+            .map_or(&Loadable::Loading, |history| &history.file_history)
     }
 
     pub(in crate::view) fn open(
@@ -645,7 +643,7 @@ impl Render for FileHistoryPaneView {
         let theme = self.theme;
         let ui_scale = UiScale::current(cx);
         let scaled_px = crate::ui_scale::scaler(ui_scale.percent());
-        let Some((_, path)) = self.target.clone() else {
+        let Some((repo_id, path)) = self.target.clone() else {
             return div().into_any_element();
         };
         let title: SharedString = path.display().to_string().into();
@@ -757,19 +755,44 @@ impl Render for FileHistoryPaneView {
                 .size_full(),
             )
             .child(list);
-        let footer = loading_older.then(|| {
-            div()
+        let incomplete = self
+            .target_history_state()
+            .and_then(|history| history.file_history_incomplete);
+        let language = crate::localization::Language::current(cx);
+        let footer = (loading_older || incomplete.is_some()).then(|| {
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(scaled_px(8.0))
                 .px(scaled_px(8.0))
                 .py(scaled_px(4.0))
                 .border_t_1()
                 .border_color(theme.colors.stroke.default)
                 .text_size(theme.ui_text(12.0))
-                .text_color(theme.colors.foreground.secondary)
-                .child("Loading older commits…")
+                .text_color(theme.colors.foreground.secondary);
+            if let Some(request) = incomplete {
+                row.child(language.text("File history is incomplete.", "檔案歷史不完整。"))
+                    .child(
+                        components::Button::new(
+                            "file_history_retry",
+                            language.text("Retry", "重試"),
+                        )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, move |this, _e, _window, _cx| {
+                            this.send(Msg::RetryFileHistory {
+                                repo_id,
+                                path: path.clone(),
+                                request,
+                                limit: FILE_HISTORY_PAGE_LIMIT,
+                            });
+                        })
+                        .debug_selector(|| "file_history_retry".to_string()),
+                    )
+            } else {
+                row.child(language.text("Loading older commits…", "正在載入較舊的提交…"))
+                    .debug_selector(|| "file_history_loading_older".to_string())
+            }
         });
-        #[cfg(test)]
-        let footer =
-            footer.map(|footer| footer.debug_selector(|| "file_history_loading_older".to_string()));
 
         div()
             .id("file_history_pane")

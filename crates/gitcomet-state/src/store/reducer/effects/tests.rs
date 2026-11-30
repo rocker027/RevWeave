@@ -1,5 +1,5 @@
 use super::super::conflict_load::{conflict_file_loaded, load_conflict_file};
-use super::super::file_history::{file_history_loaded, load_file_history};
+use super::super::file_history::{file_history_loaded, load_file_history, retry_file_history};
 use super::*;
 use crate::model::LoadKind;
 use crate::model::{
@@ -763,7 +763,7 @@ fn file_history_remainder_for_another_page_is_dropped() {
 /// A failed remainder must not throw away the rows already on screen; it
 /// reports the error and stops promising older commits.
 #[test]
-fn file_history_remainder_error_keeps_the_first_page() {
+fn file_history_remainder_error_keeps_the_first_page_until_manual_retry() {
     let repo_id = RepoId(1);
     let mut state = new_state_with_repo(repo_id);
     let tracked = PathBuf::from("tracked.txt");
@@ -777,13 +777,15 @@ fn file_history_remainder_error_keeps_the_first_page() {
         )));
     }
 
+    let inputs = crate::store::reducer::test_inputs::clock();
+    let failed_request = crate::model::FileHistoryRequestId::default();
     let effects = file_history_loaded(
-        &crate::store::reducer::test_inputs::clock(),
+        &inputs,
         &mut state,
         repo_id,
-        crate::model::FileHistoryRequestId::default(),
-        tracked,
-        Some(cursor),
+        failed_request,
+        tracked.clone(),
+        Some(cursor.clone()),
         Err(backend_error("follow failed")),
     );
     assert!(effects.is_empty());
@@ -794,6 +796,61 @@ fn file_history_remainder_error_keeps_the_first_page() {
     };
     assert!(page.next_cursor.is_none());
     assert_eq!(repo.feedback.diagnostics.len(), 1);
+    assert_eq!(
+        repo.history_state.file_history_incomplete,
+        Some(failed_request)
+    );
+
+    let retry = retry_file_history(&mut state, repo_id, tracked.clone(), failed_request, 2);
+    let fresh = file_history_request(&retry);
+    assert_ne!(fresh, failed_request);
+    assert!(matches!(
+        &retry[..],
+        [Effect::LoadFileHistory {
+            cursor: None,
+            limit: 2,
+            ..
+        }]
+    ));
+    assert!(retry_file_history(&mut state, repo_id, tracked.clone(), failed_request, 2).is_empty());
+    assert!(
+        repo_mut(&mut state, repo_id)
+            .history_state
+            .file_history_incomplete
+            .is_none()
+    );
+
+    file_history_loaded(
+        &inputs,
+        &mut state,
+        repo_id,
+        fresh,
+        tracked.clone(),
+        None,
+        Ok(Arc::new(file_history_page(
+            &["a", "b"],
+            Some(cursor.clone()),
+        ))),
+    );
+    file_history_loaded(
+        &inputs,
+        &mut state,
+        repo_id,
+        failed_request,
+        tracked.clone(),
+        Some(cursor.clone()),
+        Ok(Arc::new(file_history_page(&["stale"], None))),
+    );
+    file_history_loaded(
+        &inputs,
+        &mut state,
+        repo_id,
+        fresh,
+        tracked,
+        Some(cursor),
+        Ok(Arc::new(file_history_page(&["older"], None))),
+    );
+    assert_eq!(file_history_ids(&mut state, repo_id), ["a", "b", "older"]);
 }
 
 #[test]

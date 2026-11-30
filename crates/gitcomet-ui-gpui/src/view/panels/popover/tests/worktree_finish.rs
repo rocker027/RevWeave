@@ -307,6 +307,49 @@ fn t_u6_queue_panel_and_action_bar_banner_show_state_specific_controls(
 }
 
 #[test]
+fn queue_refreshes_when_a_manual_poll_recovers_without_a_phase_change() {
+    let repo_id = RepoId(1);
+    let run_id = WorktreeFinishRunId(77);
+    let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    let state = Arc::make_mut(&mut state);
+    state.worktree_finish_runs.push(sample_run(
+        repo_id,
+        run_id,
+        RunPhase::Paused { current: 0 },
+        ItemPhase::AgentDispatched {
+            site: MAIN_WT.into(),
+            stops: 1,
+            before_head: CommitId("target".into()),
+            agent_id: "claude".into(),
+            session_id: Some("original".into()),
+            operation_id: None,
+            launched_at: SystemTime::UNIX_EPOCH,
+            last_polled_at: Some(SystemTime::now()),
+            pending_poll_id: None,
+            agent_state: None,
+            last_assistant_message: None,
+            timed_out: true,
+            snapshot: FinishSnapshot::default(),
+        },
+    ));
+    let queue = PopoverKind::worktree(repo_id, WorktreePopoverKind::FinishQueue { run_id });
+    let fingerprint =
+        |state: &AppState| super::super::fingerprint::notify_fingerprint(state, &queue, None);
+    let timed_out_fingerprint = fingerprint(state);
+    let ItemPhase::AgentDispatched {
+        agent_state,
+        timed_out,
+        ..
+    } = &mut state.worktree_finish_runs[0].sources[0].phase
+    else {
+        unreachable!()
+    };
+    *timed_out = false;
+    *agent_state = Some(gitcomet_core::worktree_finish::AgentSessionState::Working);
+    assert_ne!(timed_out_fingerprint, fingerprint(state));
+}
+
+#[test]
 fn t_u4_u5_entries_include_worktree_row_section_palette_and_branch_drop() {
     let repo_id = RepoId(1);
     let section_en =

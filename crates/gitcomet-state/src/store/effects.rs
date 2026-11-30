@@ -1060,6 +1060,7 @@ pub(super) fn schedule_effect(
         }
         Effect::Stash {
             repo_id,
+            selected_paths,
             message,
             include_untracked,
         } => repo_actions::schedule_stash(
@@ -1069,6 +1070,7 @@ pub(super) fn schedule_effect(
             repo_id,
             message,
             include_untracked,
+            selected_paths,
         ),
         Effect::ApplyStash { repo_id, index } => {
             repo_actions::schedule_apply_stash(executor, repos, msg_tx, repo_id, index);

@@ -2027,6 +2027,7 @@ fn stash_effect_requests_stash_reload_on_success() {
         &mut repos,
         msg_tx,
         Effect::Stash {
+            selected_paths: None,
             repo_id: RepoId(1),
             message: "wip".to_string(),
             include_untracked: true,

@@ -1465,6 +1465,11 @@ pub trait GitRepository: Send + Sync {
     }
 
     fn stash_create(&self, message: &str, include_untracked: bool) -> Result<()>;
+    fn stash_create_selected(&self, _message: &str, _paths: &[PathBuf]) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "stashing selected files is not implemented for this backend",
+        )))
+    }
     fn stash_list(&self, cancellation: &CancellationToken) -> Result<Vec<StashEntry>>;
 
     fn stash_apply(&self, index: usize) -> Result<()>;

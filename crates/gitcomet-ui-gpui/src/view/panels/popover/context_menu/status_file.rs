@@ -254,6 +254,49 @@ pub(super) fn model(
         };
     }
 
+    if !is_conflicted {
+        let paths: Arc<[std::path::PathBuf]> = if use_selection {
+            this.details_pane.read(cx).status_multi_selection[&repo_id]
+                .selected_paths_for_area(area)
+                .into()
+        } else {
+            vec![path.to_path_buf()].into()
+        };
+        let repo = this.state.repos.iter().find(|repo| repo.id == repo_id);
+        let selected: rustc_hash::FxHashSet<_> = paths.iter().collect();
+        let supported = repo.is_some_and(|repo| {
+            [DiffArea::Staged, DiffArea::Unstaged]
+                .into_iter()
+                .all(|lane| {
+                    repo.status_entries_for_area(lane)
+                        .into_iter()
+                        .flatten()
+                        .all(|entry| {
+                            use gitcomet_core::domain::FileStatusKind;
+                            !selected.contains(&entry.path)
+                                || (!matches!(
+                                    entry.kind,
+                                    FileStatusKind::Renamed | FileStatusKind::Conflicted
+                                ) && !(entry.kind == FileStatusKind::Deleted
+                                    && lane == DiffArea::Staged))
+                        })
+                })
+        });
+        items.push(ContextMenuItem::Entry {
+            label: format!(
+                "{} ({selected_count})…",
+                language.text("Stash selected files", "貯藏選取的檔案")
+            )
+            .into(),
+            icon: None,
+            shortcut: None,
+            disabled: !supported,
+            action: Box::new(ContextMenuAction::OpenPopover {
+                kind: PopoverKind::StashFilesPrompt { repo_id, paths },
+            }),
+        });
+    }
+
     // Unstaged lists only: Discard shares Ctrl/Cmd+U with the staged list's
     // Unstage, so one menu never shows both. Validated when it runs; a
     // conflict is discarded by keeping ours.

@@ -4,6 +4,7 @@ use gitcomet_core::domain::*;
 use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::CheckoutRemoteBranchMode;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::RepoPathList;
 
@@ -389,6 +390,7 @@ pub enum Effect {
 
     Stash {
         repo_id: RepoId,
+        selected_paths: Option<Arc<[PathBuf]>>,
         message: String,
         include_untracked: bool,
     },

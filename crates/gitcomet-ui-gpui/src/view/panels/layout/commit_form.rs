@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::localization::{Language, text};
-use crate::view::pending_commit::PendingCommit;
+use crate::view::pending_commit::{AiCommitDraft, AiCommitText, PendingCommit};
 use gitcomet_core::services::GitHooks;
 
 pub(super) fn commit_allowed(is_merge_active: bool, staged_count: usize) -> bool {
@@ -262,6 +262,7 @@ impl DetailsPaneView {
             paths
         };
 
+        self.ai_commit_drafts.remove(&repo_id);
         self.pending_commits.insert(
             repo_id,
             PendingCommit::new(
@@ -282,13 +283,84 @@ impl DetailsPaneView {
         true
     }
 
-    /// Asks an Orca agent for a message describing the staged changes and
-    /// fills the commit box with it; a newer request replaces this one.
-    fn generate_ai_commit_message(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(repo) = self.active_repo() else {
+    pub(in crate::view) fn begin_ai_commit_message(
+        &mut self,
+        cx: &App,
+    ) -> Option<(RepoId, std::path::PathBuf)> {
+        let repo = self.active_repo()?;
+        if self.commit_message_generation.is_some() || self.ai_commit_repo_busy(repo) {
+            return None;
+        }
+        let target = (repo.id, repo.spec.workdir.clone());
+        let draft = AiCommitDraft {
+            lifetime: repo.lifetime(),
+            head: repo.head_commit_id(),
+            head_branch_rev: repo.head_branch_rev,
+            worktree_write_rev: repo.local_worktree_write_rev,
+            text: AiCommitText::Original(self.commit_message_input.read(cx).text_snapshot()),
+        };
+        self.ai_commit_drafts.insert(target.0, draft);
+        Some(target)
+    }
+
+    pub(in crate::view) fn receive_ai_commit_message(
+        &mut self,
+        repo_id: RepoId,
+        message: String,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(mut draft) = self.ai_commit_drafts.remove(&repo_id) else {
             return;
         };
-        let (repo_id, lifetime, workdir) = (repo.id, repo.lifetime(), repo.spec.workdir.clone());
+        if !self
+            .state
+            .repos
+            .iter()
+            .any(|repo| repo.id == repo_id && draft.matches(repo))
+        {
+            return;
+        }
+        let untouched = match &draft.text {
+            AiCommitText::Original(original) if self.active_repo_id() == Some(repo_id) => {
+                self.commit_message_input.read(cx).text_snapshot() == *original
+            }
+            AiCommitText::Original(original) => {
+                self.commit_message_drafts
+                    .get(&repo_id)
+                    .map_or("", |draft| draft.as_ref())
+                    == original.as_str()
+            }
+            AiCommitText::Edited => false,
+            AiCommitText::Suggestion(_) => return,
+        };
+        if untouched {
+            self.set_extension_commit_message(repo_id, draft.lifetime, message, cx);
+        } else {
+            draft.text = AiCommitText::Suggestion(message.into());
+            self.ai_commit_drafts.insert(repo_id, draft);
+        }
+    }
+
+    pub(in crate::view) fn apply_ai_commit_suggestion(
+        &mut self,
+        repo_id: RepoId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.active_repo_id() != Some(repo_id) {
+            return;
+        }
+        if let Some(draft) = self.ai_commit_drafts.remove(&repo_id)
+            && self.active_repo().is_some_and(|repo| draft.matches(repo))
+            && let AiCommitText::Suggestion(message) = draft.text
+        {
+            self.set_extension_commit_message(repo_id, draft.lifetime, message.to_string(), cx);
+        }
+    }
+
+    fn generate_ai_commit_message(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some((repo_id, workdir)) = self.begin_ai_commit_message(cx) else {
+            return;
+        };
         let language = Language::current(cx);
         let task = cx.spawn(async move |this, cx| {
             let result = smol::unblock(move || {
@@ -304,9 +376,10 @@ impl DetailsPaneView {
                 this.commit_message_generation = None;
                 match result {
                     Ok(message) => {
-                        this.set_extension_commit_message(repo_id, lifetime, message, cx);
+                        this.receive_ai_commit_message(repo_id, message, cx);
                     }
                     Err(error) => {
+                        this.ai_commit_drafts.remove(&repo_id);
                         let message = format!(
                             "{} {error}",
                             language
@@ -324,6 +397,12 @@ impl DetailsPaneView {
         cx.notify();
     }
 
+    fn ai_commit_repo_busy(&self, repo: &RepoState) -> bool {
+        self.pending_commits.contains_key(&repo.id)
+            || repo.commit_in_flight > 0
+            || repo.local_actions_in_flight > 0
+    }
+
     fn ai_commit_message_button(
         &self,
         staged_count: usize,
@@ -333,6 +412,9 @@ impl DetailsPaneView {
         let scaled_px = crate::ui_scale::scaler(crate::ui_scale::current(cx).percent);
         let repo_key = self.active_repo_id().map(|id| id.0).unwrap_or(0);
         let busy = self.commit_message_generation.is_some();
+        let repo_busy = self
+            .active_repo()
+            .is_some_and(|repo| self.ai_commit_repo_busy(repo));
         let generating = matches!(
             self.commit_message_generation,
             Some((id, _)) if Some(id) == self.active_repo_id()
@@ -349,6 +431,12 @@ impl DetailsPaneView {
         };
         let tooltip = if busy {
             text(cx, "Generating commit message…", "正在產生提交訊息…")
+        } else if repo_busy {
+            text(
+                cx,
+                "Waiting for the current Git operation",
+                "正在等待目前的 Git 操作完成",
+            )
         } else if staged_count == 0 {
             text(
                 cx,
@@ -365,7 +453,7 @@ impl DetailsPaneView {
         components::Button::new("ai_commit_message", "")
             .start_slot(start_slot)
             .style(components::ButtonStyle::Transparent)
-            .disabled(busy || staged_count == 0)
+            .disabled(busy || repo_busy || staged_count == 0)
             .on_click(theme, cx, |this, _e, _w, cx| {
                 this.generate_ai_commit_message(cx);
             })
@@ -667,6 +755,15 @@ impl DetailsPaneView {
                 theme,
                 text(cx, "Previous commit messages", "先前的提交訊息").into(),
             );
+        let suggestion = self.active_repo().and_then(|repo| {
+            let draft = self.ai_commit_drafts.get(&repo.id)?;
+            match &draft.text {
+                AiCommitText::Suggestion(message) if draft.matches(repo) => {
+                    Some((repo.id, message.clone()))
+                }
+                _ => None,
+            }
+        });
         let message_card = div()
             .flex()
             .flex_col()
@@ -688,7 +785,31 @@ impl DetailsPaneView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.colors.foreground.primary)
                     .child(text(cx, "Commit Message", "提交訊息"))
-                    .child(self.ai_commit_message_button(staged_count, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(suggestion, |row, (repo_id, message)| {
+                                row.child(
+                                    components::Button::new(
+                                        "apply_ai_commit_suggestion",
+                                        text(
+                                            cx,
+                                            "Replace draft with AI suggestion",
+                                            "以 AI 建議取代草稿",
+                                        ),
+                                    )
+                                    .style(components::ButtonStyle::Outlined)
+                                    .on_click(theme, cx, move |this, _, _, cx| {
+                                        this.apply_ai_commit_suggestion(repo_id, cx)
+                                    })
+                                    .debug_selector(|| "apply_ai_commit_suggestion".to_string())
+                                    .gitcomet_tooltip(theme, message),
+                                )
+                            })
+                            .child(self.ai_commit_message_button(staged_count, cx)),
+                    ),
             )
             .child(div().px_3().py_2().child(commit_message));
         div()

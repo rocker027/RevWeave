@@ -131,6 +131,7 @@ impl Msg {
             | Self::LoadReflog { repo_id, .. }
             | Self::LoadRecentCommitMessages { repo_id, .. }
             | Self::LoadHoverCommitMessage { repo_id, .. }
+            | Self::RetryFileHistory { repo_id, .. }
             | Self::LoadFileHistory { repo_id, .. }
             | Self::LoadWorktrees { repo_id, .. }
             | Self::LoadWorktreeDirty { repo_id, .. }

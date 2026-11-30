@@ -3,6 +3,32 @@
 use super::*;
 use gitcomet_state::model::{AuthRetryOperation, CommandLogEntry};
 
+/// A generated message belongs to the draft and checkout that requested it.
+pub(in crate::view) struct AiCommitDraft {
+    pub lifetime: u64,
+    pub head: Option<CommitId>,
+    pub head_branch_rev: u64,
+    pub worktree_write_rev: u64,
+    pub text: AiCommitText,
+}
+
+pub(in crate::view) enum AiCommitText {
+    Original(crate::kit::text_model::TextModelSnapshot),
+    Edited,
+    Suggestion(SharedString),
+}
+
+impl AiCommitDraft {
+    pub fn matches(&self, repo: &RepoState) -> bool {
+        self.lifetime == repo.lifetime()
+            && self.head_branch_rev == repo.head_branch_rev
+            && self.worktree_write_rev == repo.local_worktree_write_rev
+            && repo.local_actions_in_flight == 0
+            && self.head == repo.head_commit_id()
+            && repo.commit_in_flight == 0
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::view) struct PendingCommit {
     pub(in crate::view) repo_id: RepoId,

@@ -440,6 +440,7 @@ fn repo_operations_emit_effects() {
         &id_alloc,
         &mut state,
         Msg::Stash {
+            selected_paths: None,
             repo_id: RepoId(1),
             message: "wip".to_string(),
             include_untracked: true,
@@ -448,6 +449,7 @@ fn repo_operations_emit_effects() {
     assert!(matches!(
         stash.as_slice(),
         [Effect::Stash {
+            selected_paths: None,
             repo_id: RepoId(1),
             ..
         }]

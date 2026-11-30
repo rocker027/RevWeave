@@ -1176,9 +1176,13 @@ pub(super) fn schedule_stash(
     repo_id: RepoId,
     message: String,
     include_untracked: bool,
+    selected_paths: Option<Arc<[PathBuf]>>,
 ) {
+    let selected = selected_paths.is_some();
     let subject = message_subject(&message).unwrap_or_else(|| "Working tree changes".to_string());
-    let context = single_line_context(if include_untracked {
+    let context = single_line_context(if let Some(paths) = &selected_paths {
+        format!("{subject} · {} selected files", paths.len())
+    } else if include_untracked {
         format!("{subject} · including untracked files")
     } else {
         subject
@@ -1190,9 +1194,12 @@ pub(super) fn schedule_stash(
         repo_id,
         RepoActionKind::Stash,
         context,
-        move |repo| repo.stash_create(&message, include_untracked),
-        |msg_tx, repo_id, result| {
-            if result.is_ok() {
+        move |repo| match selected_paths {
+            Some(paths) => repo.stash_create_selected(&message, &paths),
+            None => repo.stash_create(&message, include_untracked),
+        },
+        move |msg_tx, repo_id, result| {
+            if result.is_ok() || selected {
                 send_or_log(msg_tx, Msg::LoadStashes { repo_id });
             }
         },

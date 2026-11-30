@@ -158,13 +158,17 @@ pub(super) fn send_unavailable_git_effect_result(
                     request_id,
                     result: Err(err),
                 },
-                WorktreeFinishEffect::PollAgent { run_id, item, .. } => {
-                    WorktreeFinishInternalMsg::AgentPolled {
-                        run_id,
-                        item,
-                        sessions: Err(err),
-                    }
-                }
+                WorktreeFinishEffect::PollAgent {
+                    run_id,
+                    item,
+                    request_id,
+                    ..
+                } => WorktreeFinishInternalMsg::AgentPolled {
+                    run_id,
+                    item,
+                    request_id,
+                    sessions: Err(err),
+                },
                 WorktreeFinishEffect::CheckCleanup { run_id, .. } => {
                     WorktreeFinishInternalMsg::CleanupChecked {
                         run_id,

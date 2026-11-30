@@ -197,6 +197,10 @@ pub(crate) enum PopoverKind {
         repo_id: RepoId,
     },
     StashPrompt,
+    StashFilesPrompt {
+        repo_id: RepoId,
+        paths: Arc<[std::path::PathBuf]>,
+    },
     StashDropConfirm {
         repo_id: RepoId,
         index: usize,

@@ -528,6 +528,30 @@ fn the_footer_reports_older_commits_still_loading(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn file_history_retry_is_bound_to_the_incomplete_file(cx: &mut gpui::TestAppContext) {
+    let (f, cx) = setup(cx);
+    f.open(cx);
+    f.ready(cx, PATH);
+    f.repo(cx, |repo| {
+        repo.history_state.file_history_incomplete = Some(Default::default());
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("picker_prompt_item_0").is_some());
+    assert!(cx.debug_bounds("file_history_loading_older").is_none());
+    let button = cx.debug_bounds("file_history_retry").expect("retry shown");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    assert!(
+        f.sent(cx)
+            .last()
+            .is_some_and(|msg| msg.starts_with("RetryFileHistory") && msg.contains(PATH))
+    );
+
+    f.ready(cx, "other.rs");
+    draw(cx);
+    assert!(cx.debug_bounds("file_history_retry").is_none());
+}
+
+#[gpui::test]
 fn rows_show_summary_monospace_sha_author_and_date(cx: &mut gpui::TestAppContext) {
     let (f, cx) = setup(cx);
     f.shown(cx, wt(), false);

@@ -264,6 +264,7 @@ pub enum ItemPhase {
         operation_id: Option<String>,
         launched_at: SystemTime,
         last_polled_at: Option<SystemTime>,
+        pending_poll_id: Option<u64>,
         agent_state: Option<AgentSessionState>,
         last_assistant_message: Option<String>,
         timed_out: bool,
@@ -398,7 +399,7 @@ pub struct WorktreeFinishRun {
     pub running_terminal_paths: Vec<PathBuf>,
     /// Item index to resume from upon `Confirm` (non-zero after mid-batch `RefreshPreview`, F8).
     pub resume_from: usize,
-    /// Monotonic request counter correlating in-flight `AgentLaunching` requests (F5).
+    /// Run-wide IDs distinguish launch receipts and manual poll replies across conflict stops.
     pub next_agent_request_id: u64,
     pub last_error: Option<String>,
 }

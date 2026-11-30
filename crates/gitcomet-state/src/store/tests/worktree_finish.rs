@@ -683,6 +683,114 @@ fn t_r2_r8_multi_stop_rebase_and_source_moved_disallows_keep_locked() {
 }
 
 #[test]
+fn manual_agent_poll_at_sixteen_minutes_recovers_from_missing_session_and_ignores_stale_reply() {
+    let site = Path::new("/tmp/repo-main");
+    let (mut state, mut repos, id_alloc, repo_id) = setup_state_with_repo(site);
+    let (run_id, _) = preview_and_confirm_single(
+        &mut state,
+        &mut repos,
+        &id_alloc,
+        repo_id,
+        FinishMode::MergeInto,
+        false,
+        false,
+    );
+    let run = &mut state.worktree_finish_runs[0];
+    run.phase = RunPhase::Paused { current: 0 };
+    run.sources[0].phase = ItemPhase::AgentDispatched {
+        site: site.into(),
+        stops: 1,
+        before_head: cid("target_0"),
+        agent_id: "claude".into(),
+        session_id: Some("expected".into()),
+        operation_id: None,
+        launched_at: std::time::SystemTime::now() - Duration::from_secs(16 * 60),
+        last_polled_at: None,
+        pending_poll_id: None,
+        agent_state: None,
+        last_assistant_message: None,
+        timed_out: false,
+        snapshot: clean_snap("main", "target_0"),
+    };
+    let mut reduce = |state: &mut AppState, msg| step_reduce(state, &mut repos, &id_alloc, msg);
+    let poll = || Msg::WorktreeFinish(WorktreeFinishMsg::PollAgent { run_id });
+    let requested = |effects: Vec<Effect>| match effects.as_slice() {
+        [
+            Effect::WorktreeFinish(WorktreeFinishEffect::PollAgent {
+                site: target,
+                request_id,
+                ..
+            }),
+        ] if target == site => *request_id,
+        _ => panic!("expected poll of the original conflict site"),
+    };
+    let reply = |request_id, session: &str, status| {
+        Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
+            WorktreeFinishInternalMsg::AgentPolled {
+                run_id,
+                item: 0,
+                request_id,
+                sessions: Ok(vec![AgentSession {
+                    session_id: session.into(),
+                    agent_id: "claude".into(),
+                    state: status,
+                    worktree_id: None,
+                    updated_at: None,
+                    last_assistant_message: None,
+                }]),
+            },
+        )))
+    };
+    let first = requested(reduce(&mut state, poll()));
+    assert!(
+        reduce(
+            &mut state,
+            reply(first, "unrelated", AgentSessionState::Done)
+        )
+        .is_empty()
+    );
+    assert!(matches!(
+        state.worktree_finish_runs[0].sources[0].phase,
+        ItemPhase::AgentDispatched {
+            timed_out: true,
+            agent_state: None,
+            ..
+        }
+    ));
+
+    let older = requested(reduce(&mut state, poll()));
+    let newest = requested(reduce(&mut state, poll()));
+    assert!(
+        reduce(
+            &mut state,
+            reply(older, "expected", AgentSessionState::Done)
+        )
+        .is_empty()
+    );
+    assert!(
+        reduce(
+            &mut state,
+            reply(newest, "expected", AgentSessionState::Working)
+        )
+        .is_empty()
+    );
+    assert!(matches!(
+        state.worktree_finish_runs[0].sources[0].phase,
+        ItemPhase::AgentDispatched {
+            timed_out: false,
+            agent_state: Some(AgentSessionState::Working),
+            ..
+        }
+    ));
+
+    let last = requested(reduce(&mut state, poll()));
+    assert!(
+        matches!(reduce(&mut state, reply(last, "expected", AgentSessionState::Done)).as_slice(),
+        [Effect::WorktreeFinish(WorktreeFinishEffect::RecheckSite { site: target, .. })] if target == site)
+    );
+}
+
+#[test]
 fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
     let (mut state, mut repos, id_alloc, repo_id) =
         setup_state_with_repo(Path::new("/tmp/repo-main"));
@@ -777,6 +885,17 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
     );
 
     // T-A3: Agent reports `done`, triggers RecheckSite, but unmerged still present -> stays PausedConflict!
+    let request = step_reduce(
+        &mut state,
+        &mut repos,
+        &id_alloc,
+        Msg::WorktreeFinish(WorktreeFinishMsg::PollAgent { run_id }),
+    );
+    let [Effect::WorktreeFinish(WorktreeFinishEffect::PollAgent { request_id, .. })] =
+        request.as_slice()
+    else {
+        panic!("expected an agent poll");
+    };
     let poll_effects = step_reduce(
         &mut state,
         &mut repos,
@@ -785,6 +904,7 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
             WorktreeFinishInternalMsg::AgentPolled {
                 run_id,
                 item: 0,
+                request_id: *request_id,
                 sessions: Ok(vec![AgentSession {
                     session_id: "sess_1".to_string(),
                     agent_id: "claude".to_string(),
