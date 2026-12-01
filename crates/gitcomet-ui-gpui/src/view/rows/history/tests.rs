@@ -1193,7 +1193,7 @@ fn double_clicking_a_branch_uses_its_exact_ref_and_opens_linked_worktrees() {
 }
 
 #[test]
-fn double_clicking_a_remote_branch_respects_its_exact_upstream_and_worktree() {
+fn graph_remote_double_click_uses_the_selected_remote_and_name() {
     use super::{HistoryBranchActivation, history_double_click_branch};
     use gitcomet_core::domain::{
         Branch, CommitId, RemoteBranch, RepoSpec, RepositoryMode, Upstream, Worktree,
@@ -1220,15 +1220,15 @@ fn double_clicking_a_remote_branch_respects_its_exact_upstream_and_worktree() {
     ));
     let origin = BranchMenuTarget::remote("origin", "topic");
     let peer = BranchMenuTarget::remote("peer", "topic");
-    let prompt = |remote: &str| {
-        Some(HistoryBranchActivation::PromptForTrackingName {
+    let activate = |remote: &str| {
+        Some(HistoryBranchActivation::Remote {
             remote: remote.into(),
             branch: "topic".into(),
         })
     };
     assert_eq!(
         history_double_click_branch(&repo, &origin),
-        prompt("origin")
+        activate("origin")
     );
     repo.branches = Loadable::Ready(Arc::new(vec![
         Branch {
@@ -1249,20 +1249,20 @@ fn double_clicking_a_remote_branch_respects_its_exact_upstream_and_worktree() {
     ]));
     assert_eq!(
         history_double_click_branch(&repo, &origin),
-        Some(HistoryBranchActivation::Checkout("tracking-topic".into()))
+        activate("origin")
     );
-    assert_eq!(history_double_click_branch(&repo, &peer), prompt("peer"));
+    assert_eq!(history_double_click_branch(&repo, &peer), activate("peer"));
     let linked: std::path::PathBuf = "/tmp/history-double-click-linked".into();
     repo.worktrees = Loadable::Ready(Arc::new(vec![Worktree {
         bare: false,
-        path: linked.clone(),
+        path: linked,
         head: Some(target),
         branch: Some("tracking-topic".into()),
         detached: false,
     }]));
     assert_eq!(
         history_double_click_branch(&repo, &origin),
-        Some(HistoryBranchActivation::Open(linked))
+        activate("origin")
     );
     assert_eq!(
         history_double_click_branch(&repo, &BranchMenuTarget::remote("missing", "topic")),

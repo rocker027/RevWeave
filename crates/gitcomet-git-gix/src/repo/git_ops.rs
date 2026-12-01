@@ -240,12 +240,14 @@ impl GixRepo {
         // "gone". Keep this machine-parsed command independent of the user's
         // Git locale.
         cmd.env("LC_ALL", "C");
+        // Strip exactly refs/heads/; :short can emit heads/origin/topic when
+        // the local origin/topic shares its shorthand with a remote branch.
         cmd.arg("for-each-ref")
-            .arg("--format=%(refname:short)\t%(objectname)\t%(upstream:short)\t%(upstream:track)\t%(upstream:remotename)\t%(upstream:remoteref)")
+            .arg("--format=%(refname:lstrip=2)\t%(objectname)\t%(upstream:short)\t%(upstream:track)\t%(upstream:remotename)\t%(upstream:remoteref)")
             .arg("refs/heads");
         let output = run_git_capture(
             cmd,
-            "git for-each-ref --format=%(refname:short)\\t%(objectname)\\t%(upstream:short)\\t%(upstream:track)\\t%(upstream:remotename)\\t%(upstream:remoteref) refs/heads",
+            "git for-each-ref --format=%(refname:lstrip=2)\\t%(objectname)\\t%(upstream:short)\\t%(upstream:track)\\t%(upstream:remotename)\\t%(upstream:remoteref) refs/heads",
         )?;
         let mut branches = parse_local_branches_for_each_ref(&output)?;
         let repo = self.reopen_repo()?;

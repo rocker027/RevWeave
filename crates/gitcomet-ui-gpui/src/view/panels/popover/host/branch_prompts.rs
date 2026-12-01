@@ -30,6 +30,47 @@ impl PopoverHost {
         true
     }
 
+    pub(in crate::view::panels::popover) fn graph_remote_new_branch_name(
+        &self,
+        cx: &App,
+    ) -> Option<String> {
+        let Some(PopoverKind::BranchExistsPrompt {
+            repo_id,
+            operation: BranchExistsPromptOperation::GraphRemoteBranch(context),
+            ..
+        }) = self.popover.as_ref()
+        else {
+            return None;
+        };
+        let name = self.create_branch_input.read(cx).text();
+        if !gitcomet_core::branch_name::is_valid_branch_name(name) || name == context.local_branch {
+            return None;
+        }
+        let repo = self.state.repos.iter().find(|repo| repo.id == *repo_id)?;
+        let branches = repo.branches.ready()?;
+        let conflicts = branches.iter().any(|branch| {
+            branch.name == name
+                || branch
+                    .name
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('/'))
+                || name
+                    .strip_prefix(&branch.name)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        (!conflicts).then(|| name.to_owned())
+    }
+
+    pub(in crate::view::panels::popover) fn submit_graph_remote_new_branch(
+        &mut self,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(name) = self.graph_remote_new_branch_name(cx) {
+            self.resolve_open_branch_exists_prompt(BranchExistsChoice::CreateTracking(name));
+            self.close_popover(cx);
+        }
+    }
+
     pub(in crate::view::panels::popover) fn inline_branch_picker_active(&self) -> bool {
         matches!(
             self.popover,

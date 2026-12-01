@@ -99,6 +99,114 @@ fn assert_no_error_diagnostics(store: &AppStore, repo_id: RepoId) {
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
+/// `feature` in the linked worktree is one commit ahead of the selected remote.
+fn graph_remote_prompt(
+    origin: &Path,
+    linked: &Path,
+    store: &AppStore,
+) -> crate::model::BranchExistsPromptState {
+    run_git(origin, &["remote", "add", "origin", "."]);
+    run_git(
+        origin,
+        &["update-ref", "refs/remotes/origin/feature", "feature"],
+    );
+    run_git(linked, &["commit", "--allow-empty", "-qm", "linked-only"]);
+    store.disable_repo_monitors_for_test();
+    let repo_id = open_repo_and_wait(store, origin);
+    store.dispatch(Msg::activate_graph_remote_branch(
+        repo_id,
+        "origin".into(),
+        "feature".into(),
+    ));
+    wait_until("graph remote choice", || {
+        store.snapshot().branch_exists_prompt.is_some()
+    });
+    let snapshot = store.snapshot();
+    let prompt = snapshot.branch_exists_prompt.clone().unwrap();
+    assert_eq!(snapshot.active_repo, Some(repo_id));
+    assert_eq!(snapshot.repos[0].local_actions_in_flight, 0);
+    assert!(
+        matches!(&prompt.operation, crate::model::BranchExistsPromptOperation::GraphRemoteBranch(context)
+        if context.workdir == linked && context.local_tip.as_ref() == git_output(linked, &["rev-parse", "feature"])
+            && context.remote_tip.as_ref() == git_output(origin, &["rev-parse", "refs/remotes/origin/feature"]))
+    );
+    prompt
+}
+
+#[test]
+fn graph_remote_create_alternate_in_the_reviewed_worktree() {
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    let prompt = graph_remote_prompt(&origin, &linked, &store);
+    let old = git_output(&linked, &["rev-parse", "feature"]);
+    store.dispatch(Msg::ResolveBranchExistsPrompt {
+        prompt,
+        choice: crate::msg::BranchExistsChoice::CreateTracking("inspect".into()),
+    });
+    wait_for_active_tab(&store, &linked);
+    assert_eq!(
+        git_output(&linked, &["branch", "--show-current"]),
+        "inspect"
+    );
+    assert_eq!(
+        git_output(&linked, &["rev-parse", "HEAD"]),
+        git_output(&origin, &["rev-parse", "origin/feature"])
+    );
+    assert_eq!(
+        git_output(&linked, &["rev-parse", "--symbolic-full-name", "@{u}"]),
+        "refs/remotes/origin/feature"
+    );
+    assert_eq!(git_output(&linked, &["rev-parse", "feature"]), old);
+    assert_eq!(git_output(&origin, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn graph_remote_reset_moves_only_the_reviewed_worktree_branch() {
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    let prompt = graph_remote_prompt(&origin, &linked, &store);
+    let main = git_output(&origin, &["rev-parse", "HEAD"]);
+    store.dispatch(Msg::ResolveBranchExistsPrompt {
+        prompt,
+        choice: crate::msg::BranchExistsChoice::OverwriteAndCheckout,
+    });
+    wait_for_active_tab(&store, &linked);
+    assert_eq!(
+        git_output(&linked, &["branch", "--show-current"]),
+        "feature"
+    );
+    assert_eq!(
+        git_output(&linked, &["rev-parse", "HEAD"]),
+        git_output(&origin, &["rev-parse", "origin/feature"])
+    );
+    assert_eq!(git_output(&origin, &["rev-parse", "HEAD"]), main);
+}
+
+#[test]
+fn graph_remote_does_not_create_in_a_different_worktree_after_the_prompt() {
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    let prompt = graph_remote_prompt(&origin, &linked, &store);
+    run_git(&linked, &["switch", "-q", "-c", "elsewhere"]);
+    store.dispatch(Msg::ResolveBranchExistsPrompt {
+        prompt,
+        choice: crate::msg::BranchExistsChoice::CreateTracking("inspect".into()),
+    });
+    wait_until("reject moved worktree", || {
+        store.snapshot().repos[0]
+            .feedback
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("worktree changed"))
+    });
+    assert!(git_output(&origin, &["branch", "--list", "inspect"]).is_empty());
+    assert_eq!(
+        git_output(&linked, &["branch", "--show-current"]),
+        "elsewhere"
+    );
+    assert_eq!(git_output(&origin, &["branch", "--show-current"]), "main");
+}
+
 #[cfg(unix)]
 fn install_overwrite_validator(repo: &Path, script: &str) {
     let hooks = repo.join(".git/hooks");

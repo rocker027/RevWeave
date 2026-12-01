@@ -1,7 +1,6 @@
 use super::diff_canvas;
 use super::diff_text::*;
 use super::history_canvas;
-use super::sidebar::{RemoteBranchDoubleClickAction, remote_branch_double_click_action};
 use super::*;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::kit::interaction_paint::InteractionPaint;
@@ -763,7 +762,7 @@ fn history_table_row(
                         },
                     };
                     if this.complete_history_double_click(click, clicked)
-                        && this.activate_history_branch(repo_id, &target, e.position(), window, cx)
+                        && this.activate_history_branch(repo_id, &target, window, cx)
                     {
                         return;
                     }
@@ -1493,15 +1492,7 @@ fn working_tree_summary_history_row(
 pub(in crate::view) enum HistoryBranchActivation {
     Checkout(String),
     Open(std::path::PathBuf),
-    CreateTracking {
-        remote: String,
-        branch: String,
-        local_branch: String,
-    },
-    PromptForTrackingName {
-        remote: String,
-        branch: String,
-    },
+    Remote { remote: String, branch: String },
 }
 
 /// Activate the exact branch label under the completed double-click.
@@ -1512,32 +1503,18 @@ pub(in crate::view) fn history_double_click_branch(
     if repo.is_bare() || super::sidebar::branch_commit_id(repo, target).is_none() {
         return None;
     }
-    let name = match target {
-        BranchMenuTarget::Local { name } => name.clone(),
-        BranchMenuTarget::Remote { remote, branch } => {
-            let branches = repo.branches.ready().map(|branches| branches.as_slice());
-            match remote_branch_double_click_action(branches, remote, branch) {
-                RemoteBranchDoubleClickAction::CheckoutTracking { name } => name,
-                RemoteBranchDoubleClickAction::CreateTracking { name } => {
-                    return Some(HistoryBranchActivation::CreateTracking {
-                        remote: remote.clone(),
-                        branch: branch.clone(),
-                        local_branch: name,
-                    });
-                }
-                RemoteBranchDoubleClickAction::PromptForName => {
-                    return Some(HistoryBranchActivation::PromptForTrackingName {
-                        remote: remote.clone(),
-                        branch: branch.clone(),
-                    });
-                }
+    match target {
+        BranchMenuTarget::Remote { remote, branch } => Some(HistoryBranchActivation::Remote {
+            remote: remote.clone(),
+            branch: branch.clone(),
+        }),
+        BranchMenuTarget::Local { name } => {
+            if let Some(path) = crate::view::rows::branch_checked_out_at(repo, name) {
+                return (path != repo.spec.workdir).then_some(HistoryBranchActivation::Open(path));
             }
+            Some(HistoryBranchActivation::Checkout(name.clone()))
         }
-    };
-    if let Some(path) = crate::view::rows::branch_checked_out_at(repo, &name) {
-        return (path != repo.spec.workdir).then_some(HistoryBranchActivation::Open(path));
     }
-    Some(HistoryBranchActivation::Checkout(name))
 }
 
 mod markdown_preview_rows;

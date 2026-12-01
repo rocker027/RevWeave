@@ -153,7 +153,7 @@ pub(super) fn local_branch_double_click_action(
     }
 }
 
-/// What double-clicking a remote branch does, as in GitKraken: check out the
+/// Double-clicking a remote branch in the sidebar checks out the
 /// local branch already tracking it, or create one of the same name, and only
 /// ask for a name when that name is taken by an unrelated branch.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -971,6 +971,32 @@ fn checkout_branch_clears_stale_force_push_lease_and_recent_messages() {
 }
 
 #[test]
+fn graph_remote_activation_invalidates_head_caches_before_checkout_but_preserves_detached_tip() {
+    let mut repos = RepositoryRuntimes::default();
+    let mut state = AppState::test_default();
+    let repo_id = RepoId(1);
+    let detached = CommitId("a".repeat(40).into());
+    let mut repo = repo_with_head_dependent_cached_state(repo_id);
+    repo.set_detached_head_commit(Some(detached.clone()));
+    state.repos.push(repo);
+    let effects = reduce(
+        &mut repos,
+        &AtomicU64::new(1),
+        &mut state,
+        Msg::activate_graph_remote_branch(repo_id, "origin".into(), "topic".into()),
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::CheckoutRemoteBranch { .. }]
+    ));
+    let repo = &state.repos[0];
+    assert!(repo.pending.force_push_lease.is_none());
+    assert!(matches!(repo.recent_commit_messages, Loadable::NotLoaded));
+    assert_eq!(repo.detached_head_commit.as_ref(), Some(&detached));
+    assert_eq!(repo.local_actions_in_flight, 1);
+}
+
+#[test]
 fn revert_clears_recent_messages_from_previous_head() {
     let mut repos: RepositoryRuntimes = Default::default();
     let id_alloc = AtomicU64::new(1);

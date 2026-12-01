@@ -104,10 +104,11 @@ pub enum BisectStep {
     Reset,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BranchExistsChoice {
     Cancel,
     CheckoutExisting,
+    CreateTracking(String),
     OverwriteAndCheckout,
 }
 
@@ -1969,6 +1970,18 @@ pub enum InternalMsg {
         result: Result<CommandOutput, Error>,
     },
     WorktreeFinish(Box<super::WorktreeFinishInternalMsg>),
+}
+
+impl Msg {
+    pub fn activate_graph_remote_branch(repo_id: RepoId, remote: String, branch: String) -> Self {
+        Self::CheckoutRemoteBranch {
+            repo_id,
+            remote,
+            local_branch: branch.clone(),
+            branch,
+            mode: CheckoutRemoteBranchMode::ActivateGraph,
+        }
+    }
 }
 
 impl From<InternalMsg> for Msg {

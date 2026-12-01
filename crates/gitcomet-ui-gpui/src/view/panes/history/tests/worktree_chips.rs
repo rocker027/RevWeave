@@ -721,6 +721,29 @@ fn graph_complete_double_click_checks_out_exact_unlinked_branch_in_real_git(
 fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
     cx: &mut gpui::TestAppContext,
 ) {
+    check_graph_remote_double_click(cx, LocalTopic::AliasOnly);
+}
+
+#[gpui::test]
+fn graph_remote_double_click_ahead_prompts_and_escape_preserves_refs(
+    cx: &mut gpui::TestAppContext,
+) {
+    check_graph_remote_double_click(cx, LocalTopic::Ahead);
+}
+
+#[gpui::test]
+fn graph_remote_double_click_behind_fast_forwards_and_checks_out(cx: &mut gpui::TestAppContext) {
+    check_graph_remote_double_click(cx, LocalTopic::Behind);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalTopic {
+    AliasOnly,
+    Ahead,
+    Behind,
+}
+
+fn check_graph_remote_double_click(cx: &mut gpui::TestAppContext, local_topic: LocalTopic) {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         let output = gitcomet_core::test_support::git_fixture::git_command()
@@ -755,28 +778,43 @@ fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
             &tip,
         ]);
     }
+    let mut commits = vec![
+        commit(&tip, &[&base], "remote tip"),
+        commit(&base, &[], "base"),
+    ];
+    match local_topic {
+        LocalTopic::AliasOnly => {
+            git(&[
+                "branch",
+                "--set-upstream-to=refs/remotes/origin/topic",
+                "origin/topic",
+            ]);
+        }
+        LocalTopic::Ahead | LocalTopic::Behind => {
+            git(&["branch", "--track", "topic", "refs/remotes/origin/topic"]);
+            let local_tip = if local_topic == LocalTopic::Ahead {
+                git(&["commit", "--allow-empty", "-qm", "local tip"]);
+                let ahead = git(&["rev-parse", "HEAD"]);
+                commits.insert(0, commit(&ahead, &[&tip], "local tip"));
+                ahead
+            } else {
+                base.clone()
+            };
+            git(&["branch", "-f", "topic", &local_tip]);
+        }
+    }
     git(&["reset", "--hard", &base]);
     let refs_before = git(&["show-ref"]);
     let repository = gitcomet_git_gix::GixBackend.open(dir.path()).unwrap();
     let original_path = repository.spec().workdir.clone();
-    let (view, cx, mut state, store) = refresh::mount(
-        cx,
-        Arc::new(log_page(
-            vec![
-                commit(&tip, &[&base], "remote tip"),
-                commit(&base, &[], "base"),
-            ],
-            None,
-        )),
-    );
+    let (view, cx, mut state, store) = refresh::mount(cx, Arc::new(log_page(commits, None)));
     let repo = &mut state.repos[0];
     repo.spec = repository.spec().clone();
     repo.head_branch = Loadable::Ready("main".into());
     repo.head_branch_rev += 1;
-    repo.branches = Loadable::Ready(Arc::new(vec![
-        branch("main", &base),
-        branch("origin/topic", &tip),
-    ]));
+    repo.branches = Loadable::Ready(Arc::new(
+        repository.list_branches(&Default::default()).unwrap(),
+    ));
     repo.branches_rev += 1;
     repo.remote_branches = Loadable::Ready(Arc::new(vec![
         remote_branch("origin", "topic", &tip),
@@ -804,6 +842,7 @@ fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
     ensure_history_cache_for_tests(cx, &view, Arc::new(state));
     cx.simulate_resize(size(px(2400.0), px(900.0)));
     cx.update(|window, app| {
+        crate::app::bind_text_input_keys_for_test(app);
         let history = view.read(app).main_pane.read(app).history_view.clone();
         history.update(app, |history, cx| {
             history.history_branch_names = HistoryBranchNamesMode::SeparateColumn;
@@ -821,7 +860,7 @@ fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
             HistoryBranchNamesMode::SeparateColumn,
             target,
         )
-        .expect("local and both remote labels must be visible in the actual canvas paint")
+        .unwrap_or_else(|| panic!("expected {target:?} in the actual canvas paint"))
     };
     let click_label = |cx: &mut gpui::VisualTestContext, target: &HistoryMenuRef, click_count| {
         cx.update(|window, app| {
@@ -852,6 +891,51 @@ fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
     let local = HistoryMenuRef::Branch(BranchMenuTarget::local("origin/topic"));
     let origin = HistoryMenuRef::Branch(BranchMenuTarget::remote("origin", "topic"));
     let peer = HistoryMenuRef::Branch(BranchMenuTarget::remote("peer", "topic"));
+    if local_topic != LocalTopic::AliasOnly {
+        click_label(cx, &origin, 1);
+        click_label(cx, &origin, 2);
+        if local_topic == LocalTopic::Ahead {
+            wait_for_store(cx, &view, "graph checkout choice", || {
+                store.snapshot().branch_exists_prompt.is_some()
+            });
+            let prompt = store.snapshot().branch_exists_prompt.clone().unwrap();
+            let gitcomet_state::model::BranchExistsPromptOperation::GraphRemoteBranch(context) =
+                prompt.operation
+            else {
+                panic!("expected the graph remote branch choices")
+            };
+            assert_eq!(context.remote, "origin");
+            assert_eq!(context.local_branch, "topic");
+            assert_eq!(context.remote_tip.as_ref(), tip);
+            assert_eq!(
+                context.local_tip.as_ref(),
+                git(&["rev-parse", "refs/heads/topic"])
+            );
+            assert_eq!(git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+            assert_eq!(git(&["show-ref"]), refs_before);
+            wait_until(cx, "visible graph checkout choices", |cx| {
+                cx.debug_bounds("graph_remote_create").is_some()
+                    && cx.debug_bounds("branch_exists_cancel_hint").is_some()
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            wait_for_store(cx, &view, "graph checkout cancellation", || {
+                store.snapshot().branch_exists_prompt.is_none()
+            });
+            assert_eq!(git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+            assert_eq!(git(&["show-ref"]), refs_before);
+        } else {
+            wait_until(cx, "checkout and fast-forward of the local topic", |_| {
+                git(&["symbolic-ref", "HEAD"]) == "refs/heads/topic"
+                    && git(&["rev-parse", "HEAD"]) == tip
+                    && store.snapshot().repos[0].local_actions_in_flight == 0
+            });
+            assert!(store.snapshot().branch_exists_prompt.is_none());
+            assert_eq!(git(&["rev-parse", "refs/heads/main"]), base);
+            assert_eq!(git(&["rev-parse", "refs/remotes/origin/topic"]), tip);
+        }
+        return;
+    }
     cx.update(|window, app| {
         window.refresh();
         let _ = window.draw(app);
@@ -937,6 +1021,11 @@ fn graph_remote_double_click_tracks_exact_remote_and_rejects_mixed_ref_gestures(
     assert_eq!(git(&["rev-parse", "HEAD"]), tip);
     assert_eq!(git(&["config", "branch.topic.remote"]), "origin");
     assert_eq!(git(&["config", "branch.topic.merge"]), "refs/heads/topic");
+    assert_eq!(git(&["config", "branch.origin/topic.remote"]), "origin");
+    assert_eq!(
+        git(&["config", "branch.origin/topic.merge"]),
+        "refs/heads/topic"
+    );
     assert_eq!(git(&["rev-parse", "refs/heads/main"]), base);
     for reference in [
         "refs/heads/origin/topic",

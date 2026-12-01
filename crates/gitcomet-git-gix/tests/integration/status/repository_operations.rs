@@ -1898,6 +1898,234 @@ fn checkout_remote_branch_overwrite_retargets_upstream_to_the_selected_remote() 
 }
 
 #[test]
+fn graph_remote_checkout_creates_same_name_even_when_an_alias_tracks_the_remote() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    run_git(&repo, &["branch", "-m", "feature", "alias"]);
+    run_git(
+        &repo,
+        &["branch", "--set-upstream-to=origin/feature", "alias"],
+    );
+    let opened = GixBackend.open(&repo).unwrap();
+    assert_eq!(
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap(),
+        GraphRemoteCheckoutOutcome::CheckedOut
+    );
+    assert_eq!(
+        run_git_output(&repo, &["branch", "--show-current"]),
+        "feature"
+    );
+    for name in ["alias", "feature"] {
+        assert_eq!(
+            run_git_output(
+                &repo,
+                &["rev-parse", "--abbrev-ref", &format!("{name}@{{u}}")]
+            ),
+            "origin/feature"
+        );
+    }
+    // With an existing, aligned branch the operation also switches from main.
+    run_git(&repo, &["switch", "main"]);
+    assert_eq!(
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap(),
+        GraphRemoteCheckoutOutcome::CheckedOut
+    );
+    assert_eq!(
+        run_git_output(&repo, &["branch", "--show-current"]),
+        "feature"
+    );
+}
+
+#[test]
+fn graph_remote_checkout_ahead_and_diverged_return_the_pinned_choice_without_switching() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let opened = GixBackend.open(&repo).unwrap();
+    run_git(&repo, &["switch", "feature"]);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "local"]);
+    let local = run_git_output(&repo, &["rev-parse", "feature"]);
+    for start in ["feature", "main"] {
+        run_git(&repo, &["switch", start]);
+        if start == "main" {
+            run_git(&repo, &["commit", "--allow-empty", "-m", "remote"]);
+            run_git(
+                &repo,
+                &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+            );
+        }
+        let remote = run_git_output(&repo, &["rev-parse", "origin/feature"]);
+        let GraphRemoteCheckoutOutcome::NeedsChoice(context) = opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap()
+        else {
+            panic!("a branch with local-only history must offer a choice");
+        };
+        assert_eq!(context.local_tip.as_ref(), local);
+        assert_eq!(context.remote_tip.as_ref(), remote);
+        assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), start);
+        assert_eq!(run_git_output(&repo, &["rev-parse", "feature"]), local);
+    }
+}
+
+#[test]
+fn graph_remote_checkout_fast_forwards_from_other_and_current_branches_and_keeps_dirty_files() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let opened = GixBackend.open(&repo).unwrap();
+    let base = run_git_output(&repo, &["rev-parse", "feature"]);
+    run_git(&repo, &["switch", "-c", "seed"]);
+    write(&repo, "a.txt", "updated on remote\n");
+    run_git(&repo, &["commit", "-am", "remote change"]);
+    let target = run_git_output(&repo, &["rev-parse", "HEAD"]);
+    run_git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    run_git(&repo, &["switch", "main"]);
+
+    write(&repo, "a.txt", "unsaved local edit\n");
+    assert!(
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .is_err()
+    );
+    assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), "main");
+    assert_eq!(run_git_output(&repo, &["rev-parse", "feature"]), base);
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "unsaved local edit\n"
+    );
+    run_git(&repo, &["restore", "a.txt"]);
+    write(&repo, "keep.txt", "unsaved new file\n");
+
+    for start in ["main", "feature"] {
+        run_git(&repo, &["switch", "main"]);
+        run_git(&repo, &["branch", "-f", "feature", &base]);
+        run_git(&repo, &["switch", start]);
+        assert_eq!(
+            opened
+                .checkout_graph_remote_branch("origin", "feature")
+                .unwrap(),
+            GraphRemoteCheckoutOutcome::CheckedOut
+        );
+        assert_eq!(
+            run_git_output(&repo, &["branch", "--show-current"]),
+            "feature"
+        );
+        assert_eq!(run_git_output(&repo, &["rev-parse", "HEAD"]), target);
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "updated on remote\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("keep.txt")).unwrap(),
+            "unsaved new file\n"
+        );
+    }
+}
+
+#[test]
+fn graph_remote_checkout_reset_requires_the_same_reviewed_tips() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let opened = GixBackend.open(&repo).unwrap();
+    run_git(&repo, &["switch", "feature"]);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "local"]);
+    let review = || {
+        let GraphRemoteCheckoutOutcome::NeedsChoice(context) = opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap()
+        else {
+            panic!("expected a choice for the local-only commit");
+        };
+        CheckoutRemoteBranchMode::OverwriteIfUnchanged(context)
+    };
+    let first_review = review();
+    run_git(
+        &repo,
+        &["commit", "--allow-empty", "-m", "new work after review"],
+    );
+    let newer = run_git_output(&repo, &["rev-parse", "HEAD"]);
+    assert!(
+        opened
+            .checkout_remote_branch("origin", "feature", "feature", first_review)
+            .is_err()
+    );
+    assert_eq!(run_git_output(&repo, &["rev-parse", "feature"]), newer);
+
+    opened
+        .checkout_remote_branch("origin", "feature", "feature", review())
+        .unwrap();
+    assert_eq!(
+        run_git_output(&repo, &["branch", "--show-current"]),
+        "feature"
+    );
+    assert_eq!(
+        run_git_output(&repo, &["rev-parse", "HEAD"]),
+        run_git_output(&repo, &["rev-parse", "origin/feature"])
+    );
+    assert_eq!(
+        run_git_output(&repo, &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/feature"
+    );
+}
+
+#[test]
+fn graph_remote_checkout_does_not_switch_an_aligned_branch_during_rebase() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    run_git(&repo, &["switch", "-c", "rebasing"]);
+    write(&repo, "a.txt", "topic change\n");
+    run_git(&repo, &["commit", "-am", "topic"]);
+    run_git(&repo, &["switch", "main"]);
+    write(&repo, "a.txt", "main change\n");
+    run_git(&repo, &["commit", "-am", "main"]);
+    run_git(&repo, &["switch", "rebasing"]);
+    run_git_expect_failure(&repo, &["rebase", "main"]);
+    let before = run_git_output(&repo, &["rev-parse", "HEAD"]);
+    let conflicts = run_git_output(&repo, &["ls-files", "-u"]);
+
+    let opened = GixBackend.open(&repo).unwrap();
+    let err = opened
+        .checkout_graph_remote_branch("origin", "feature")
+        .unwrap_err();
+    assert!(err.to_string().contains("active Git operation"), "{err}");
+    let err = opened
+        .checkout_remote_branch(
+            "origin",
+            "feature",
+            "inspect",
+            CheckoutRemoteBranchMode::CreateInWorktree {
+                workdir: opened.spec().workdir.clone(),
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("active Git operation"), "{err}");
+    run_git_expect_failure(&repo, &["show-ref", "--verify", "refs/heads/inspect"]);
+    assert!(repo.join(".git/rebase-merge").is_dir());
+    assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), "");
+    assert_eq!(run_git_output(&repo, &["rev-parse", "HEAD"]), before);
+    assert_eq!(run_git_output(&repo, &["ls-files", "-u"]), conflicts);
+}
+
+#[test]
 fn create_branch_force_and_checkout_creates_missing_branch_and_checks_it_out() {
     test_git_env::ensure_initialized();
     let dir = tempfile::tempdir().unwrap();

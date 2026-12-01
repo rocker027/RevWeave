@@ -13,10 +13,10 @@ use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::{
     BlameLine, CancellationToken, CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome,
     ConflictFileStages, ConflictSide, ForcePushLease, GitHooks, GitRepository,
-    InteractiveRebaseEntry, MergetoolResult, PullMode, RemoteUrlKind, ResetMode, Result,
-    RewordCommitOutcome, SafePushAfterCommitContext, SafePushAfterCommitDecision,
-    SafePushAfterCommitTarget, SequencerState, SubmoduleTrustDecision, SubmoduleTrustTarget,
-    WorktreeCheckout,
+    GraphRemoteCheckoutOutcome, InteractiveRebaseEntry, MergetoolResult, PullMode, RemoteUrlKind,
+    ResetMode, Result, RewordCommitOutcome, SafePushAfterCommitContext,
+    SafePushAfterCommitDecision, SafePushAfterCommitTarget, SequencerState, SubmoduleTrustDecision,
+    SubmoduleTrustTarget, WorktreeCheckout,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1362,6 +1362,16 @@ impl GitRepository for GixRepo {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
         self.checkout_remote_branch_impl(remote, branch, local_branch, mode)
+    }
+
+    fn checkout_graph_remote_branch(
+        &self,
+        remote: &str,
+        branch: &str,
+    ) -> Result<GraphRemoteCheckoutOutcome> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.checkout_graph_remote_branch_impl(remote, branch)
     }
 
     fn checkout_commit(&self, id: &CommitId) -> Result<()> {

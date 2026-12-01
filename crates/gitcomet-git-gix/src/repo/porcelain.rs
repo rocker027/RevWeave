@@ -11,7 +11,8 @@ use gitcomet_core::domain::{
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::path_utils::{canonicalize_or_original, symlink_free_write_target};
 use gitcomet_core::services::{
-    CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome, GitHooks, Result,
+    CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome, GitHooks,
+    GraphRemoteCheckoutOutcome, Result,
 };
 use gix::bstr::ByteSlice as _;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -28,7 +29,7 @@ fn local_branch_ref_name(branch: &str) -> String {
 
 fn stale_remote_overwrite() -> Error {
     Error::new(ErrorKind::Backend(
-        "The worktree or branch tips changed since the overwrite was reviewed. Select the remote branch again.".into(),
+        "The worktree or branch tips changed. Select the remote branch again.".into(),
     ))
 }
 
@@ -960,36 +961,46 @@ impl GixRepo {
                 &tracking_ref,
             )
         };
-        let context = match &mode {
-            CheckoutRemoteBranchMode::Create => None,
-            CheckoutRemoteBranchMode::Overwrite => capture(),
+        if let CheckoutRemoteBranchMode::CreateInWorktree { workdir } = &mode {
+            if *workdir != self.spec.workdir {
+                return Err(stale_remote_overwrite());
+            }
+            if crate::refs::operation_state(&self.reopen_repo()?)?.is_some() {
+                return Err(Error::new(ErrorKind::Backend(
+                    "Finish the active Git operation before creating a branch in this worktree."
+                        .into(),
+                )));
+            }
+        }
+        let (context, result) = match &mode {
+            CheckoutRemoteBranchMode::ActivateGraph => {
+                return Err(Error::new(ErrorKind::Unsupported(
+                    "graph checkout requires worktree routing",
+                )));
+            }
             CheckoutRemoteBranchMode::OverwriteIfUnchanged(expected) => {
                 if crate::refs::operation_state(&self.reopen_repo()?)?.is_some() {
                     return Err(Error::new(ErrorKind::Backend(
-                        "Finish the active Git operation before retrying the overwrite.".into(),
+                        "Finish the active Git operation before resetting the local branch.".into(),
                     )));
                 }
                 let current = capture();
                 if current.as_ref() != Some(expected.as_ref()) {
                     return Err(stale_remote_overwrite());
                 }
-                current
+                (current, self.apply_reviewed_overwrite(expected, &upstream))
             }
-        };
-
-        let result = match &mode {
-            CheckoutRemoteBranchMode::OverwriteIfUnchanged(expected) => {
-                self.apply_reviewed_overwrite(expected, &upstream)
-            }
-            CheckoutRemoteBranchMode::Create | CheckoutRemoteBranchMode::Overwrite => {
-                let flag = if matches!(mode, CheckoutRemoteBranchMode::Create) {
-                    "-b"
+            CheckoutRemoteBranchMode::Create
+            | CheckoutRemoteBranchMode::CreateInWorktree { .. }
+            | CheckoutRemoteBranchMode::Overwrite => {
+                let (flag, context) = if matches!(mode, CheckoutRemoteBranchMode::Overwrite) {
+                    ("-B", capture())
                 } else {
-                    "-B"
+                    ("-b", None)
                 };
                 let mut cmd = self.git_workdir_cmd();
                 cmd.args(["checkout", "--track", flag, local_branch, &tracking_ref]);
-                run_git_simple(cmd, "git checkout --track")
+                (context, run_git_simple(cmd, "git checkout --track"))
             }
         };
         result.map_err(|error| {
@@ -1027,26 +1038,86 @@ impl GixRepo {
                 )))
                 .with_source(error)
             })?;
-            let zero = "0".repeat(expected.remote_tip.as_ref().len());
-            let mut post = self.git_workdir_cmd();
-            post.args([
-                "hook",
-                "run",
-                "--ignore-missing",
-                "post-checkout",
-                "--",
-                expected.head.as_ref().map_or(zero.as_str(), AsRef::as_ref),
-                expected.remote_tip.as_ref(),
-                "1",
-            ]);
-            run_git_simple(post, "git post-checkout hook").map_err(|error| {
-                Error::new(ErrorKind::Backend(format!(
-                    "Checkout completed, but the post-checkout hook failed: {error}"
-                )))
-                .with_source(error)
-            })?;
+            self.run_post_checkout_hook(&expected)?;
         }
         Ok(())
+    }
+
+    pub(super) fn checkout_graph_remote_branch_impl(
+        &self,
+        remote: &str,
+        branch: &str,
+    ) -> Result<GraphRemoteCheckoutOutcome> {
+        validate_ref_like_arg(remote, "remote name")?;
+        validate_ref_like_arg(branch, "branch name")?;
+        let repo = self.reopen_repo()?;
+        if crate::refs::operation_state(&repo)?.is_some() {
+            return Err(Error::new(ErrorKind::Backend(
+                "Finish the active Git operation before checking out the remote branch.".into(),
+            )));
+        }
+        if !Self::local_branch_exists_in_repo(&repo, branch)? {
+            self.checkout_remote_branch_impl(
+                remote,
+                branch,
+                branch,
+                CheckoutRemoteBranchMode::Create,
+            )?;
+            return Ok(GraphRemoteCheckoutOutcome::CheckedOut);
+        }
+
+        let upstream = Upstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        };
+        let tracking = self.live_tracking_ref(&upstream, "git checkout")?;
+        let Some(context) =
+            Self::remote_overwrite_context(&repo, &self.spec.workdir, &upstream, branch, &tracking)
+        else {
+            return Err(Error::new(ErrorKind::Backend(
+                "Could not resolve the branches for checkout. Refresh and select the remote branch again."
+                    .into(),
+            )));
+        };
+        if context.local_tip == context.remote_tip {
+            if context.head_branch != branch {
+                let mut cmd = self.git_workdir_cmd();
+                cmd.args(["switch", "--no-guess", "--", branch]);
+                run_git_simple(cmd, "git switch")?;
+            }
+        } else if self.is_commit_ancestor_impl(&context.local_tip, &context.remote_tip)? {
+            // Verify these exact tips under Git's ref locks while switching the
+            // index and worktree. A fetch or local commit cannot turn this into
+            // an implicit overwrite after the ancestry check.
+            self.apply_reviewed_overwrite(&context, &upstream)?;
+            self.run_post_checkout_hook(&context)?;
+        } else {
+            return Ok(GraphRemoteCheckoutOutcome::NeedsChoice(
+                std::sync::Arc::new(context),
+            ));
+        }
+        Ok(GraphRemoteCheckoutOutcome::CheckedOut)
+    }
+
+    fn run_post_checkout_hook(&self, context: &RemoteOverwriteContext) -> Result<()> {
+        let zero = "0".repeat(context.remote_tip.as_ref().len());
+        let mut post = self.git_workdir_cmd();
+        post.args([
+            "hook",
+            "run",
+            "--ignore-missing",
+            "post-checkout",
+            "--",
+            context.head.as_ref().map_or(zero.as_str(), AsRef::as_ref),
+            context.remote_tip.as_ref(),
+            "1",
+        ]);
+        run_git_simple(post, "git post-checkout hook").map_err(|error| {
+            Error::new(ErrorKind::Backend(format!(
+                "Checkout completed, but the post-checkout hook failed: {error}"
+            )))
+            .with_source(error)
+        })
     }
 
     fn apply_reviewed_overwrite(
@@ -1072,8 +1143,7 @@ impl GixRepo {
                 })
             }) {
                 return Err(Error::new(ErrorKind::Backend(
-                    "Switching branches during a reviewed overwrite requires Git 2.46 or newer."
-                        .into(),
+                    "Updating and switching branches together requires Git 2.46 or newer. Switch to the local branch first, then select the remote branch again.".into(),
                 )));
             }
             // Dereferencing HEAD during prepare locks both HEAD and its referent,

@@ -352,8 +352,22 @@ pub enum ResetMode {
 pub enum CheckoutRemoteBranchMode {
     Create,
     Overwrite,
-    /// The user confirmed the overwrite again after reviewing a hook repair.
+    /// Resolve the graph gesture against the same-named local branch in its worktree.
+    ActivateGraph,
+    /// Create the alternate name in the worktree shown in the graph collision prompt.
+    CreateInWorktree {
+        workdir: PathBuf,
+    },
+    /// Overwrite only the branch tips and worktree HEAD that the user reviewed.
     OverwriteIfUnchanged(Arc<RemoteOverwriteContext>),
+}
+
+/// Result of activating a remote label in the commit graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GraphRemoteCheckoutOutcome {
+    CheckedOut,
+    /// The local branch has commits absent from the selected remote branch.
+    NeedsChoice(Arc<RemoteOverwriteContext>),
 }
 
 /// What `git worktree add` checks out in the new worktree.
@@ -1406,6 +1420,15 @@ pub trait GitRepository: Send + Sync {
         )))
     }
     fn checkout_branch(&self, name: &str) -> Result<()>;
+    fn checkout_graph_remote_branch(
+        &self,
+        _remote: &str,
+        _branch: &str,
+    ) -> Result<GraphRemoteCheckoutOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "graph remote branch checkout is not implemented for this backend",
+        )))
+    }
     fn checkout_remote_branch(
         &self,
         _remote: &str,

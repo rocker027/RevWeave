@@ -1041,10 +1041,22 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
         }
         Msg::CheckoutRemoteBranch {
             repo_id,
+            branch,
             local_branch,
+            mode,
             ..
         } => {
-            if state.worktree_finish_protects_branch(*repo_id, local_branch) {
+            let protects_host = match mode {
+                gitcomet_core::services::CheckoutRemoteBranchMode::ActivateGraph => {
+                    state.worktree_finish_protects_branch(*repo_id, branch)
+                }
+                gitcomet_core::services::CheckoutRemoteBranchMode::CreateInWorktree { workdir } => {
+                    state.worktree_finish_protects_worktree(*repo_id, workdir)
+                        || state.worktree_finish_protects_branch(*repo_id, branch)
+                }
+                _ => false,
+            };
+            if protects_host || state.worktree_finish_protects_branch(*repo_id, local_branch) {
                 return Some(*repo_id);
             }
             state
@@ -1060,6 +1072,10 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
             }
             let protects_target = state
                 .worktree_finish_protects_branch(prompt.repo_id, &prompt.name)
+                || matches!(choice, crate::msg::BranchExistsChoice::CreateTracking(name)
+                    if state.worktree_finish_protects_branch(prompt.repo_id, name.trim()))
+                || matches!(&prompt.operation, crate::model::BranchExistsPromptOperation::GraphRemoteBranch(context)
+                    if state.worktree_finish_protects_worktree(prompt.repo_id, &context.workdir))
                 || matches!(
                     &prompt.operation,
                     crate::model::BranchExistsPromptOperation::RenameBranch { old_name }
@@ -1749,7 +1765,12 @@ fn reduce_inner(
             local_branch,
             mode,
         } => {
-            if let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id) {
+            // A graph activation can end at a prompt without leaving detached HEAD.
+            if !matches!(
+                mode,
+                gitcomet_core::services::CheckoutRemoteBranchMode::ActivateGraph
+            ) && let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id)
+            {
                 repo_state.set_detached_head_commit(None);
             }
             begin_head_changing_local_action(state, repo_id);

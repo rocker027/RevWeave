@@ -534,7 +534,6 @@ impl HistoryRefsHoverHost {
                 let Some(target) = Self::item_branch_target(item) else {
                     return;
                 };
-                let position = event.position();
                 history_view.update(cx, |history, cx| {
                     // The card can outlive a ref update; act only on a branch
                     // that still points at the commit it was listed under.
@@ -544,7 +543,7 @@ impl HistoryRefsHoverHost {
                                 == Some(&commit_id)
                     });
                     if still_listed {
-                        history.activate_history_branch(repo_id, &target, position, window, cx);
+                        history.activate_history_branch(repo_id, &target, window, cx);
                     }
                 });
             }

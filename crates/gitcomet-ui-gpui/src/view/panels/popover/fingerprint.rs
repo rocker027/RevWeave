@@ -503,8 +503,11 @@ fn hash_repo_for_popover<H: Hasher>(
             repo.remote_branches_rev.hash(hasher);
         }
 
-        // Its worktree note reads the worktree list and HEAD.
-        PopoverKind::BranchExistsPrompt { .. } => {
+        // The graph prompt also checks whether its typed branch name is available.
+        PopoverKind::BranchExistsPrompt { operation, .. } => {
+            if matches!(operation, BranchExistsPromptOperation::GraphRemoteBranch(_)) {
+                repo.branches_rev.hash(hasher);
+            }
             repo.worktrees_rev.hash(hasher);
             repo.head_branch_rev.hash(hasher);
         }

@@ -149,31 +149,10 @@ impl PopoverHost {
                 }
                 ContextMenuAction::CheckoutBranch { repo_id, name }
             }
-            HistoryBranchActivation::PromptForTrackingName { remote, branch } => {
-                ContextMenuAction::OpenPopover {
-                    kind: PopoverKind::CheckoutRemoteBranchPrompt {
-                        repo_id,
-                        remote,
-                        branch,
-                    },
-                }
-            }
-            HistoryBranchActivation::CreateTracking {
-                remote,
-                branch,
-                local_branch,
-            } => {
-                if !self
-                    .state
-                    .worktree_finish_protects_branch(repo_id, &local_branch)
-                {
-                    self.store.dispatch(Msg::CheckoutRemoteBranch {
-                        repo_id,
-                        remote,
-                        branch,
-                        local_branch,
-                        mode: gitcomet_core::services::CheckoutRemoteBranchMode::Create,
-                    });
+            HistoryBranchActivation::Remote { remote, branch } => {
+                if !self.state.worktree_finish_protects_branch(repo_id, &branch) {
+                    self.store
+                        .dispatch(Msg::activate_graph_remote_branch(repo_id, remote, branch));
                     self.close_popover_and_restore_focus(window, cx);
                 }
                 return;

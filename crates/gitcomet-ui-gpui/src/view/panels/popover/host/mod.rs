@@ -661,6 +661,10 @@ impl PopoverHost {
                     Some(PopoverKind::CreateBranchFromRefPrompt { .. })
                         | Some(PopoverKind::RenameBranchPrompt { .. })
                         | Some(PopoverKind::CheckoutRemoteBranchPrompt { .. })
+                        | Some(PopoverKind::BranchExistsPrompt {
+                            operation: BranchExistsPromptOperation::GraphRemoteBranch(_),
+                            ..
+                        })
                 )
             },
             |this, window, cx| {
@@ -671,8 +675,13 @@ impl PopoverHost {
                     this.submit_create_branch(window, cx);
                 } else if matches!(this.popover, Some(PopoverKind::RenameBranchPrompt { .. })) {
                     this.submit_rename_branch(window, cx);
-                } else {
+                } else if matches!(
+                    this.popover,
+                    Some(PopoverKind::CheckoutRemoteBranchPrompt { .. })
+                ) {
                     this.submit_checkout_remote_branch(cx);
+                } else {
+                    this.submit_graph_remote_new_branch(cx);
                 }
             },
         ));
@@ -2240,6 +2249,16 @@ impl PopoverHost {
                         .create_branch_input
                         .read_with(cx, |input, _| input.focus_handle());
                     window.focus(&focus, cx);
+                }
+                PopoverKind::BranchExistsPrompt {
+                    operation: BranchExistsPromptOperation::GraphRemoteBranch(_),
+                    ..
+                } => {
+                    self.create_branch_input.update(cx, |input, cx| {
+                        input.clear_transient_key_presses();
+                        input.set_text("", cx);
+                    });
+                    window.focus(&self.create_branch_input.read(cx).focus_handle(), cx);
                 }
                 PopoverKind::CheckoutRemoteBranchPrompt { branch, .. } => {
                     self.create_branch_input.update(cx, |input, cx| {

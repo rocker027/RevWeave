@@ -424,7 +424,6 @@ impl HistoryView {
         &mut self,
         repo_id: RepoId,
         target: &BranchMenuTarget,
-        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
@@ -442,33 +441,9 @@ impl HistoryView {
             crate::view::rows::HistoryBranchActivation::Open(path) => {
                 crate::app::open_repository_from_view(cx, window.window_handle().window_id(), path);
             }
-            crate::view::rows::HistoryBranchActivation::CreateTracking {
-                remote,
-                branch,
-                local_branch,
-            } => {
-                self.store.dispatch(Msg::CheckoutRemoteBranch {
-                    repo_id,
-                    remote,
-                    branch,
-                    local_branch,
-                    mode: gitcomet_core::services::CheckoutRemoteBranchMode::Create,
-                });
-            }
-            crate::view::rows::HistoryBranchActivation::PromptForTrackingName {
-                remote,
-                branch,
-            } => {
-                self.open_popover_at(
-                    PopoverKind::CheckoutRemoteBranchPrompt {
-                        repo_id,
-                        remote,
-                        branch,
-                    },
-                    position,
-                    window,
-                    cx,
-                );
+            crate::view::rows::HistoryBranchActivation::Remote { remote, branch } => {
+                self.store
+                    .dispatch(Msg::activate_graph_remote_branch(repo_id, remote, branch));
             }
         }
         cx.notify();

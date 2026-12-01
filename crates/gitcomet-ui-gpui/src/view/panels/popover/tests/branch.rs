@@ -814,7 +814,7 @@ pub(super) fn create_tracking_store(
 ) {
     let workdir = unique_temp_dir(label);
     let expected_workdir = normalize_store_workdir(&workdir);
-    let repo = Arc::new(TrackingRepo::new(workdir.clone()));
+    let repo = Arc::new(TrackingRepo::new(expected_workdir.clone()));
     let (store, events) = AppStore::new_test(Arc::new(TrackingBackend {
         repo: Arc::clone(&repo),
     }));
@@ -975,6 +975,141 @@ fn checkout_remote_branch_collision_dialog_overwrites_from_remote(cx: &mut gpui:
 
     let is_open = cx.update(|_window, app| view.read(app).popover_host.read(app).is_open());
     assert!(!is_open, "expected overwrite to close the collision dialog");
+}
+
+fn open_graph_remote_collision(
+    cx: &mut gpui::TestAppContext,
+    linked: bool,
+    language: crate::localization::Language,
+) -> (
+    gpui::Entity<GitCometView>,
+    &mut gpui::VisualTestContext,
+    Arc<TrackingRepo>,
+    AppStore,
+) {
+    let (store, events, repo, workdir) = create_tracking_store("graph-remote-collision");
+    let snapshot = store.snapshot();
+    let repo_id = snapshot.active_repo.expect("active repo");
+    let store_for_view = store.clone();
+    let (view, cx) = cx
+        .add_window_view(|window, cx| GitCometView::new(store_for_view, events, None, window, cx));
+    cx.update(|window, app| {
+        app.set_global(language);
+        crate::app::bind_text_input_keys_for_test(app);
+        let _ = window.draw(app);
+    });
+    let context = gitcomet_core::domain::RemoteOverwriteContext {
+        workdir: if linked {
+            workdir.join("linked")
+        } else {
+            normalize_store_workdir(&workdir)
+        },
+        remote: "origin".into(),
+        branch: "main".into(),
+        local_branch: "main".into(),
+        tracking_ref: "refs/remotes/origin/main".into(),
+        head_branch: "main".into(),
+        head: Some(CommitId("local".into())),
+        local_tip: CommitId("local".into()),
+        remote_tip: CommitId("remote".into()),
+    };
+    store.dispatch(Msg::ShowBranchExistsPrompt {
+        prompt: BranchExistsPromptState {
+            repo_id,
+            name: "main".into(),
+            target: "origin/main".into(),
+            operation: BranchExistsPromptOperation::GraphRemoteBranch(Arc::new(context)),
+        },
+    });
+    wait_for_branch_exists_prompt(&store, &view, cx);
+    (view, cx, repo, store)
+}
+
+#[gpui::test]
+fn graph_remote_collision_enter_only_creates_an_available_branch(cx: &mut gpui::TestAppContext) {
+    let (view, cx, repo, store) =
+        open_graph_remote_collision(cx, false, crate::localization::Language::English);
+    cx.update(|window, app| {
+        let host = view.read(app).popover_host.read(app);
+        let input = host.create_branch_input.read(app);
+        assert!(input.text().is_empty());
+        assert_eq!(input.placeholder(), "New branch name");
+        assert_window_focus(
+            window,
+            app,
+            input.focus_handle(),
+            "new branch name has initial focus",
+        );
+    });
+    assert!(cx.debug_bounds("graph_remote_create").is_some());
+    assert!(cx.debug_bounds("branch_exists_checkout_existing").is_none());
+    assert!(cx.debug_bounds("graph_remote_worktree").is_none());
+    for name in ["", "main", "bad..name", "main/sub", "main-inspect"] {
+        cx.update(|window, app| {
+            let host = view.read(app).popover_host.clone();
+            host.update(app, |host, cx| {
+                host.create_branch_input
+                    .update(cx, |input, cx| input.set_text(name, cx));
+                assert_eq!(
+                    host.graph_remote_new_branch_name(cx).is_some(),
+                    name == "main-inspect"
+                );
+            });
+            let _ = window.draw(app);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        if name != "main-inspect" {
+            assert!(store.snapshot().branch_exists_prompt.is_some());
+            assert!(repo.actions().is_empty());
+        }
+    }
+    let mode = CheckoutRemoteBranchMode::CreateInWorktree {
+        workdir: repo.spec().workdir.clone(),
+    };
+    let expected = [format!("checkout-remote:origin/main:main-inspect:{mode:?}")];
+    wait_until("create the alternate tracking branch", || {
+        repo.actions() == expected
+    });
+    assert!(store.snapshot().branch_exists_prompt.is_none());
+}
+
+#[gpui::test]
+fn graph_remote_collision_in_other_worktree_escape_preserves_branches(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx, repo, store) =
+        open_graph_remote_collision(cx, true, crate::localization::Language::TraditionalChinese);
+    cx.update(|_window, app| {
+        let host = view.read(app).popover_host.read(app);
+        assert_eq!(
+            host.create_branch_input.read(app).placeholder(),
+            "新分支名稱"
+        );
+    });
+    assert!(cx.debug_bounds("graph_remote_worktree").is_some());
+    assert!(cx.debug_bounds("graph_remote_create").is_some());
+    assert!(cx.debug_bounds("branch_exists_overwrite").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    wait_until("escape cancels the worktree collision", || {
+        store.snapshot().branch_exists_prompt.is_none()
+    });
+    assert!(repo.actions().is_empty());
+}
+
+#[gpui::test]
+fn graph_remote_collision_reset_uses_the_displayed_target(cx: &mut gpui::TestAppContext) {
+    let (_view, cx, repo, store) =
+        open_graph_remote_collision(cx, false, crate::localization::Language::English);
+    assert!(repo.actions().is_empty());
+    click_debug_selector(cx, "branch_exists_overwrite");
+    wait_until("reset the displayed same-name branch", || {
+        repo.actions().first().is_some_and(|action| {
+            action.starts_with("checkout-remote:origin/main:main:OverwriteIfUnchanged(")
+        })
+    });
+    assert!(store.snapshot().branch_exists_prompt.is_none());
 }
 
 #[gpui::test]

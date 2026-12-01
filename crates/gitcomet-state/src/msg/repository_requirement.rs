@@ -264,7 +264,8 @@ impl Msg {
                 prompt.repo_id,
                 match choice {
                     super::BranchExistsChoice::Cancel => Repository,
-                    super::BranchExistsChoice::CheckoutExisting => WorkingTree,
+                    super::BranchExistsChoice::CheckoutExisting
+                    | super::BranchExistsChoice::CreateTracking(_) => WorkingTree,
                     super::BranchExistsChoice::OverwriteAndCheckout => match prompt.operation {
                         crate::model::BranchExistsPromptOperation::RenameBranch { .. } => {
                             Repository
@@ -273,6 +274,7 @@ impl Msg {
                         | crate::model::BranchExistsPromptOperation::CheckoutRemoteBranch {
                             ..
                         }
+                        | crate::model::BranchExistsPromptOperation::GraphRemoteBranch(_)
                         | crate::model::BranchExistsPromptOperation::RetryRemoteOverwrite(_) => {
                             WorkingTree
                         }

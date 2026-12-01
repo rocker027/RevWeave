@@ -45,6 +45,7 @@ impl PopoverKind {
                 repo_id, operation, ..
             } => match operation {
                 BranchExistsPromptOperation::CreateBranch
+                | BranchExistsPromptOperation::GraphRemoteBranch(_)
                 | BranchExistsPromptOperation::RetryRemoteOverwrite(_)
                 | BranchExistsPromptOperation::CheckoutRemoteBranch { .. } => Some(*repo_id),
                 BranchExistsPromptOperation::RenameBranch { .. } => None,

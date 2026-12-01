@@ -13,63 +13,83 @@ pub(super) fn resolve(
     if state.branch_exists_prompt.as_ref() != Some(&prompt) {
         return Vec::new();
     }
-    state.branch_exists_prompt = None;
-
-    match choice {
-        BranchExistsChoice::Cancel => Vec::new(),
+    let effects = match choice {
+        BranchExistsChoice::Cancel => {
+            state.branch_exists_prompt = None;
+            return Vec::new();
+        }
         BranchExistsChoice::CheckoutExisting => {
-            if let Some(repo_state) = state
-                .repos
-                .iter_mut()
-                .find(|repo| repo.id == prompt.repo_id)
-            {
-                repo_state.set_detached_head_commit(None);
+            if matches!(
+                prompt.operation,
+                BranchExistsPromptOperation::GraphRemoteBranch(_)
+            ) {
+                return Vec::new();
             }
-            begin_head_changing_local_action(state, prompt.repo_id);
             actions_emit_effects::checkout_branch(prompt.repo_id, prompt.name)
         }
-        BranchExistsChoice::OverwriteAndCheckout => {
-            if let Some(repo_state) = state
-                .repos
-                .iter_mut()
-                .find(|repo| repo.id == prompt.repo_id)
+        BranchExistsChoice::CreateTracking(name) => {
+            let BranchExistsPromptOperation::GraphRemoteBranch(context) = prompt.operation else {
+                return Vec::new();
+            };
+            let name = name.trim();
+            if !gitcomet_core::branch_name::is_valid_branch_name(name)
+                || name == context.local_branch
             {
-                repo_state.set_detached_head_commit(None);
+                return Vec::new();
             }
-            begin_head_changing_local_action(state, prompt.repo_id);
-            match prompt.operation {
-                BranchExistsPromptOperation::CreateBranch => {
-                    actions_emit_effects::create_branch_and_checkout(
-                        prompt.repo_id,
-                        prompt.name,
-                        prompt.target,
-                        true,
-                    )
-                }
-                BranchExistsPromptOperation::CheckoutRemoteBranch { remote, branch } => {
-                    actions_emit_effects::checkout_remote_branch(
-                        prompt.repo_id,
-                        remote,
-                        branch,
-                        prompt.name,
-                        CheckoutRemoteBranchMode::Overwrite,
-                    )
-                }
-                BranchExistsPromptOperation::RetryRemoteOverwrite(context) => {
-                    actions_emit_effects::checkout_remote_branch(
-                        prompt.repo_id,
-                        context.remote.clone(),
-                        context.branch.clone(),
-                        context.local_branch.clone(),
-                        CheckoutRemoteBranchMode::OverwriteIfUnchanged(context),
-                    )
-                }
-                BranchExistsPromptOperation::RenameBranch { old_name } => {
-                    actions_emit_effects::rename_branch(prompt.repo_id, old_name, prompt.name, true)
-                }
-            }
+            actions_emit_effects::checkout_remote_branch(
+                prompt.repo_id,
+                context.remote.clone(),
+                context.branch.clone(),
+                name.to_owned(),
+                CheckoutRemoteBranchMode::CreateInWorktree {
+                    workdir: context.workdir.clone(),
+                },
+            )
         }
+        BranchExistsChoice::OverwriteAndCheckout => match prompt.operation {
+            BranchExistsPromptOperation::CreateBranch => {
+                actions_emit_effects::create_branch_and_checkout(
+                    prompt.repo_id,
+                    prompt.name,
+                    prompt.target,
+                    true,
+                )
+            }
+            BranchExistsPromptOperation::CheckoutRemoteBranch { remote, branch } => {
+                actions_emit_effects::checkout_remote_branch(
+                    prompt.repo_id,
+                    remote,
+                    branch,
+                    prompt.name,
+                    CheckoutRemoteBranchMode::Overwrite,
+                )
+            }
+            BranchExistsPromptOperation::RetryRemoteOverwrite(context)
+            | BranchExistsPromptOperation::GraphRemoteBranch(context) => {
+                actions_emit_effects::checkout_remote_branch(
+                    prompt.repo_id,
+                    context.remote.clone(),
+                    context.branch.clone(),
+                    context.local_branch.clone(),
+                    CheckoutRemoteBranchMode::OverwriteIfUnchanged(context),
+                )
+            }
+            BranchExistsPromptOperation::RenameBranch { old_name } => {
+                actions_emit_effects::rename_branch(prompt.repo_id, old_name, prompt.name, true)
+            }
+        },
+    };
+    state.branch_exists_prompt = None;
+    if let Some(repo) = state
+        .repos
+        .iter_mut()
+        .find(|repo| repo.id == prompt.repo_id)
+    {
+        repo.set_detached_head_commit(None);
     }
+    begin_head_changing_local_action(state, prompt.repo_id);
+    effects
 }
 
 pub(super) fn show(state: &mut AppState, prompt: BranchExistsPromptState) -> Vec<Effect> {

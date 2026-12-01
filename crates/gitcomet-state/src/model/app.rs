@@ -476,6 +476,7 @@ pub struct FilesystemState {
 pub enum BranchExistsPromptOperation {
     CreateBranch,
     CheckoutRemoteBranch { remote: String, branch: String },
+    GraphRemoteBranch(Arc<super::RemoteOverwriteContext>),
     RetryRemoteOverwrite(Arc<super::RemoteOverwriteContext>),
     RenameBranch { old_name: String },
 }

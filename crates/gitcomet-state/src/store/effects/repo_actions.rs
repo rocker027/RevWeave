@@ -3,7 +3,9 @@ use crate::msg::{InternalMsg, Msg, RepoActionKind, RepoPathList};
 use crate::store::repository_runtime::RepositoryRuntimes;
 use gitcomet_core::auth::StagedGitAuth;
 use gitcomet_core::error::{Error, ErrorKind, GitFailureId};
-use gitcomet_core::services::{CheckoutRemoteBranchMode, GitBackend, GitHooks, GitRepository};
+use gitcomet_core::services::{
+    CheckoutRemoteBranchMode, GitBackend, GitHooks, GitRepository, GraphRemoteCheckoutOutcome,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -305,7 +307,9 @@ fn schedule_branch_action(
     context: Option<String>,
     branch: String,
     redirect: WorktreeRedirect,
-    run: impl FnOnce(&dyn GitRepository) -> Result<(), Error> + Send + 'static,
+    run: impl FnOnce(&dyn GitRepository) -> Result<Option<BranchExistsPromptState>, Error>
+    + Send
+    + 'static,
 ) {
     spawn_repo_action(
         executor,
@@ -323,7 +327,7 @@ fn schedule_branch_action(
                     Ok(BranchActionHost::Here) => (BranchActionHost::Here, run(&*repo), true),
                     Ok(BranchActionHost::OtherWorktree(path)) => {
                         let (result, ran) = match redirect {
-                            WorktreeRedirect::OpenOnly => (Ok(()), false),
+                            WorktreeRedirect::OpenOnly => (Ok(None), false),
                             WorktreeRedirect::RunThere => (
                                 super::super::repair_gate::git(&path).and_then(|_target| {
                                     let handle = open_worktree_holding_branch(
@@ -337,6 +341,13 @@ fn schedule_branch_action(
                         (BranchActionHost::OtherWorktree(path), result, ran)
                     }
                 }
+            };
+            let result = match result {
+                Ok(Some(prompt)) => {
+                    finish_branch_collision(operation, &msg_tx, action, prompt, &Ok(()));
+                    return;
+                }
+                result => result.map(|_| ()),
             };
             if ran {
                 send_refresh_branches_on_success(&msg_tx, repo_id, &result);
@@ -382,7 +393,7 @@ pub(super) fn schedule_checkout_branch(
         context,
         branch,
         WorktreeRedirect::OpenOnly,
-        move |repo| repo.checkout_branch(&name),
+        move |repo| repo.checkout_branch(&name).map(|()| None),
     );
 }
 
@@ -399,8 +410,8 @@ pub(super) fn schedule_checkout_remote_branch(
     mode: CheckoutRemoteBranchMode,
 ) {
     let context = single_line_context(format!("{remote}/{branch} → {local_branch}"));
-    match mode {
-        CheckoutRemoteBranchMode::Create => schedule_repo_action_with_hook(
+    if mode == CheckoutRemoteBranchMode::Create {
+        schedule_repo_action_with_hook(
             executor,
             repos,
             msg_tx,
@@ -410,23 +421,53 @@ pub(super) fn schedule_checkout_remote_branch(
             move |repo| repo.checkout_remote_branch(&remote, &branch, &local_branch, mode),
             send_refresh_branches_on_success,
             repo_action_finished(RepoActionKind::CheckoutRemoteBranch),
-        ),
-        CheckoutRemoteBranchMode::Overwrite | CheckoutRemoteBranchMode::OverwriteIfUnchanged(_) => {
-            let target = local_branch.clone();
-            schedule_branch_action(
-                executor,
-                repos,
-                backend,
-                msg_tx,
-                repo_id,
-                RepoActionKind::CheckoutRemoteBranch,
-                context,
-                target,
-                WorktreeRedirect::RunThere,
-                move |repo| repo.checkout_remote_branch(&remote, &branch, &local_branch, mode),
-            )
-        }
+        );
+        return;
     }
+    let host_branch = match mode {
+        CheckoutRemoteBranchMode::ActivateGraph
+        | CheckoutRemoteBranchMode::CreateInWorktree { .. } => branch.clone(),
+        _ => local_branch.clone(),
+    };
+    schedule_branch_action(
+        executor,
+        repos,
+        backend,
+        msg_tx,
+        repo_id,
+        RepoActionKind::CheckoutRemoteBranch,
+        context,
+        host_branch,
+        WorktreeRedirect::RunThere,
+        move |repo| {
+            match &mode {
+                CheckoutRemoteBranchMode::ActivateGraph => {
+                    return match repo.checkout_graph_remote_branch(&remote, &branch)? {
+                        GraphRemoteCheckoutOutcome::CheckedOut => Ok(None),
+                        GraphRemoteCheckoutOutcome::NeedsChoice(context) => {
+                            Ok(Some(BranchExistsPromptState {
+                                repo_id,
+                                name: context.local_branch.clone(),
+                                target: format!("{remote}/{branch}"),
+                                operation: BranchExistsPromptOperation::GraphRemoteBranch(context),
+                            }))
+                        }
+                    };
+                }
+                CheckoutRemoteBranchMode::CreateInWorktree { workdir } => {
+                    if &repo.spec().workdir != workdir {
+                        return Err(Error::new(ErrorKind::Backend(
+                            "The branch's worktree changed. Double-click the remote branch again."
+                                .into(),
+                        )));
+                    }
+                }
+                _ => {}
+            }
+            repo.checkout_remote_branch(&remote, &branch, &local_branch, mode)?;
+            Ok(None)
+        },
+    );
 }
 
 pub(super) fn schedule_checkout_commit(
@@ -544,6 +585,7 @@ pub(super) fn schedule_create_branch_and_checkout(
             move |repo| {
                 let target_id = gitcomet_core::domain::CommitId(target.into());
                 repo.create_branch_force_and_checkout(&name, &target_id)
+                    .map(|()| None)
             },
         );
         return;
@@ -628,7 +670,10 @@ pub(super) fn schedule_rename_branch(
             context,
             branch,
             WorktreeRedirect::RunThere,
-            move |repo| repo.rename_branch_force(&old_name, &new_name),
+            move |repo| {
+                repo.rename_branch_force(&old_name, &new_name)
+                    .map(|()| None)
+            },
         );
         return;
     }
