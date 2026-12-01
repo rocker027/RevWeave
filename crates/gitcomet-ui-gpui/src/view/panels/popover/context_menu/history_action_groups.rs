@@ -95,6 +95,7 @@ pub(super) fn model(
         });
         if expanded {
             for &index in entries {
+                result.entry_depths.insert(result.items.len(), 1);
                 append_item(&mut result, &source, index);
             }
         }

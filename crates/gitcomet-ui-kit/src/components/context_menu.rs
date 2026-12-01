@@ -309,6 +309,7 @@ pub struct ContextMenuEntry {
     id: ElementId,
     label: ContextMenuText,
     icon: ContextMenuIconSlot,
+    depth: u8,
     tone: ContextMenuTone,
     shortcut: Option<SharedString>,
     shortcut_keycaps: bool,
@@ -323,6 +324,7 @@ impl ContextMenuEntry {
             id: id.into(),
             label: label.into(),
             icon: ContextMenuIconSlot::None,
+            depth: 0,
             tone: ContextMenuTone::Accent,
             shortcut: None,
             shortcut_keycaps: false,
@@ -339,6 +341,12 @@ impl ContextMenuEntry {
 
     pub fn tone(mut self, tone: ContextMenuTone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Indent the icon and label one icon column per inline submenu level.
+    pub fn depth(mut self, depth: u8) -> Self {
+        self.depth = depth;
         self
     }
 
@@ -402,6 +410,7 @@ fn context_menu_entry<V: 'static>(
         id,
         label,
         icon,
+        depth,
         tone,
         shortcut,
         shortcut_keycaps,
@@ -418,20 +427,23 @@ fn context_menu_entry<V: 'static>(
         ContextMenuIconSlot::Reserved | ContextMenuIconSlot::None => None,
     };
     let text_color = context_menu_entry_text_color(theme, disabled, tone);
+    let icon_width = scaled_px(16.0);
+    let icon_gap = scaled_px(8.0);
     let mut row = crate::menu::menu_item(id, theme, ui_scale, selected, disabled)
         .text_color(text_color)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(scaled_px(8.0))
+                .gap(icon_gap)
+                .ml((icon_width + icon_gap) * f32::from(depth))
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .when(!matches!(icon, ContextMenuIconSlot::None), |row| {
                     row.child(
                         div()
-                            .w(scaled_px(16.0))
+                            .w(icon_width)
                             .flex()
                             .items_center()
                             .justify_center()

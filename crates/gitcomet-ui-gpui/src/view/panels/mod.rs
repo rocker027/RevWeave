@@ -813,6 +813,8 @@ struct ContextMenuModel {
     entry_debug_selectors: FxHashMap<usize, SharedString>,
     /// English source labels used by the existing icon, tone and debug rules.
     entry_source_labels: FxHashMap<usize, SharedString>,
+    /// Inline submenu depth by entry index. Top-level entries are omitted.
+    entry_depths: FxHashMap<usize, u8>,
     /// Item ranges painted as one tinted block: an inline submenu's header
     /// plus the rows it expands to. Sparse and ordered.
     groups: Vec<std::ops::Range<usize>>,
@@ -841,6 +843,7 @@ impl ContextMenuModel {
             entry_tooltips: FxHashMap::default(),
             entry_debug_selectors: FxHashMap::default(),
             entry_source_labels: FxHashMap::default(),
+            entry_depths: FxHashMap::default(),
             groups: Vec::new(),
         }
     }

@@ -1866,6 +1866,7 @@ impl PopoverHost {
                             action,
                         } => {
                             let selected = selected_for_render == Some(ix);
+                            let depth = model.entry_depths.get(&ix).copied().unwrap_or(0);
                             let source_label = entry_source_labels.get(&ix).unwrap_or(&label);
                             let debug_selector = entry_debug_selectors
                                 .get(&ix)
@@ -1892,6 +1893,7 @@ impl PopoverHost {
                                 label,
                             )
                             .icon(icon_slot)
+                            .depth(depth)
                             .tone(tone)
                             .shortcut(shortcut)
                             .shortcut_keycaps(shortcut_keycaps)
@@ -1899,9 +1901,8 @@ impl PopoverHost {
                             .disabled(disabled)
                             .tooltip_host(tooltip_host.clone())
                             .render(theme, ui_scale, cx)
-                            .debug_selector(move || debug_selector.clone());
-
-                            row.on_mouse_move(cx.listener(
+                            .debug_selector(move || debug_selector.clone())
+                            .on_mouse_move(cx.listener(
                                 move |this, event: &MouseMoveEvent, _w, cx| {
                                     this.context_menu_selected_ix = Some(ix);
                                     if let Some(tooltip_text) = tooltip_text_for_move.as_ref() {
@@ -1938,7 +1939,8 @@ impl PopoverHost {
                                     }
                                 }),
                             )
-                            .into_any_element()
+                            .into_any_element();
+                            submenu_row_surface(row, depth, theme)
                         }
                     }),
                 &slots,
@@ -1948,6 +1950,24 @@ impl PopoverHost {
                 &menu_scroll,
             ))
     }
+}
+
+/// The backing spans adjacent child rows, beneath their hover and keyboard highlights.
+fn submenu_row_surface(row: AnyElement, depth: u8, theme: AppTheme) -> AnyElement {
+    let alpha = match depth {
+        0 => return row,
+        1 => 0.10,
+        _ => 0.18,
+    };
+    div()
+        .flex()
+        .flex_col()
+        .bg(crate::theme::with_alpha(
+            theme.colors.accent.foreground,
+            alpha,
+        ))
+        .child(row)
+        .into_any_element()
 }
 
 /// Content-space `(top, height)` of each menu row from the last prepaint.

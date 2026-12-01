@@ -465,8 +465,8 @@ fn append_chooser_load_state<T>(
 }
 
 /// Keep presentation metadata attached to its action while composing menus.
-fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, clear_shortcuts: bool) {
-    if !clear_shortcuts {
+fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, inside_ref: bool) {
+    if !inside_ref {
         model
             .shortcut_actions
             .extend(source.shortcut_actions.iter().cloned());
@@ -477,10 +477,17 @@ fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, clear_
         .position(|item| matches!(item, ContextMenuItem::Entry { .. }))
         .unwrap_or(source.items.len());
     for (old_index, mut item) in source.items.into_iter().enumerate().skip(first) {
-        if clear_shortcuts && let ContextMenuItem::Entry { shortcut, .. } = &mut item {
-            *shortcut = None;
-        }
         let index = model.items.len();
+        if let ContextMenuItem::Entry { shortcut, .. } = &mut item {
+            let depth =
+                source.entry_depths.get(&old_index).copied().unwrap_or(0) + u8::from(inside_ref);
+            if depth > 0 {
+                model.entry_depths.insert(index, depth);
+            }
+            if inside_ref {
+                *shortcut = None;
+            }
+        }
         if let Some(tooltip) = source.entry_tooltips.get(&old_index) {
             model.entry_tooltips.insert(index, tooltip.clone());
         }

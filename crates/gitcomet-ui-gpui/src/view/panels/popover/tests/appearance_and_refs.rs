@@ -171,11 +171,14 @@ fn history_ref_chooser_keeps_typed_refs_worktrees_and_keyboard_actions(
                 if label == "Open worktree" && matches!(action.as_ref(),
                     ContextMenuAction::OpenRepo { path } if path == Path::new("/tmp/linked-release"))));
         assert_eq!(model.entry_tooltips[&open].as_ref(), "/tmp/linked-release");
+        assert!(!model.entry_depths.contains_key(&model.groups[1].start));
+        assert_eq!(model.entry_depths[&open], 1);
         assert!(!model.items.iter().any(|item| matches!(item,
             ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
                 ContextMenuAction::CheckoutBranch { name, .. } if name == "release"))));
-        assert!(model.items.iter().any(|item| matches!(item,
-            ContextMenuItem::Entry { label, disabled: true, .. } if label == "Rebase main onto release")));
+        let rebase = model.items.iter().position(|item| matches!(item,
+            ContextMenuItem::Entry { label, disabled: true, .. } if label == "Rebase main onto release")).unwrap();
+        assert_eq!(model.entry_depths[&rebase], 2);
         for (ix, item) in model.items.iter().enumerate() {
             if let ContextMenuItem::Entry { action, shortcut, .. } = item {
                 assert!(model.groups.iter().any(|group| group.contains(&ix)));
@@ -606,6 +609,10 @@ fn history_ref_submenus_share_the_sidebar_header_surface(cx: &mut gpui::TestAppC
                 );
                 host.expanded_history_ref =
                     Some(HistoryMenuRef::Branch(BranchMenuTarget::local("release")));
+                host.expanded_history_action_group = Some((
+                    host.expanded_history_ref.clone(),
+                    HistoryActionGroup::Manage,
+                ));
                 (
                     host.context_menu_model(host.popover.as_ref().unwrap(), cx)
                         .unwrap(),
@@ -671,6 +678,35 @@ fn history_ref_submenus_share_the_sidebar_header_surface(cx: &mut gpui::TestAppC
             .debug_bounds(format!("context_menu_group_{}", range.start).leak())
             .unwrap();
         assert!(commit_action.top() >= group.bottom());
+    }
+
+    let entry_at_depth = |depth| {
+        open.clone()
+            .find(|ix| model.entry_depths.get(ix) == Some(&depth) && model.is_selectable(*ix))
+            .expect("expanded branch and action group each have a selectable entry")
+    };
+    let child = entry_at_depth(1);
+    let nested = entry_at_depth(2);
+    for theme in [AppTheme::gitcomet_light(), AppTheme::gitcomet_dark()] {
+        cx.update(|_, app| {
+            view.read(app).popover_host.clone().update(app, |host, cx| {
+                host.context_menu_selected_ix = Some(nested);
+                host.set_theme(theme, cx);
+            });
+        });
+        crate::view::test_support::redraw(cx);
+        for (ix, alpha) in [(child, 0.10), (nested, 0.18)] {
+            let tint = crate::theme::with_alpha(theme.colors.accent.foreground, alpha);
+            let quads = crate::test_support::painted_control_quads(cx, selector(ix));
+            assert!(quads.iter().any(|(fill, _)| *fill == tint.into()));
+            if ix == nested {
+                assert!(
+                    quads
+                        .iter()
+                        .any(|(fill, _)| *fill == theme.hover_overlay().into())
+                );
+            }
+        }
     }
 }
 
@@ -1042,13 +1078,25 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
         let _ = window.draw(app);
     });
     simulate_key_press(cx, "right");
-    cx.update(|_, app| {
+    cx.update(|window, app| {
         let host = view.read(app).popover_host.read(app);
         assert_eq!(
             host.expanded_history_action_group,
             Some((None, HistoryActionGroup::CopyCompare))
         );
+        let _ = window.draw(app);
     });
+    let group_icon = cx
+        .debug_bounds("context_menu_entry_icon_Copy and compare")
+        .unwrap();
+    let child_icon = cx
+        .debug_bounds("context_menu_entry_icon_Copy commit SHA")
+        .unwrap();
+    let sibling_icon = cx
+        .debug_bounds("context_menu_entry_icon_Create and manage")
+        .unwrap();
+    assert!(child_icon.origin.x > group_icon.origin.x);
+    assert_eq!(sibling_icon.origin.x, group_icon.origin.x);
     simulate_key_press(cx, "left");
     cx.update(|_, app| {
         assert!(
