@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 const ACTION_BAR_HEIGHT_PX: f32 = components::CONTROL_HEIGHT_PX + 12.0;
 const TOOLBAR_TILE_MIN_WIDTH_PX: f32 = 850.0;
+const PICKER_BADGE_MAX_WIDTH_PX: f32 = 360.0;
 
 // The main window supports widths down to 820 design pixels. At that size the
 // branch name and fixed actions cannot all retain full text. Compact mode uses
@@ -77,17 +78,9 @@ pub(in super::super) fn action_bar_density(
 }
 
 /// The narrowest tier at a density above Compact: Pull and Push drop their
-/// labels (their tooltips name them) and badges truncate sooner.
+/// labels (their tooltips name them).
 fn tight_action_bar(density: ActionBarDensity, ui_density: crate::appearance::UiDensity) -> bool {
     density == ActionBarDensity::Compact && ui_density != crate::appearance::UiDensity::Compact
-}
-
-fn tight_badge_label_max_chars(ui_density: crate::appearance::UiDensity) -> usize {
-    match ui_density {
-        crate::appearance::UiDensity::Compact => COMPACT_BADGE_LABEL_MAX_CHARS,
-        crate::appearance::UiDensity::Comfortable => 7,
-        crate::appearance::UiDensity::Spacious => 5,
-    }
 }
 
 /// Branch and Stash name themselves unless the bar is compact, or
@@ -141,13 +134,6 @@ where
         .row_height(ACTION_BAR_HEIGHT_PX, 44.0)
         .max(components::toolbar_tile_height(scale) + scale.px(6.0))
 }
-
-/// Longest badge label offered to layout. Badges can shrink further when the
-/// viewport cannot fit the preferred labels alongside its fixed actions. The
-/// full value stays available in each badge's tooltip.
-const BADGE_LABEL_MAX_CHARS: usize = 28;
-const CONDENSED_BADGE_LABEL_MAX_CHARS: usize = 16;
-const COMPACT_BADGE_LABEL_MAX_CHARS: usize = 10;
 
 /// Label and control ids for a paused rebase, apply, cherry-pick, or revert.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -346,21 +332,6 @@ fn bisect_status(bisect: &gitcomet_core::services::BisectState, language: Langua
         (Some(steps), Language::TraditionalChinese) => format!("約剩 {steps} 步"),
         (None, _) => language.text("Testing", "測試中").to_owned(),
     }
-}
-
-fn truncate_badge_label_to(label: &str, max_chars: usize) -> SharedString {
-    let mut chars = label.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…").into()
-    } else {
-        head.into()
-    }
-}
-
-#[cfg(test)]
-fn truncate_badge_label(label: &str) -> SharedString {
-    truncate_badge_label_to(label, BADGE_LABEL_MAX_CHARS)
 }
 
 fn file_browsing_badge(repo: &RepoState) -> Option<(SharedString, SharedString)> {
@@ -859,14 +830,6 @@ impl BarItemOwner for ActionBarView {
         // Comfortable and Spacious widen every control, so the narrowest
         // tier, which just fits at Compact, has to shed more.
         let tight = tight_action_bar(density, theme.metrics.density);
-        let worktree_label_max_chars = match density {
-            ActionBarDensity::Compact if tight => {
-                tight_badge_label_max_chars(theme.metrics.density)
-            }
-            ActionBarDensity::Compact => COMPACT_BADGE_LABEL_MAX_CHARS,
-            ActionBarDensity::Condensed => CONDENSED_BADGE_LABEL_MAX_CHARS,
-            ActionBarDensity::Wide => BADGE_LABEL_MAX_CHARS,
-        };
         let beside_view_tabs = self.view_tabs.is_some()
             && items
                 .location(BuiltinBarItem::RepositoryViews)
@@ -897,6 +860,7 @@ impl BarItemOwner for ActionBarView {
         // Let the picker labels take the available width, down to room for
         // an icon and ellipsis in a narrow window.
         let badge_min_width = scaled_px(theme.metrics.row_height(22.0, 32.0) + 28.0);
+        let badge_max_width = scaled_px(PICKER_BADGE_MAX_WIDTH_PX);
         let merge_abort_label = if dense_spacing {
             language.text("Abort", "中止")
         } else {
@@ -1190,10 +1154,7 @@ impl BarItemOwner for ActionBarView {
         // glance, with each opening a filterable picker.
         let worktree_badge = self.active_repo().map(|repo| {
             let repo_id = repo.id;
-            let label = truncate_badge_label_to(
-                &super::repo_tabs_bar::workdir_label(repo, &self.state.repos),
-                worktree_label_max_chars,
-            );
+            let label = super::repo_tabs_bar::workdir_label(repo, &self.state.repos);
             let workdir = repo.spec.workdir.display().to_string();
             let repository = crate::view::path_display::repo_path_name(
                 super::repo_tabs_bar::primary_workdir(repo),
@@ -1207,7 +1168,7 @@ impl BarItemOwner for ActionBarView {
             let is_active = active_invoker
                 .as_ref()
                 .is_some_and(|id| id.as_ref() == invoker.as_ref());
-            components::Button::new("worktree_badge", label.clone())
+            components::Button::new("worktree_badge", label)
                 .truncate_label()
                 .start_slot(icon("icons/git_worktree.svg", icon_primary))
                 .style(components::ButtonStyle::Subtle)
@@ -1223,6 +1184,7 @@ impl BarItemOwner for ActionBarView {
                     );
                 })
                 .min_w(badge_min_width)
+                .max_w(badge_max_width)
                 .debug_selector(|| "worktree_badge".to_string())
                 .gitcomet_tooltip(
                     theme,
@@ -1287,6 +1249,7 @@ impl BarItemOwner for ActionBarView {
                         );
                     })
                     .min_w(badge_min_width)
+                    .max_w(badge_max_width)
                     .debug_selector(|| "branch_badge".to_string())
                     .gitcomet_tooltip(theme, tooltip),
             )
@@ -2367,28 +2330,6 @@ mod tests {
             upstream,
             divergence: None,
         }
-    }
-
-    #[test]
-    fn truncate_badge_label_leaves_short_labels_alone() {
-        assert_eq!(truncate_badge_label("main"), "main");
-    }
-
-    #[test]
-    fn truncate_badge_label_elides_long_labels() {
-        // Unbounded labels would push the Pull/Push controls off the right edge.
-        let long = "feature/PROJ-1234-refactor-the-entire-rendering-pipeline";
-        let out = truncate_badge_label(long);
-        assert!(out.ends_with('\u{2026}'), "expected an ellipsis, got {out}");
-        assert_eq!(out.chars().count(), BADGE_LABEL_MAX_CHARS + 1);
-    }
-
-    #[test]
-    fn truncate_badge_label_counts_characters_not_bytes() {
-        // Multi-byte names must not be cut mid-character.
-        let label = "ä".repeat(BADGE_LABEL_MAX_CHARS + 5);
-        let out = truncate_badge_label(&label);
-        assert_eq!(out.chars().count(), BADGE_LABEL_MAX_CHARS + 1);
     }
 
     #[test]

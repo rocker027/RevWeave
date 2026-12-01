@@ -549,25 +549,66 @@ mod badges {
     }
 
     #[gpui::test]
-    fn branch_badge_uses_available_width_for_the_name_suffix(cx: &mut gpui::TestAppContext) {
-        let widths_for = |cx: &mut gpui::TestAppContext, name: &str| {
+    fn picker_badges_grow_with_the_name_and_stop_at_the_scaled_maximum(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let widths_for = |cx: &mut gpui::TestAppContext, name: &str, zoom: u32| {
             let repo_id = RepoId(1);
-            let (_, cx) = draw_with_repo(cx, repo_tracking_branch(repo_id, name), repo_id);
+            let path = Path::new("/tmp").join(name);
+            let mut repo = opening_repo_state(repo_id, &path);
+            repo.head_branch = Loadable::Ready(name.to_string());
+            let (view, cx) = draw_with_repo(cx, repo, repo_id);
+            crate::view::panels::tests::set_ui_scale_percent_for_test(cx, &view, zoom);
             cx.simulate_resize(gpui::size(px(1800.0), px(560.0)));
             redraw(cx);
-            cx.debug_bounds("branch_badge")
-                .expect("branch badge")
-                .size
-                .width
+            let worktree = cx.debug_bounds("worktree_badge").unwrap();
+            let branch = cx.debug_bounds("branch_badge").unwrap();
+            let pull = cx.debug_bounds("pull").unwrap();
+            let terminal = cx.debug_bounds("terminal").unwrap();
+            assert!(worktree.right() <= branch.left() && branch.right() <= pull.left());
+            assert!(pull.right() <= terminal.left() && terminal.right() <= px(1800.0));
+            [worktree.size.width, branch.size.width]
         };
-        // The prefix is already longer than the previous 28-character limit.
-        let prefix = "release/mobile-worktree-update";
-        let short = widths_for(cx, prefix);
-        let long = widths_for(cx, &format!("{prefix}-signing-and-provisioning"));
+        let short = widths_for(cx, "dev", 100);
+        let medium = widths_for(cx, "release-mobile-worktree-update", 100);
+        let long_name = "worktree-release-".repeat(10);
+        for (zoom, limit) in [(100, 360.0), (90, 324.0)] {
+            let long = widths_for(cx, &long_name, zoom);
+            for width in long {
+                assert!((width - px(limit)).abs() <= px(1.0), "{zoom}%: {width:?}");
+            }
+        }
+        for (short, medium) in short.into_iter().zip(medium) {
+            assert!(
+                short < medium && medium < px(360.0),
+                "{short:?}, {medium:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn worktree_badge_shows_the_full_name_in_a_split_screen_window(cx: &mut gpui::TestAppContext) {
+        let repo_id = RepoId(1);
+        let mut repo = opening_repo_state(repo_id, Path::new("/tmp/orca-worktree-test"));
+        repo.head_branch = Loadable::Ready("main".into());
+        let (view, cx) = draw_with_repo(cx, repo, repo_id);
+        crate::view::panels::tests::set_ui_scale_percent_for_test(cx, &view, 90);
+
+        // Compare against the natural width with the same typeface, zoom and icons.
+        cx.simulate_resize(gpui::size(px(1800.0), px(560.0)));
+        redraw(cx);
+        let full_width = cx.debug_bounds("worktree_badge").unwrap().size.width;
+
+        cx.simulate_resize(gpui::size(px(820.0), px(560.0)));
+        redraw(cx);
+        let worktree = cx.debug_bounds("worktree_badge").unwrap();
+        let branch = cx.debug_bounds("branch_badge").unwrap();
+        let pull = cx.debug_bounds("pull").unwrap();
         assert!(
-            long > short + px(100.0),
-            "a longer branch should show its suffix when space is available: {short:?}, {long:?}"
+            worktree.size.width + px(1.0) >= full_width,
+            "orca-worktree-test should fit at 90% zoom: {worktree:?}, full width {full_width:?}"
         );
+        assert!(worktree.right() <= branch.left() && branch.right() <= pull.left());
     }
 
     #[gpui::test]
