@@ -172,6 +172,51 @@ fn sample_run(
 }
 
 #[gpui::test]
+fn setup_initializes_after_worktrees_load_without_reopening(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let mut loading = repo_with_worktrees(repo_id);
+    loading.worktrees = Loadable::Loading;
+    let (view, cx) = open_view(cx, app_state_with_repo(loading, repo_id));
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![PathBuf::from(FEAT_A_WT)],
+                target: Some("main".to_string()),
+                mode: Some(FinishMode::RebaseOnto),
+            },
+        ),
+    );
+    cx.update(|_, app| {
+        assert!(
+            view.read(app)
+                .popover_host
+                .read(app)
+                .worktree_finish_setup
+                .is_none()
+        );
+        view.update(app, |this, cx| {
+            push_test_state(
+                this,
+                app_state_with_repo(repo_with_worktrees(repo_id), repo_id),
+                cx,
+            );
+        });
+    });
+    redraw(cx);
+    cx.update(|_, app| {
+        let host = view.read(app).popover_host.read(app);
+        let draft = host.worktree_finish_setup.as_ref().unwrap();
+        assert_eq!(draft.target_branch, "main");
+        assert_eq!(draft.mode, FinishMode::RebaseOnto);
+        assert_eq!(draft.selected_requests().len(), 1);
+        assert_eq!(draft.selected_requests()[0].path, Path::new(FEAT_A_WT));
+    });
+}
+
+#[gpui::test]
 fn t_u1_u2_u3_setup_defaults_unchecked_and_renders_mode_and_summary(cx: &mut gpui::TestAppContext) {
     let repo_id = RepoId(1);
     let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
@@ -276,6 +321,7 @@ fn t_u6_queue_panel_and_action_bar_banner_show_state_specific_controls(
                 drift: DriftKind::AdoptCommit {
                     before_head: CommitId("1111111111111111111111111111111111111111".into()),
                     after_head: CommitId("3333333333333333333333333333333333333333".into()),
+                    rebased_range: None,
                     snapshot: FinishSnapshot::default(),
                 },
             },

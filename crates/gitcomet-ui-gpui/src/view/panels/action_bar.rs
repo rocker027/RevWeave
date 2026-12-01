@@ -105,14 +105,10 @@ fn secondary_action_label(
     }
 }
 
-/// What the toolbar Pop button would restore: the newest stash
-/// (`stash@{0}`), or why there is nothing it can pop. The list only shapes
-/// the tooltip: it loads with the sidebar, and `stash@{0}` is the newest
-/// stash whether or not the list has loaded, so only a loaded empty list
-/// disables the button.
+/// Another worktree can change stash@{0} after the sidebar last refreshed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum StashPopTarget {
-    Ready { index: usize, tooltip: String },
+    Newest(&'static str),
     Unavailable(&'static str),
 }
 
@@ -127,30 +123,13 @@ fn stash_pop_target(repo: Option<&RepoState>, language: Language) -> StashPopTar
             "這項操作需要工作樹。",
         ));
     }
-    let Loadable::Ready(stashes) = &repo.stashes else {
-        return StashPopTarget::Ready {
-            index: 0,
-            tooltip: language
-                .text("Pop the newest stash", "取出最新一筆貯藏")
-                .to_string(),
-        };
-    };
-    match stashes.iter().min_by_key(|entry| entry.index) {
-        Some(entry) => {
-            let reference = format!("stash@{{{}}}", entry.index);
-            let pop = language.text("Pop", "取出");
-            let tooltip = if entry.message.is_empty() {
-                format!("{pop} {reference}")
-            } else {
-                format!("{pop} {reference}: {}", entry.message)
-            };
-            StashPopTarget::Ready {
-                index: entry.index,
-                tooltip,
-            }
-        }
-        None => empty,
+    if matches!(&repo.stashes, Loadable::Ready(stashes) if stashes.is_empty()) {
+        return empty;
     }
+    StashPopTarget::Newest(language.text(
+        "Pop the newest stash at execution time",
+        "取出執行時最新一筆貯藏",
+    ))
 }
 
 pub(in super::super) fn action_bar_height<C>(cx: &mut C) -> Pixels
@@ -1580,17 +1559,17 @@ impl BarItemOwner for ActionBarView {
                 })
                 .gitcomet_tooltip(theme, target_tooltip(stash_help));
 
-            let (pop_index, pop_help) = match stash_pop_target(repo, language) {
-                StashPopTarget::Ready { index, tooltip } => (Some(index), tooltip),
-                StashPopTarget::Unavailable(reason) => (None, reason.to_owned()),
+            let (has_stash_target, pop_help) = match stash_pop_target(repo, language) {
+                StashPopTarget::Newest(help) => (true, help),
+                StashPopTarget::Unavailable(reason) => (false, reason),
             };
             let repo_id = self.active_repo_id();
-            let can_pop = pop_index.is_some() && repo_id.is_some() && !busy;
+            let can_pop = has_stash_target && repo_id.is_some() && !busy;
             // A linked worktree can add a stash after this tab last read the list.
             let can_choose_stash = !is_bare
                 && !busy
                 && repo.is_some_and(|repo| matches!(repo.open, Loadable::Ready(())));
-            let pop_tooltip = target_tooltip(if busy { busy_text } else { &pop_help });
+            let pop_tooltip = target_tooltip(if busy { busy_text } else { pop_help });
             let menu_tooltip = if can_choose_stash {
                 target_tooltip(
                     language.text("Choose a stash to apply or pop", "選擇要套用或取出的貯藏"),
@@ -1621,13 +1600,13 @@ impl BarItemOwner for ActionBarView {
                             if e.click_count() > 1 || this.selected_stash_worktree().is_some() {
                                 return;
                             }
-                            if let (Some(repo_id), Some(index)) = (repo_id, pop_index)
+                            if let Some(repo_id) = repo_id
+                                && can_pop
                                 && this.active_repo().is_some_and(|repo| {
                                     repo.id == repo_id && repo.local_actions_in_flight == 0
                                 })
                             {
-                                this.store.dispatch(Msg::PopStash { repo_id, index });
-                                this.store.dispatch(Msg::LoadStashes { repo_id });
+                                this.store.dispatch(Msg::PopStash { repo_id, index: 0 });
                                 cx.notify();
                             }
                         })
@@ -2221,17 +2200,14 @@ mod tests {
     }
 
     #[test]
-    fn stash_pop_targets_the_newest_stash() {
+    fn stash_pop_tooltip_is_independent_of_cached_entries() {
         let repo = repo_with_stashes(Loadable::Ready(Arc::new(vec![
             stash_entry(1, "older"),
-            stash_entry(0, "WIP on main"),
+            stash_entry(3, "cached WIP on main"),
         ])));
         assert_eq!(
             stash_pop_target(Some(&repo), Language::English),
-            StashPopTarget::Ready {
-                index: 0,
-                tooltip: "Pop stash@{0}: WIP on main".to_string(),
-            }
+            StashPopTarget::Newest("Pop the newest stash at execution time")
         );
     }
 
@@ -2251,10 +2227,7 @@ mod tests {
             let repo = repo_with_stashes(unloaded);
             assert_eq!(
                 stash_pop_target(Some(&repo), Language::English),
-                StashPopTarget::Ready {
-                    index: 0,
-                    tooltip: "Pop the newest stash".to_string(),
-                }
+                StashPopTarget::Newest("Pop the newest stash at execution time")
             );
         }
         let mut bare = repo_with_stashes(Loadable::Ready(Arc::new(vec![stash_entry(0, "WIP")])));

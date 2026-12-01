@@ -88,6 +88,35 @@ impl SetupDraft {
     }
 }
 
+/// Populate an open setup dialog once its initial worktree list arrives.
+pub(super) fn sync_pending_setup(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>) {
+    if this.worktree_finish_setup.is_some() {
+        return;
+    }
+    let Some(PopoverKind::Repo {
+        repo_id,
+        kind:
+            RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup {
+                preselected,
+                target,
+                mode,
+            }),
+    }) = this.popover.as_ref()
+    else {
+        return;
+    };
+    if this
+        .state
+        .repos
+        .iter()
+        .any(|repo| repo.id == *repo_id && repo.worktrees.ready().is_some())
+    {
+        let (id, paths, target, mode) = (*repo_id, preselected.clone(), target.clone(), *mode);
+        prepare_setup_draft(this, id, &paths, target, mode, cx);
+        cx.notify();
+    }
+}
+
 pub(super) fn prepare_setup_draft(
     this: &mut PopoverHost,
     repo_id: RepoId,
@@ -119,9 +148,12 @@ pub(super) fn prepare_setup_draft(
         .filter(|b| !b.is_empty() && b.as_str() != "HEAD")
         .cloned();
 
-    let worktrees = match &repo.worktrees {
-        Loadable::Ready(list) => list.as_ref().clone(),
-        _ => Vec::new(),
+    let Loadable::Ready(worktrees) = &repo.worktrees else {
+        this.worktree_finish_setup = None;
+        if !matches!(repo.worktrees, Loadable::Loading) {
+            this.store.dispatch(Msg::LoadWorktrees { repo_id });
+        }
+        return;
     };
 
     let preselected_branch = worktrees.iter().find_map(|wt| {
@@ -319,11 +351,8 @@ pub(super) fn panel(
     let language = Language::current(cx);
     let scaled_px = super::popover_scaled_px_fn(cx);
 
-    let local_branches: Vec<String> = this
-        .state
-        .repos
-        .iter()
-        .find(|r| r.id == repo_id)
+    let repo = this.state.repos.iter().find(|r| r.id == repo_id);
+    let local_branches: Vec<String> = repo
         .and_then(|r| r.branches.ready())
         .map(|list| list.iter().map(|b| b.name.clone()).collect())
         .unwrap_or_default();
@@ -340,10 +369,18 @@ pub(super) fn panel(
             .child(super::popover_rule(theme))
             .child(super::popover_detail(
                 theme,
-                language.text(
-                    "No repository is available for worktree finish.",
-                    "目前沒有可用的儲存庫可進行工作樹收尾。",
-                ),
+                match repo.map(|r| &r.worktrees) {
+                    Some(Loadable::Error(error)) => error.to_string(),
+                    Some(_) => language
+                        .text("Loading worktrees…", "正在載入工作樹…")
+                        .to_string(),
+                    None => language
+                        .text(
+                            "No repository is available for worktree finish.",
+                            "目前沒有可用的儲存庫可進行工作樹收尾。",
+                        )
+                        .to_string(),
+                },
             ));
     };
 

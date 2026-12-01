@@ -75,6 +75,21 @@ impl OrcaCliDispatcher {
             .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
     }
 
+    fn session_inventory(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Value> {
+        let args = [
+            "agent".into(),
+            "list".into(),
+            "--worktree".into(),
+            format!("path:{}", workspace.display()),
+            "--json".into(),
+        ];
+        self.run_json(&args, Some(cancellation))
+    }
+
     fn resolve_executable(&self) -> Option<PathBuf> {
         if let Some(path) = &self.override_executable {
             return path.is_file().then(|| path.clone());
@@ -244,16 +259,21 @@ impl AgentDispatcher for OrcaCliDispatcher {
         workspace: &Path,
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentSession>> {
-        let selector = format!("path:{}", workspace.display());
-        let args = vec![
-            "agent".to_string(),
-            "list".to_string(),
-            "--worktree".to_string(),
-            selector,
-            "--json".to_string(),
-        ];
-        let json = self.run_json(&args, Some(cancellation))?;
-        Ok(parse_agent_sessions(&json))
+        Ok(parse_agent_sessions(
+            &self.session_inventory(workspace, cancellation)?,
+        ))
+    }
+
+    fn sessions_for_cleanup(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AgentSession>> {
+        let json = self
+            .for_local_repair()
+            .with_timeout(std::time::Duration::from_secs(5))
+            .session_inventory(workspace, cancellation)?;
+        complete_cleanup_sessions(&json)
     }
 }
 
@@ -465,6 +485,35 @@ pub(crate) fn parse_agent_launch(json: &Value) -> AgentLaunch {
     }
 }
 
+fn complete_cleanup_sessions(json: &Value) -> Result<Vec<AgentSession>> {
+    let incomplete = || {
+        Error::new(ErrorKind::Backend(
+            "Orca returned an incomplete worktree session inventory.".into(),
+        ))
+    };
+    let result = json.get("result").ok_or_else(incomplete)?;
+    if result
+        .get("truncated")
+        .is_some_and(|flag| flag.as_bool() != Some(false))
+    {
+        return Err(incomplete());
+    }
+    let rows = result
+        .get("agents")
+        .unwrap_or(result)
+        .as_array()
+        .ok_or_else(incomplete)?;
+    let sessions = parse_agent_sessions(json);
+    if sessions.len() != rows.len()
+        || sessions
+            .iter()
+            .any(|s| matches!(s.state, AgentSessionState::Unknown(_)))
+    {
+        return Err(incomplete());
+    }
+    Ok(sessions)
+}
+
 pub(crate) fn parse_agent_sessions(json: &Value) -> Vec<AgentSession> {
     let list = json
         .get("result")
@@ -530,6 +579,35 @@ pub(crate) fn parse_agent_sessions(json: &Value) -> Vec<AgentSession> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_requires_a_complete_worktree_session_inventory() {
+        use serde_json::json;
+        for result in [
+            json!({"agents": [], "truncated": true}),
+            json!({"agents": [{"kind":"terminal", "state":"working", "orcaSessionId": null}]}),
+            json!({"agents": [{"sessionId": "a", "state":"unrecognized"}]}),
+            json!({"agents": [{"sessionId": "a"}]}),
+            json!({"agents": null}),
+        ] {
+            assert!(
+                complete_cleanup_sessions(&json!({"result": result})).is_err(),
+                "{result}"
+            );
+        }
+        for result in [json!({"agents":[]}), json!([])] {
+            assert!(
+                complete_cleanup_sessions(&json!({"result": result}))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let result = json!({"result":{"agents":[{"sessionId":"s","state":"working"}]}});
+        assert_eq!(
+            complete_cleanup_sessions(&result).unwrap()[0].state,
+            AgentSessionState::Working
+        );
+    }
 
     #[test]
     fn parses_installed_launch_and_truncates_untrusted_assistant_message() {

@@ -104,6 +104,32 @@ fn extensions_list_terminal_tabs_and_bring_one_to_the_front(cx: &mut gpui::TestA
     });
 }
 
+#[gpui::test]
+fn worktree_cleanup_observes_each_connected_terminal_tab_launch_directory(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, _host, cx) = window_with_two_repositories(cx);
+    cx.update(|_window, app| {
+        view.update(app, |this, cx| {
+            let mut session =
+                test_terminal_session(vec![(10, None), (11, None), (12, None)], 0, cx);
+            session.instances[0].launch_cwd = PathBuf::from("/tmp/linked/src");
+            session.instances[1].launch_cwd = PathBuf::from("/tmp/other");
+            session.instances[2].launch_cwd = PathBuf::from("/tmp/closed");
+            session.instances[2].connected = false;
+            this.terminal_sessions.insert(RepoId(1), session);
+            this.terminal_sessions_changed(cx);
+            assert_eq!(
+                this.store.running_terminal_paths(),
+                [
+                    PathBuf::from("/tmp/linked/src"),
+                    PathBuf::from("/tmp/other")
+                ]
+            );
+        });
+    });
+}
+
 /// Tabs follow the window's repository order as it is now, not as it was
 /// when they opened.
 #[gpui::test]

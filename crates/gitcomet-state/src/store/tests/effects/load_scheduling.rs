@@ -2585,6 +2585,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
             Effect::DiscardWorktreeChangesPaths {
                 repo_id,
                 paths: vec![PathBuf::from("b.txt"), PathBuf::from("a.txt")],
+                unstaged_only: false,
             },
             1,
         ),

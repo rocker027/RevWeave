@@ -85,7 +85,7 @@ pub(super) fn model(
     // of the remote-tracking ref's destination, which can be renamed by a
     // custom fetch refspec.
     let action_reference = match section {
-        BranchSection::Local => name.clone(),
+        BranchSection::Local => format!("refs/heads/{name}"),
         BranchSection::Remote => branch_commit_id
             .as_ref()
             .map(|id| id.as_ref().to_string())

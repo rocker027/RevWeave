@@ -293,10 +293,10 @@ pub(in super::super) fn drop_items(
 }
 
 /// The exact reference Git actions use for `target`, as the branch menu
-/// resolves it: the name for a local branch, the loaded tip for a remote one.
+/// resolves it: the fully qualified local branch, the loaded tip for a remote one.
 fn action_reference(repo: Option<&RepoState>, target: &BranchMenuTarget) -> String {
     match target {
-        BranchMenuTarget::Local { name } => name.clone(),
+        BranchMenuTarget::Local { name } => format!("refs/heads/{name}"),
         BranchMenuTarget::Remote { remote, branch } => repo
             .and_then(|repo| repo.remote_branches.ready())
             .and_then(|branches| {
@@ -383,7 +383,7 @@ mod tests {
     fn end(target: &BranchMenuTarget) -> BranchDropEnd<'_> {
         BranchDropEnd {
             target,
-            reference: target.display_name(),
+            reference: action_reference(None, target),
         }
     }
 
@@ -437,7 +437,7 @@ mod tests {
         assert!(items.iter().any(|item| matches!(
             item,
             ContextMenuItem::Entry { action, .. }
-                if matches!(action.as_ref(), ContextMenuAction::MergeRef { reference, .. } if reference == "feature")
+                if matches!(action.as_ref(), ContextMenuAction::MergeRef { reference, .. } if reference == "refs/heads/feature")
         )));
     }
 

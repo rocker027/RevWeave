@@ -2071,7 +2071,7 @@ fn stash_effect_requests_stash_reload_on_success() {
 }
 
 #[test]
-fn pop_stash_effect_applies_and_drops_then_requests_stash_reload() {
+fn pop_stash_effect_runs_one_pop_then_requests_stash_reload() {
     use std::sync::Mutex;
 
     struct RecordingRepo {
@@ -2162,6 +2162,10 @@ fn pop_stash_effect_applies_and_drops_then_requests_stash_reload() {
         }
         fn stash_apply(&self, index: usize) -> Result<()> {
             self.calls.lock().unwrap().push(format!("apply {index}"));
+            Ok(())
+        }
+        fn stash_pop(&self, index: usize) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("pop {index}"));
             Ok(())
         }
         fn stash_drop(&self, index: usize) -> Result<()> {
@@ -2258,22 +2262,19 @@ fn pop_stash_effect_applies_and_drops_then_requests_stash_reload() {
         "expected pop stash effect to request stash reload"
     );
     assert!(saw_finished, "expected pop stash effect to complete");
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec!["apply 3".to_string(), "drop 3".to_string()]
-    );
+    assert_eq!(*calls.lock().unwrap(), ["pop 3"]);
 }
 
 #[test]
-fn pop_stash_effect_propagates_apply_error_without_drop_or_reload() {
+fn pop_stash_effect_propagates_pop_error_and_refreshes_without_a_second_drop() {
     use std::sync::Mutex;
 
-    struct FailingApplyRepo {
+    struct FailingPopRepo {
         spec: RepoSpec,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
-    impl GitRepository for FailingApplyRepo {
+    impl GitRepository for FailingPopRepo {
         fn spec(&self) -> &RepoSpec {
             &self.spec
         }
@@ -2356,7 +2357,11 @@ fn pop_stash_effect_propagates_apply_error_without_drop_or_reload() {
         }
         fn stash_apply(&self, index: usize) -> Result<()> {
             self.calls.lock().unwrap().push(format!("apply {index}"));
-            Err(Error::new(ErrorKind::Backend("apply failed".to_string())))
+            Ok(())
+        }
+        fn stash_pop(&self, index: usize) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("pop {index}"));
+            Err(Error::new(ErrorKind::Backend("pop failed".to_string())))
         }
         fn stash_drop(&self, index: usize) -> Result<()> {
             self.calls.lock().unwrap().push(format!("drop {index}"));
@@ -2397,7 +2402,7 @@ fn pop_stash_effect_propagates_apply_error_without_drop_or_reload() {
     }
 
     let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let repo: Arc<FailingApplyRepo> = Arc::new(FailingApplyRepo {
+    let repo: Arc<FailingPopRepo> = Arc::new(FailingPopRepo {
         spec: RepoSpec {
             workdir: PathBuf::from("/tmp/repo"),
         },
@@ -2447,14 +2452,14 @@ fn pop_stash_effect_propagates_apply_error_without_drop_or_reload() {
     }
 
     assert!(
-        !saw_load_stashes,
-        "pop stash apply failure should not request stash reload"
+        saw_load_stashes,
+        "pop failure should refresh the current stash list"
     );
     assert!(
         saw_finished_err,
-        "expected pop stash effect to emit apply error completion"
+        "expected pop stash effect to report the backend error"
     );
-    assert_eq!(*calls.lock().unwrap(), vec!["apply 7".to_string()]);
+    assert_eq!(*calls.lock().unwrap(), ["pop 7"]);
 }
 
 #[test]

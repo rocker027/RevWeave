@@ -18,6 +18,8 @@ Worktree Finish lets you integrate one or more feature/issue worktrees into a si
 
 Both per-source checkboxes (**Squash** and **Remove folder after finish**) default to unchecked.
 
+For a merge, the preview identifies ignored files in the target checkout that incoming changes would overwrite. RevWeave checks again before merging. Move the reported local file aside before retrying.
+
 ## Target host & temporary worktrees
 
 - **Merge into** runs in the open tab if the target branch is checked out there, otherwise in the linked worktree where it is checked out.
@@ -32,7 +34,7 @@ Both per-source checkboxes (**Squash** and **Remove folder after finish**) defau
 - Users may resolve conflicts manually in a tab or dispatch a dynamically discovered Orca agent (`orca agent installed` / `orca agent launch` / `orca agent list`, resolved via `ORCA_CLI_COMMAND` or `PATH` with argument arrays and never shell concatenation) in the exact conflict site worktree (target host for Merge, source worktree for Rebase). Launches are non-reentrant while in flight, and uncertain/missing launch receipts block duplicate launches.
 - **Agent completion is never treated as Git completion.** RevWeave always re-snapshots the conflict worktree and reconciles against the pre-step HEAD snapshot:
   - Conflicts cleared, operation still active → **Awaiting review** (never auto-committed on `rerere.autoUpdate`).
-  - External or agent commit matching expected shape → **Adopt commit** or **Rollback** (never double-commits).
+  - External or agent commit matching expected shape → **Adopt commit** or **Rollback**. Rollback checks that HEAD still matches the reviewed commit and that restoring the old tree would preserve local work. After a successful rollback you can retry or skip the item. Adopting an externally completed rebase still performs a requested squash when several commits remain.
   - External abort back to pre-step HEAD → **Aborted** (requeueable, never misclassified as "nothing new").
   - Source or target HEAD moved → **Refresh preview** re-runs preview and requires a fresh confirmation with the new fingerprint before any write executes.
   - Unexpected HEAD, branch switch (even at the same SHA), or dirty state → **Paused** with cleanup cancelled for that source.
@@ -40,9 +42,12 @@ Both per-source checkboxes (**Squash** and **Remove folder after finish**) defau
 ## Batch-end cleanup
 
 - Cleanup runs only at the end of the batch, only for verified completed items where **Remove folder** was checked, and **never** passes `--force` or deletes local branches.
-- Before removing any folder, RevWeave re-verifies (including inside the repository mutation gate): `common_dir` identity, not primary/bare, HEAD matches completion snapshot, branch unchanged and not detached, completely clean (no staged/unstaged/untracked changes), no in-progress Git operation, not locked, no initialized submodules, Git-ignored paths and contents match the preview SHA-256 fingerprint (keeping the folder whenever ignored files changed or cannot be reliably fingerprinted), no open RevWeave terminal in that worktree (updated live across terminal open/close), and no active or unverifiable known Orca agent session.
+- Before removing any folder, RevWeave re-verifies (including inside the repository mutation gate): `common_dir` identity, not primary/bare, HEAD matches completion snapshot, branch unchanged and not detached, completely clean (no staged/unstaged/untracked changes), no in-progress Git operation, not locked, no initialized submodules, Git-ignored paths and contents match the preview SHA-256 fingerprint (keeping the folder whenever ignored files changed or cannot be reliably fingerprinted), no connected RevWeave terminal launched in that worktree or a subdirectory, and no active or unverifiable known Orca agent session.
 - Any failed check keeps the folder intact and records the exact reason. Runs live in memory only and never auto-resume or auto-clean after an application restart.
+- Automatic removal also keeps a checkout with `assume-unchanged` or `skip-worktree` index entries, whose working contents Git status can hide. A temporary target containing ignored files is kept so you can inspect them at the reported path.
 
 ## Known limitations
+
+- RevWeave records each terminal tab’s launch directory. A later shell `cd` into a different worktree is invisible to cleanup. Close that terminal before removing the worktree.
 
 - **Finish protection only applies inside the window that started the run.** A running finish blocks conflicting operations (for example renaming a protected branch, or a fetch that would move it) in the RevWeave window where it was started. Each window keeps its own run state, so the same operations from another RevWeave window are not blocked, and neither are a terminal or other Git clients. Avoid changing the repository from elsewhere until the run finishes.

@@ -7,7 +7,7 @@ Usage: scripts/profiling/valgrind_cdp <run|on|off|open> [path] [binary arguments
 
 Commands:
   run [binary]    Run a binary under callgrind.
-                  Default: ./target/release-with-debug/gitcomet
+                  Default: ./target/release-with-debug/revweave
   on              Enable callgrind instrumentation.
   off             Disable callgrind instrumentation.
   open [outfile]  Open a callgrind output file in kcachegrind.
@@ -22,7 +22,7 @@ outfile="${CALLGRIND_OUT_FILE:-callgrind.out}"
 cmd="${1:-run}"
 case "$cmd" in
   run)
-    binary="${2:-${repo_root}/target/release-with-debug/gitcomet}"
+    binary="${2:-${repo_root}/target/release-with-debug/revweave}"
     if [[ $# -ge 2 ]]; then shift 2; else shift "$#"; fi
     valgrind \
       --tool=callgrind \

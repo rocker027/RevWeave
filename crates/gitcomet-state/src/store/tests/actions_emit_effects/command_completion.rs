@@ -779,12 +779,14 @@ fn additional_routing_messages_emit_effects_and_update_counters() {
         Msg::DiscardWorktreeChangesPaths {
             repo_id,
             paths: vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")],
+            unstaged_only: true,
         },
     );
     assert!(matches!(
         effects.as_slice(),
         [Effect::DiscardWorktreeChangesPaths {
             repo_id: RepoId(1),
+            unstaged_only: true,
             ..
         }]
     ));

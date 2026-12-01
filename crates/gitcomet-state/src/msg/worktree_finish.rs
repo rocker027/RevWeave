@@ -240,6 +240,7 @@ pub enum FinishStepAction {
         safety: AbortSafetyBaseline,
     },
     RollbackToHead {
+        expected_head: CommitId,
         head: CommitId,
     },
 }
@@ -326,11 +327,16 @@ pub enum WorktreeFinishEffect {
         expected_branch: String,
         expected_head: CommitId,
         expected_ignored_fingerprint: Option<IgnoredFilesFingerprint>,
+        require_orca: bool,
     },
     CleanupTempWorktree {
         run_id: WorktreeFinishRunId,
         origin_repo_id: RepoId,
         temp_path: PathBuf,
+        expected_common_dir: PathBuf,
+        expected_branch: String,
+        expected_head: CommitId,
+        require_orca: bool,
     },
 }
 

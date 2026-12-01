@@ -16,12 +16,10 @@ use gitcomet_core::auth::{ScopedStagedGitAuth, StagedGitAuth};
 use gitcomet_core::domain::CommitId;
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::path_utils::canonicalize_or_original;
-use gitcomet_core::services::{
-    CancellationToken, GitBackend, GitRepository, ResetMode, WorktreeCheckout,
-};
+use gitcomet_core::services::{CancellationToken, GitBackend, GitRepository, WorktreeCheckout};
 use gitcomet_core::worktree_finish::{
-    AgentDispatchAvailability, AgentDispatcher, FinishOperation, FinishSnapshot,
-    FinishStepCommandOutput, IgnoredFilesFingerprint, WorktreeEntryDigest,
+    AgentDispatchAvailability, AgentDispatcher, AgentSession, AgentSessionState, FinishOperation,
+    FinishSnapshot, FinishStepCommandOutput, IgnoredFilesFingerprint, WorktreeEntryDigest,
     default_squash_merge_message,
 };
 use std::collections::{HashMap, HashSet};
@@ -392,13 +390,7 @@ pub(super) fn schedule(
                 for (index, path) in items {
                     let snapshot = resolve_site_repo(&origin_repo, &open_tabs, &backend, &path)
                         .and_then(|repo| repo.finish_snapshot(&CancellationToken::new()));
-                    let active_sessions = if orca_available {
-                        dispatcher
-                            .sessions(&path, &CancellationToken::new())
-                            .map_err(|err| AgentCheckStatus::QueryFailed(err.to_string()))
-                    } else {
-                        Err(AgentCheckStatus::OrcaNotFound)
-                    };
+                    let active_sessions = cleanup_sessions(dispatcher.as_ref(), &avail, &path);
                     results.push(SourceCleanupCheckResult {
                         index,
                         snapshot,
@@ -429,6 +421,7 @@ pub(super) fn schedule(
             expected_branch,
             expected_head,
             expected_ignored_fingerprint,
+            require_orca,
         } => {
             let Some(origin_repo) = repos.repository(&origin_repo_id).cloned() else {
                 send_finish(
@@ -443,6 +436,7 @@ pub(super) fn schedule(
                 );
                 return;
             };
+            let dispatcher = Arc::clone(agent_dispatcher);
             let backend = Arc::clone(backend);
             let live_terminals = Arc::clone(&msg_tx.running_terminal_paths);
             executor.spawn(move || {
@@ -453,19 +447,6 @@ pub(super) fn schedule(
                     let _worktree = super::super::repair_gate::git(&path)?;
                     let _lease = origin_repo.acquire_operation_lease()?;
 
-                    // F9: re-check live built-in terminal occupancy right inside the mutation gate.
-                    let canonical_path = canonicalize_or_original(path.clone());
-                    let terminal_in_use = live_terminals
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .iter()
-                        .any(|p| canonicalize_or_original(p.clone()) == canonical_path);
-                    if terminal_in_use {
-                        return Err(Error::new(ErrorKind::Backend(
-                            "A built-in terminal is still running in this worktree.".to_string(),
-                        )));
-                    }
-
                     // F1 + F2: verify common_dir, branch identity, and ignored file fingerprint inside the gate.
                     let target_repo = backend.open(&path)?;
                     if !expected_common_dir.as_os_str().is_empty()
@@ -475,33 +456,27 @@ pub(super) fn schedule(
                             "Worktree repository identity (common_dir) changed.".to_string(),
                         )));
                     }
-                    let snap = target_repo.finish_snapshot(&CancellationToken::new())?;
-                    if snap.detached || snap.branch.as_deref() != Some(expected_branch.as_str()) {
+                    let Some(expected_ignored @ IgnoredFilesFingerprint::Verified { .. }) =
+                        expected_ignored_fingerprint.as_ref()
+                    else {
                         return Err(Error::new(ErrorKind::Backend(
-                            "Worktree branch changed or detached before removal.".to_string(),
+                            "Git-ignored files were not verified during preview.".to_string(),
                         )));
-                    }
-                    match (&expected_ignored_fingerprint, &snap.ignored_fingerprint) {
-                        (
-                            Some(IgnoredFilesFingerprint::Verified {
-                                entry_count: exp_c,
-                                digest: exp_d,
-                            }),
-                            Some(IgnoredFilesFingerprint::Verified {
-                                entry_count: cur_c,
-                                digest: cur_d,
-                            }),
-                        ) if exp_c == cur_c && exp_d == cur_d => {}
-                        _ => {
-                            return Err(Error::new(ErrorKind::Backend(
-                                "Git-ignored files changed or could not be verified before removal."
-                                    .to_string(),
-                            )));
-                        }
-                    }
+                    };
 
+                    ensure_cleanup_site_unoccupied(
+                        &path,
+                        &live_terminals,
+                        dispatcher.as_ref(),
+                        require_orca,
+                    )?;
                     // Never uses `--force` and never deletes branches.
-                    origin_repo.remove_worktree_checked(&path, &expected_head)
+                    origin_repo.remove_worktree_checked(
+                        &path,
+                        &expected_head,
+                        &expected_branch,
+                        expected_ignored,
+                    )
                 })();
                 send_finish(
                     &msg_tx,
@@ -517,6 +492,10 @@ pub(super) fn schedule(
             run_id,
             origin_repo_id,
             temp_path,
+            expected_common_dir,
+            expected_branch,
+            expected_head,
+            require_orca,
         } => {
             let Some(origin_repo) = repos.repository(&origin_repo_id).cloned() else {
                 send_finish(
@@ -532,6 +511,8 @@ pub(super) fn schedule(
                 );
                 return;
             };
+            let dispatcher = Arc::clone(agent_dispatcher);
+            let live_terminals = Arc::clone(&msg_tx.running_terminal_paths);
             let backend = Arc::clone(backend);
             executor.spawn(move || {
                 let (removed, note) = (|| {
@@ -551,8 +532,15 @@ pub(super) fn schedule(
                         );
                     };
                     let Ok(temp_repo) = backend.open(&temp_path) else {
-                        return (true, None);
+                        return (false, Some(format!(
+                            "Could not verify the temporary worktree at {} before removal.", temp_path.display()
+                        )));
                     };
+                    if canonical_common_dir(temp_repo.as_ref()) != expected_common_dir {
+                        return (false, Some(format!(
+                            "Temporary worktree kept at {} because its repository changed.", temp_path.display()
+                        )));
+                    }
                     let Ok(snap) = temp_repo.finish_snapshot(&CancellationToken::new()) else {
                         return (
                             false,
@@ -564,6 +552,22 @@ pub(super) fn schedule(
                     };
                     if !snap.worktree_exists {
                         return (true, None);
+                    }
+                    if snap.is_primary_worktree || snap.is_bare || snap.locked || snap.detached
+                        || snap.has_initialized_submodules || snap.branch.as_deref() != Some(expected_branch.as_str())
+                        || snap.head.as_ref() != Some(&expected_head)
+                    {
+                        return (false, Some(format!(
+                            "Temporary worktree kept at {} because its identity or checkout changed.", temp_path.display()
+                        )));
+                    }
+                    // Nobody opted in to deleting ignored files in the temporary target.
+                    if snap.ignored_count != 0 || !matches!(snap.ignored_fingerprint,
+                        Some(IgnoredFilesFingerprint::Verified { entry_count: 0, .. }))
+                    {
+                        return (false, Some(format!(
+                            "Temporary worktree kept at {} because it may contain Git-ignored files.", temp_path.display()
+                        )));
                     }
                     if !snap.is_completely_clean()
                         || snap.operation != FinishOperation::None
@@ -577,7 +581,10 @@ pub(super) fn schedule(
                             )),
                         );
                     }
-                    match origin_repo.remove_worktree_with_output(&temp_path) {
+                    if let Err(err) = ensure_cleanup_site_unoccupied(&temp_path, &live_terminals, dispatcher.as_ref(), require_orca) {
+                        return (false, Some(format!("Temporary worktree kept at {}: {err}", temp_path.display())));
+                    }
+                    match origin_repo.remove_worktree_checked(&temp_path, &expected_head, &expected_branch, &IgnoredFilesFingerprint::empty_verified()) {
                         Ok(_) => (true, None),
                         Err(err) => (
                             false,
@@ -599,6 +606,49 @@ pub(super) fn schedule(
             });
         }
     }
+}
+
+fn cleanup_sessions(
+    dispatcher: &dyn AgentDispatcher,
+    availability: &AgentDispatchAvailability,
+    path: &Path,
+) -> Result<Vec<AgentSession>, AgentCheckStatus> {
+    match availability {
+        AgentDispatchAvailability::Available { .. } => dispatcher
+            .sessions_for_cleanup(path, &CancellationToken::new())
+            .map_err(|err| AgentCheckStatus::QueryFailed(err.to_string())),
+        AgentDispatchAvailability::NotFound => Err(AgentCheckStatus::OrcaNotFound),
+        AgentDispatchAvailability::Failed(err) => Err(AgentCheckStatus::QueryFailed(err.clone())),
+    }
+}
+
+fn ensure_cleanup_site_unoccupied(
+    path: &Path,
+    live_terminals: &RwLock<Vec<PathBuf>>,
+    dispatcher: &dyn AgentDispatcher,
+    require_orca: bool,
+) -> Result<(), Error> {
+    match cleanup_sessions(dispatcher, &dispatcher.availability(), path) {
+        Ok(sessions) if sessions.iter().all(|s| s.state == AgentSessionState::Done) => {}
+        Err(AgentCheckStatus::OrcaNotFound) if !require_orca => {}
+        _ => {
+            return Err(Error::new(ErrorKind::Backend(
+                "An Orca session is active or its occupancy could not be verified.".into(),
+            )));
+        }
+    }
+    let root = canonicalize_or_original(path.to_owned());
+    if live_terminals
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|cwd| canonicalize_or_original(cwd.clone()).starts_with(&root))
+    {
+        return Err(Error::new(ErrorKind::Backend(
+            "A built-in terminal is still running in this worktree.".into(),
+        )));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -705,7 +755,22 @@ fn run_load_preview(
         };
 
         let preview = match (&target_head, &locked_head) {
-            (Some(t), Some(s)) => origin_repo.integration_preview(t, s, &token),
+            (Some(t), Some(s)) => {
+                origin_repo
+                    .integration_preview(t, s, &token)
+                    .and_then(|preview| {
+                        if preview.ahead > 0
+                            && target_snapshot
+                                .as_ref()
+                                .is_some_and(|snap| snap.ignored_count > 0)
+                            && let Some(path) = target_host.path()
+                        {
+                            resolve_site_repo(&origin_repo, &open_tabs, &backend, path)?
+                                .check_merge_ignored_collisions(s)?;
+                        }
+                        Ok(preview)
+                    })
+            }
             _ => Err(Error::new(ErrorKind::Backend(
                 "Missing target or source commit for preview.".to_string(),
             ))),
@@ -1060,8 +1125,11 @@ fn run_step(
                 ))),
             }
         }
-        FinishStepAction::RollbackToHead { head } => site_repo
-            .reset_with_output(head.as_ref(), ResetMode::Hard)
+        FinishStepAction::RollbackToHead {
+            expected_head,
+            head,
+        } => site_repo
+            .rollback_to_head_checked(&expected_head, &head)
             .map(FinishStepCommandOutput::from_output),
     };
 

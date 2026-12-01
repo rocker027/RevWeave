@@ -1009,11 +1009,18 @@ pub(super) fn schedule_effect(
                 executor, repos, msg_tx, repo_id, path,
             );
         }
-        Effect::DiscardWorktreeChangesPaths { repo_id, paths } => {
-            repo_actions::schedule_discard_worktree_changes_paths(
-                executor, repos, msg_tx, repo_id, paths,
-            )
-        }
+        Effect::DiscardWorktreeChangesPaths {
+            repo_id,
+            paths,
+            unstaged_only,
+        } => repo_actions::schedule_discard_worktree_changes_paths(
+            executor,
+            repos,
+            msg_tx,
+            repo_id,
+            paths,
+            unstaged_only,
+        ),
         Effect::Commit {
             repo_id,
             request,

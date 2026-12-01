@@ -2189,7 +2189,14 @@ pub(super) fn open_real_store_and_preview(
     smol::channel::Receiver<StoreEvent>,
     WorktreeFinishRun,
 ) {
-    open_real_store_and_preview_onto(main, src, "main", mode, squash, remove_after, dispatcher)
+    let result =
+        open_real_store_and_preview_onto(main, src, "main", mode, squash, remove_after, dispatcher);
+    assert!(
+        result.2.can_confirm(),
+        "preview blockers: {:?}",
+        result.2.preview_blockers
+    );
+    result
 }
 
 fn open_real_store_and_preview_onto(
@@ -2234,12 +2241,37 @@ fn open_real_store_and_preview_onto(
     let run = wait_real_run(&store, |r| {
         matches!(r.phase, RunPhase::AwaitingConfirm { .. })
     });
+    (store, rx, run)
+}
+
+#[test]
+fn merge_preview_blocks_diverged_source_overwriting_ignored_file() {
+    let (_dir, main, src) = setup_real_finish_fixture(false);
+    std::fs::write(main.join("private.ignored"), "local").unwrap();
+    std::fs::write(src.join("private.ignored"), "incoming").unwrap();
+    run_git(&src, &["add", "-f", "private.ignored"]);
+    run_git(&src, &["commit", "-m", "track incoming file"]);
+    let (_store, _rx, run) = open_real_store_and_preview_onto(
+        &main,
+        &src,
+        "main",
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    assert!(!run.can_confirm());
     assert!(
-        run.can_confirm(),
-        "preview blockers: {:?}",
+        run.preview_blockers
+            .iter()
+            .any(|message| message.contains("private.ignored")),
+        "expected the colliding path in {:?}",
         run.preview_blockers
     );
-    (store, rx, run)
+    assert_eq!(
+        std::fs::read(main.join("private.ignored")).unwrap(),
+        b"local"
+    );
 }
 
 #[test]
@@ -3195,6 +3227,90 @@ fn f8_refresh_preview_after_target_and_source_moved_requires_second_confirmation
     assert!(main2.join("late_source.txt").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn cleanup_rechecks_orca_before_removing_a_source() {
+    use gitcomet_core::test_support::script::write_executable;
+    let (dir, main, src) = setup_real_finish_fixture(false);
+    let cli = dir.path().join("fixture-orca");
+    write_executable(
+        &cli,
+        r#"#!/bin/sh
+case "$2" in
+list)
+    if [ "$6" = --environment ]; then
+        marker="$(dirname "$0")/cleanup-checked"
+        if [ -f "$marker" ]; then
+            echo '{"ok":true,"result":{"agents":[{"sessionId":"late","state":"working"}]}}'
+            exit 0
+        fi
+        touch "$marker"
+    fi
+    echo '{"ok":true,"result":{"agents":[]}}';;
+*) exit 1;;
+esac
+"#,
+    );
+    let dispatcher = super::super::orca_dispatcher::OrcaCliDispatcher::with_executable(cli);
+    let (store, _rx, run) = open_real_store_and_preview(
+        &main,
+        &src,
+        FinishMode::MergeInto,
+        false,
+        true,
+        Arc::new(dispatcher),
+    );
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+    let done = wait_real_run(&store, |r| !r.is_active());
+    assert!(
+        matches!(&done.sources[0].cleanup, CleanupOutcome::Kept(CleanupBlocker::GitRefused(reason)) if reason.contains("Orca"))
+    );
+    assert!(src.is_dir());
+}
+
+#[test]
+fn cleanup_keeps_a_temporary_target_with_an_open_terminal() {
+    let (_dir, main, src) = setup_real_finish_fixture(false);
+    let target = format!("temp-terminal-{}", uuid::Uuid::new_v4());
+    run_git(&main, &["branch", &target]);
+    let (store, _rx, run) = open_real_store_and_preview_onto(
+        &main,
+        &src,
+        &target,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    let TargetHost::Temporary { path, .. } = run.target.host else {
+        unreachable!()
+    };
+    store.set_running_terminal_paths(vec![path.clone()]);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+    let done = wait_real_run(&store, |r| !r.is_active());
+    assert!(
+        done.temp_worktree_kept_note
+            .as_deref()
+            .is_some_and(|note| note.contains("terminal"))
+    );
+    assert!(path.is_dir());
+    run_git(&main, &["worktree", "remove", path.to_str().unwrap()]);
+}
+
 #[test]
 fn f9_live_terminal_opened_after_confirm_blocks_cleanup_on_real_repo() {
     let (_dir, main, src) = setup_real_finish_fixture(true);
@@ -3220,7 +3336,9 @@ fn f9_live_terminal_opened_after_confirm_blocks_cleanup_on_real_repo() {
     });
 
     // AFTER Confirm, user opens an embedded terminal in `src`!
-    store.set_running_terminal_paths(vec![src.clone()]);
+    let terminal_cwd = src.join("nested");
+    std::fs::create_dir(&terminal_cwd).unwrap();
+    store.set_running_terminal_paths(vec![terminal_cwd]);
 
     // Resolve conflict and continue -> cleanup must observe the live terminal and KEEP `src`.
     std::fs::write(main.join("base.txt"), "resolved\n").expect("resolve");
@@ -4163,4 +4281,260 @@ fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree
         remote_head
     );
     assert_eq!(git_stdout(&main, &["rev-parse", "release"]), release);
+}
+
+fn confirm_finish_preview(store: &AppStore, run: &WorktreeFinishRun) {
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        panic!("expected a preview");
+    };
+    assert!(run.can_confirm(), "{:?}", run.preview_blockers);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+}
+
+#[test]
+fn refreshed_temporary_target_keeps_ownership_and_new_ignored_files() {
+    let (dir, main, src) = setup_real_finish_fixture(false);
+    let branch = format!(
+        "release-{}",
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+    run_git(&main, &["branch", &branch]);
+    let (store, _rx, run) = open_real_store_and_preview_onto(
+        &main,
+        &src,
+        &branch,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    run_git(&src, &["commit", "--allow-empty", "-m", "advance source"]);
+    confirm_finish_preview(&store, &run);
+    let paused = wait_real_run(&store, |run| {
+        matches!(
+            run.sources[0].phase,
+            ItemPhase::NeedsDecision {
+                drift: DriftKind::SourceMoved { .. },
+                ..
+            }
+        )
+    });
+    let temp = paused.target.host.path().unwrap().to_path_buf();
+    std::fs::write(temp.join("scratch.ignored"), "keep me").unwrap();
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::ResolveDrift {
+        run_id: run.id,
+        choice: DriftResolution::RefreshPreview,
+    }));
+    let refreshed = wait_real_run(&store, |run| {
+        matches!(run.phase, RunPhase::AwaitingConfirm { .. })
+    });
+    assert_eq!(
+        refreshed.target.host,
+        TargetHost::Temporary {
+            path: temp.clone(),
+            created: true
+        }
+    );
+    confirm_finish_preview(&store, &refreshed);
+    let done = wait_real_run(&store, |run| !run.is_active());
+    assert!(
+        done.temp_worktree_kept_note
+            .as_deref()
+            .is_some_and(|note| note.contains("ignored"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.join("scratch.ignored")).unwrap(),
+        "keep me"
+    );
+    std::fs::remove_file(temp.join("scratch.ignored")).unwrap();
+    run_git(&main, &["worktree", "remove", temp.to_str().unwrap()]);
+}
+
+#[test]
+fn squash_after_source_moves_verifies_the_locked_tree() {
+    let (_dir, main, src) = setup_real_finish_fixture(false);
+    let (store, _rx, run) = open_real_store_and_preview(
+        &main,
+        &src,
+        FinishMode::MergeInto,
+        true,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    std::fs::write(src.join("later.txt"), "not in preview").unwrap();
+    run_git(&src, &["add", "later.txt"]);
+    run_git(&src, &["commit", "-m", "advance source"]);
+    confirm_finish_preview(&store, &run);
+    wait_real_run(&store, |run| {
+        matches!(
+            run.sources[0].phase,
+            ItemPhase::NeedsDecision {
+                drift: DriftKind::SourceMoved { .. },
+                ..
+            }
+        )
+    });
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::ResolveDrift {
+        run_id: run.id,
+        choice: DriftResolution::KeepLockedHead,
+    }));
+    let done = wait_real_run(&store, |run| !run.is_active());
+    assert!(matches!(
+        done.sources[0].phase,
+        ItemPhase::Done(ItemOutcome::Squashed {
+            content_verified: SquashContentCheck::Verified,
+            ..
+        })
+    ));
+    assert!(main.join("feature.txt").is_file());
+    assert!(!main.join("later.txt").exists());
+}
+
+#[test]
+fn externally_completed_rebase_still_squashes_multiple_commits() {
+    let (_dir, main, src) = setup_real_finish_fixture(true);
+    std::fs::write(src.join("second.txt"), "another commit").unwrap();
+    run_git(&src, &["add", "second.txt"]);
+    run_git(&src, &["commit", "-m", "second"]);
+    let (store, _rx, run) = open_real_store_and_preview(
+        &main,
+        &src,
+        FinishMode::RebaseOnto,
+        true,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    confirm_finish_preview(&store, &run);
+    wait_real_run(&store, |run| {
+        matches!(run.sources[0].phase, ItemPhase::PausedConflict { .. })
+    });
+    std::fs::write(src.join("base.txt"), "resolved").unwrap();
+    run_git(&src, &["add", "base.txt"]);
+    run_git(&src, &["-c", "core.editor=true", "rebase", "--continue"]);
+    assert_eq!(
+        git_stdout(&src, &["rev-list", "--count", "main..HEAD"]).trim(),
+        "2"
+    );
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Recheck {
+        run_id: run.id,
+    }));
+    wait_real_run(&store, |run| {
+        matches!(
+            run.sources[0].phase,
+            ItemPhase::NeedsDecision {
+                drift: DriftKind::AdoptCommit { .. },
+                ..
+            }
+        )
+    });
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::ResolveDrift {
+        run_id: run.id,
+        choice: DriftResolution::AdoptCommit,
+    }));
+    let done = wait_real_run(&store, |run| !run.is_active());
+    assert!(matches!(
+        done.sources[0].phase,
+        ItemPhase::Done(ItemOutcome::RebasedSquashed { .. })
+    ));
+    assert_eq!(
+        git_stdout(&src, &["rev-list", "--count", "main..HEAD"]).trim(),
+        "1"
+    );
+}
+
+#[test]
+fn rollback_uses_reviewed_head_and_returns_to_retry_decision() {
+    let (mut state, mut repos, ids, repo_id) = setup_state_with_repo(Path::new("/tmp/repo-main"));
+    let (run_id, _) = preview_and_confirm_single(
+        &mut state,
+        &mut repos,
+        &ids,
+        repo_id,
+        FinishMode::MergeInto,
+        false,
+        false,
+    );
+    let run = &mut state.worktree_finish_runs[0];
+    run.phase = RunPhase::Paused { current: 0 };
+    run.sources[0].phase = ItemPhase::NeedsDecision {
+        site: PathBuf::from("/tmp/repo-main"),
+        drift: DriftKind::AdoptCommit {
+            before_head: cid("target_0"),
+            after_head: cid("reviewed"),
+            rebased_range: None,
+            snapshot: clean_snap("main", "reviewed"),
+        },
+    };
+    let effects = step_reduce(
+        &mut state,
+        &mut repos,
+        &ids,
+        Msg::WorktreeFinish(WorktreeFinishMsg::ResolveDrift {
+            run_id,
+            choice: DriftResolution::RollbackToBeforeHead,
+        }),
+    );
+    let [
+        Effect::WorktreeFinish(WorktreeFinishEffect::RunStep {
+            guard,
+            step,
+            action,
+            ..
+        }),
+    ] = effects.as_slice()
+    else {
+        panic!("expected rollback effect")
+    };
+    assert_eq!(guard.expected_head, Some(cid("reviewed")));
+    assert!(guard.require_clean_tracked && guard.require_no_operation);
+    assert!(
+        matches!(action, crate::msg::FinishStepAction::RollbackToHead { expected_head, head }
+        if *expected_head == cid("reviewed") && *head == cid("target_0"))
+    );
+    step_reduce(
+        &mut state,
+        &mut repos,
+        &ids,
+        Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
+            WorktreeFinishInternalMsg::StepFinished {
+                run_id,
+                item: 0,
+                step: step.clone(),
+                before: clean_snap("main", "reviewed"),
+                after: Some(clean_snap("main", "target_0")),
+                precheck_violation: None,
+                command: Ok(FinishStepCommandOutput::from_output(
+                    CommandOutput::empty_success("rollback"),
+                )),
+                target_is_ancestor: None,
+                rebased_range: None,
+            },
+        ))),
+    );
+    assert!(matches!(
+        state.worktree_finish_runs[0].sources[0].phase,
+        ItemPhase::NeedsDecision {
+            drift: DriftKind::Aborted { .. },
+            ..
+        }
+    ));
+    let effects = step_reduce(
+        &mut state,
+        &mut repos,
+        &ids,
+        Msg::WorktreeFinish(WorktreeFinishMsg::ResolveDrift {
+            run_id,
+            choice: DriftResolution::RequeueItem,
+        }),
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::WorktreeFinish(
+            WorktreeFinishEffect::PreflightItem { .. }
+        )]
+    ));
 }

@@ -32,42 +32,107 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Reads the staged diff of `workdir`, asks the default Orca agent for a
-/// commit message with `template`, and returns the agent's reply.
-pub fn generate_commit_message(workdir: &Path, template: &str) -> Result<String, String> {
-    let diff = read_staged_diff(workdir)?;
-    let prompt = build_prompt(template, &diff);
-    OrcaCliDispatcher::new().request_commit_message(
+/// The exact pair of Git trees shown to the agent, including the base of an
+/// unborn branch. File names and status entries cannot distinguish two edits
+/// to the same staged file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedTrees {
+    base: String,
+    index: String,
+}
+
+fn git_output(workdir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    gitcomet_core::process::git_command()
+        .arg("-C")
+        .arg(workdir)
+        .args(args)
+        .output()
+        .map_err(|err| format!("git {}: {err}", args[0]))
+}
+
+fn git_text(workdir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = git_output(workdir, args)?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {}: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+impl StagedTrees {
+    pub fn read(workdir: &Path) -> Result<Self, String> {
+        let index = git_text(workdir, &["write-tree"])?.trim().to_owned();
+        let head = git_output(
+            workdir,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
+        )?;
+        let base = if head.status.success() {
+            String::from_utf8_lossy(&head.stdout).trim().to_owned()
+        } else if head.status.code() == Some(1) {
+            use gitcomet_core::domain::{CommitId, empty_tree_id_like};
+            empty_tree_id_like(&CommitId(index.as_str().into()))
+                .ok_or("Invalid Git tree ID")?
+                .to_string()
+        } else {
+            return Err(String::from_utf8_lossy(&head.stderr).trim().to_owned());
+        };
+        Ok(Self { base, index })
+    }
+
+    fn diff(&self, workdir: &Path) -> Result<String, String> {
+        let diff = git_text(
+            workdir,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                &self.base,
+                &self.index,
+                "--",
+            ],
+        )?;
+        if diff.trim().is_empty() {
+            return Err("沒有已暫存的變更。".to_string());
+        }
+        Ok(diff)
+    }
+
+    pub fn check_current(&self, workdir: &Path) -> Result<(), String> {
+        if *self == Self::read(workdir)? {
+            Ok(())
+        } else {
+            Err("已暫存的變更已更新，請重新產生提交訊息。".into())
+        }
+    }
+}
+
+/// Reads a frozen staged diff and verifies that the reply still describes it.
+pub fn generate_staged_commit_message(
+    workdir: &Path,
+    template: &str,
+) -> Result<(String, StagedTrees), String> {
+    let trees = StagedTrees::read(workdir)?;
+    let prompt = build_prompt(template, &trees.diff(workdir)?, &trees);
+    let message = OrcaCliDispatcher::new().request_commit_message(
         workdir,
         &prompt,
         COMMAND_TIMEOUT,
         POLL_INTERVAL,
-    )
+    )?;
+    trees.check_current(workdir)?;
+    Ok((message, trees))
 }
 
-fn read_staged_diff(workdir: &Path) -> Result<String, String> {
-    let output = gitcomet_core::process::git_command()
-        .arg("-C")
-        .arg(workdir)
-        .args(["diff", "--cached", "--no-color", "--no-ext-diff"])
-        .output()
-        .map_err(|err| format!("無法執行 git diff --cached：{err}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git diff --cached 失敗：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let diff = String::from_utf8_lossy(&output.stdout).into_owned();
-    if diff.trim().is_empty() {
-        return Err("沒有已暫存的變更。".to_string());
-    }
-    Ok(diff)
+pub fn generate_commit_message(workdir: &Path, template: &str) -> Result<String, String> {
+    generate_staged_commit_message(workdir, template).map(|(message, _)| message)
 }
 
 /// The template, the output instruction, then the staged diff, cut at
 /// [`MAX_DIFF_BYTES`] so the prompt stays within the argument size limit.
-pub(crate) fn build_prompt(template: &str, diff: &str) -> String {
+fn build_prompt(template: &str, diff: &str, trees: &StagedTrees) -> String {
     let template = match template.trim() {
         "" => DEFAULT_COMMIT_MESSAGE_PROMPT,
         template => template,
@@ -86,9 +151,10 @@ pub(crate) fn build_prompt(template: &str, diff: &str) -> String {
         "{template}\n\n{OUTPUT_INSTRUCTION}\n\n已暫存的變更（git diff --cached）：\n{diff}"
     );
     if truncated {
-        prompt.push_str(
-            "\n\n（差異過長已截斷。需要完整內容時，請在工作目錄執行 git diff --cached。）",
-        );
+        prompt.push_str(&format!(
+            "\n\n（差異過長已截斷。需要完整內容時，請在工作目錄執行 git diff {} {} --。）",
+            trees.base, trees.index
+        ));
     }
     prompt
 }
@@ -281,14 +347,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn staged_message_uses_frozen_trees_and_detects_external_edits_to_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        git_text(path, &["init", "-q"]).unwrap();
+        std::fs::write(path.join("file"), "one\n").unwrap();
+        git_text(path, &["add", "file"]).unwrap();
+        let source = StagedTrees::read(path).unwrap();
+        std::fs::write(path.join("file"), "two\n").unwrap();
+        source.check_current(path).unwrap();
+        git_text(path, &["add", "file"]).unwrap();
+        assert!(source.check_current(path).is_err());
+        let diff = source.diff(path).unwrap();
+        assert!(diff.contains("+one"));
+        assert!(!diff.contains("+two"));
+    }
+
+    #[test]
     fn build_prompt_falls_back_to_default_and_truncates_long_diffs() {
-        let prompt = build_prompt("  ", "diff --git a/x b/x");
+        let trees = StagedTrees {
+            base: "a".repeat(40),
+            index: "b".repeat(40),
+        };
+        let prompt = build_prompt("  ", "diff --git a/x b/x", &trees);
         assert!(prompt.starts_with(DEFAULT_COMMIT_MESSAGE_PROMPT));
         assert!(prompt.contains(OUTPUT_INSTRUCTION));
         assert!(prompt.ends_with("diff --git a/x b/x"));
 
         let long_diff = format!("a{}", "ж".repeat(MAX_DIFF_BYTES));
-        let prompt = build_prompt("自訂模板", &long_diff);
+        let prompt = build_prompt("自訂模板", &long_diff, &trees);
         assert!(prompt.starts_with("自訂模板"));
         assert!(prompt.contains("差異過長已截斷"));
         assert_eq!(

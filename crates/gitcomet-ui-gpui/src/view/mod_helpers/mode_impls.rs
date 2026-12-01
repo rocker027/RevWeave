@@ -1074,6 +1074,7 @@ pub(crate) fn canonicalize_path(path: std::path::PathBuf) -> std::path::PathBuf 
 /// A single terminal (one PTY + alacritty + rendered viewport). A repo can hold
 /// several of these as tabs.
 pub(crate) struct TerminalInstance {
+    pub(crate) launch_cwd: std::path::PathBuf,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) pty_sender: Option<gitcomet_ui_terminal::PtySender>,
     pub(crate) child_pid: Option<u32>,

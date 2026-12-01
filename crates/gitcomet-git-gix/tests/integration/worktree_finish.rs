@@ -1,7 +1,9 @@
 use crate::git_cli::{git_output, git_stdout, run_git};
 use gitcomet_core::domain::CommitId;
 use gitcomet_core::services::{CancellationToken, GitBackend, WorktreeCheckout};
-use gitcomet_core::worktree_finish::{FinishOperation, default_merge_branch_message};
+use gitcomet_core::worktree_finish::{
+    FinishOperation, IgnoredFilesFingerprint, default_merge_branch_message,
+};
 use gitcomet_git_gix::GixBackend;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,6 +38,272 @@ pub(crate) fn add_branch_worktree(main_repo: &Path, wt_path: &Path, branch: &str
         },
     )
     .expect("add branch worktree");
+}
+
+#[test]
+fn merge_and_squash_preserve_ignored_files_on_diverged_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    fs::write(main.join(".gitignore"), "local*\n").unwrap();
+    run_git(&main, &["add", ".gitignore"]);
+    run_git(&main, &["commit", "-m", "ignore local artifacts"]);
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    run_git(&main, &["commit", "--allow-empty", "-m", "diverged target"]);
+    fs::create_dir(topic.join("local-dir")).unwrap();
+    for name in ["local-file", "local-dir/child", "local-flat"] {
+        fs::write(topic.join(name), "tracked").unwrap();
+    }
+    run_git(&topic, &["add", "-f", "."]);
+    run_git(&topic, &["commit", "-m", "track incoming paths"]);
+    let repo = GixBackend.open(&main).unwrap();
+    let target = head_id(&main);
+    let source = head_id(&topic);
+    for path in ["local-file", "local-dir", "local-flat/child"] {
+        if let Some(parent) = main.join(path).parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(main.join(path), "private data").unwrap();
+        for result in [
+            repo.merge_commit_at(&source, "merge"),
+            repo.squash_merge_at(&source),
+        ] {
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(fs::read_to_string(main.join(path)).unwrap(), "private data");
+            assert_eq!(head_id(&main), target);
+            assert!(git_stdout(&main, &["diff", "--cached", "--name-only"]).is_empty());
+        }
+        fs::remove_file(main.join(path)).unwrap();
+        if path.contains('/') {
+            fs::remove_dir(main.join("local-flat")).unwrap();
+        }
+    }
+    fs::write(main.join("local-unrelated"), "keep").unwrap();
+    assert!(repo.merge_commit_at(&source, "merge").unwrap().succeeded);
+    assert_eq!(
+        fs::read_to_string(main.join("local-unrelated")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn merge_preflight_includes_files_git_relocates_on_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    fs::write(main.join(".gitignore"), "*~HEAD*\n").unwrap();
+    fs::write(main.join("slot"), "base").unwrap();
+    run_git(&main, &["add", "."]);
+    run_git(&main, &["commit", "-m", "add slot"]);
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    run_git(&topic, &["rm", "slot"]);
+    fs::create_dir(topic.join("slot")).unwrap();
+    fs::write(topic.join("slot/child"), "topic").unwrap();
+    run_git(&topic, &["add", "slot"]);
+    run_git(&topic, &["commit", "-m", "replace file with directory"]);
+    fs::write(main.join("slot"), "target edit").unwrap();
+    run_git(&main, &["commit", "-am", "modify file"]);
+    fs::write(main.join("slot~HEAD"), "ignored local data").unwrap();
+    let opened = GixBackend.open(&main).unwrap();
+    let source = head_id(&topic);
+    assert!(opened.check_merge_ignored_collisions(&source).is_err());
+    assert!(opened.merge_commit_at(&source, "merge").is_err());
+    assert_eq!(
+        fs::read_to_string(main.join("slot~HEAD")).unwrap(),
+        "ignored local data"
+    );
+    assert!(git_stdout(&main, &["ls-files", "-u"]).is_empty());
+}
+
+#[test]
+fn checked_cleanup_and_rollback_preserve_hidden_tracked_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    let target = head_id(&topic);
+    fs::write(topic.join("base.txt"), "commit after review").unwrap();
+    run_git(&topic, &["commit", "-am", "after"]);
+    let head = head_id(&topic);
+    let origin = GixBackend.open(&main).unwrap();
+    let current = GixBackend.open(&topic).unwrap();
+    for (set, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        run_git(&topic, &["update-index", set, "base.txt"]);
+        fs::write(topic.join("base.txt"), "local edits").unwrap();
+        assert!(git_stdout(&topic, &["status", "--porcelain"]).is_empty());
+        assert!(
+            origin
+                .remove_worktree_checked(
+                    &topic,
+                    &head,
+                    "topic",
+                    &IgnoredFilesFingerprint::empty_verified()
+                )
+                .is_err()
+        );
+        assert!(current.rollback_to_head_checked(&head, &target).is_err());
+        assert_eq!(head_id(&topic), head);
+        assert_eq!(
+            fs::read_to_string(topic.join("base.txt")).unwrap(),
+            "local edits"
+        );
+        run_git(&topic, &["update-index", clear, "base.txt"]);
+        run_git(&topic, &["restore", "base.txt"]);
+    }
+    current.rollback_to_head_checked(&head, &target).unwrap();
+    assert_eq!(head_id(&topic), target);
+}
+
+#[test]
+fn rollback_preserves_ignored_and_untracked_restore_obstructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    fs::write(main.join(".gitignore"), "ignored\n").unwrap();
+    for name in ["ignored", "untracked"] {
+        fs::write(main.join(name), "original").unwrap();
+    }
+    run_git(&main, &["add", "-f", "."]);
+    run_git(&main, &["commit", "-m", "files to restore"]);
+    let target = head_id(&main);
+    run_git(&main, &["rm", "ignored", "untracked"]);
+    run_git(&main, &["commit", "-m", "remove"]);
+    let head = head_id(&main);
+    let opened = GixBackend.open(&main).unwrap();
+    for name in ["ignored", "untracked"] {
+        fs::write(main.join(name), "local contents").unwrap();
+        assert!(opened.rollback_to_head_checked(&head, &target).is_err());
+        assert_eq!(head_id(&main), head);
+        assert_eq!(
+            fs::read_to_string(main.join(name)).unwrap(),
+            "local contents"
+        );
+        fs::remove_file(main.join(name)).unwrap();
+    }
+    opened.rollback_to_head_checked(&head, &target).unwrap();
+    assert_eq!(head_id(&main), target);
+}
+
+#[test]
+fn resolved_working_file_does_not_hide_markers_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    for (path, text) in [(&main, "main"), (&topic, "topic")] {
+        fs::write(path.join("base.txt"), text).unwrap();
+        run_git(path, &["commit", "-am", text]);
+    }
+    let opened = GixBackend.open(&main).unwrap();
+    assert!(
+        !opened
+            .merge_commit_at(&head_id(&topic), "merge")
+            .unwrap()
+            .succeeded
+    );
+    run_git(&main, &["add", "base.txt"]);
+    fs::write(main.join("base.txt"), "resolved").unwrap();
+    let token = CancellationToken::new();
+    let snap = opened.finish_snapshot(&token).unwrap();
+    assert!(snap.unmerged.is_empty());
+    assert_eq!(snap.conflict_marker_paths, vec![PathBuf::from("base.txt")]);
+    // Large blobs are streamed. A long first line and a late conflict block
+    // must not hide staged markers or require one allocation per input byte.
+    let mut large = vec![b'x'; 9 * 1024 * 1024];
+    large.extend_from_slice(b"\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n");
+    fs::write(main.join("base.txt"), large).unwrap();
+    run_git(&main, &["add", "base.txt"]);
+    fs::write(main.join("base.txt"), "resolved").unwrap();
+    assert_eq!(
+        opened
+            .finish_snapshot(&token)
+            .unwrap()
+            .conflict_marker_paths,
+        vec![PathBuf::from("base.txt")]
+    );
+    run_git(&main, &["add", "base.txt"]);
+    assert!(
+        opened
+            .finish_snapshot(&token)
+            .unwrap()
+            .conflict_marker_paths
+            .is_empty()
+    );
+}
+
+#[test]
+fn cleanup_preserves_attached_worktree_with_an_active_bisect() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    run_git(&topic, &["bisect", "start"]);
+    run_git(&topic, &["bisect", "bad", "HEAD"]);
+    let snapshot = GixBackend
+        .open(&topic)
+        .unwrap()
+        .finish_snapshot(&CancellationToken::new())
+        .unwrap();
+    assert!(!snapshot.detached);
+    assert_eq!(snapshot.operation, FinishOperation::Bisect);
+    assert!(
+        GixBackend
+            .open(&main)
+            .unwrap()
+            .remove_worktree_checked(
+                &topic,
+                &head_id(&topic),
+                "topic",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
+            .is_err()
+    );
+    assert!(git_stdout(&topic, &["bisect", "log"]).contains("git bisect bad"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ignored_fingerprint_keeps_native_names_and_cleanup_rechecks_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    fs::write(main.join(".gitignore"), "cache*\n").unwrap();
+    run_git(&main, &["add", ".gitignore"]);
+    run_git(&main, &["commit", "-m", "ignore caches"]);
+    let topic = dir.path().join("topic");
+    add_branch_worktree(&main, &topic, "topic");
+    for name in ["cache", "cache\\"] {
+        fs::write(topic.join(name), "before").unwrap();
+    }
+    let opened = GixBackend.open(&topic).unwrap();
+    let token = CancellationToken::new();
+    let approved = opened
+        .finish_snapshot(&token)
+        .unwrap()
+        .ignored_fingerprint
+        .unwrap();
+    assert!(matches!(
+        &approved,
+        IgnoredFilesFingerprint::Verified { entry_count: 2, .. }
+    ));
+    fs::write(topic.join("cache\\"), "after").unwrap();
+    assert_ne!(
+        opened
+            .finish_snapshot(&token)
+            .unwrap()
+            .ignored_fingerprint
+            .as_ref(),
+        Some(&approved)
+    );
+    assert!(
+        GixBackend
+            .open(&main)
+            .unwrap()
+            .remove_worktree_checked(&topic, &head_id(&topic), "topic", &approved)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(topic.join("cache\\")).unwrap(), "after");
 }
 
 #[test]
@@ -196,7 +464,12 @@ fn t_g3_checked_worktree_remove_guards_dirty_untracked_locked_head_and_allows_cl
     fs::write(dirty_wt.join("base.txt"), "modified\n").expect("modify");
     assert!(
         opened
-            .remove_worktree_checked(&dirty_wt, &dirty_head)
+            .remove_worktree_checked(
+                &dirty_wt,
+                &dirty_head,
+                "feat/dirty",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(dirty_wt.exists());
@@ -208,7 +481,12 @@ fn t_g3_checked_worktree_remove_guards_dirty_untracked_locked_head_and_allows_cl
     fs::write(untracked_wt.join("notes.tmp"), "untracked\n").expect("untracked");
     assert!(
         opened
-            .remove_worktree_checked(&untracked_wt, &untracked_head)
+            .remove_worktree_checked(
+                &untracked_wt,
+                &untracked_head,
+                "feat/untracked",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(untracked_wt.exists());
@@ -228,7 +506,12 @@ fn t_g3_checked_worktree_remove_guards_dirty_untracked_locked_head_and_allows_cl
     assert!(locked_snap.locked);
     assert!(
         opened
-            .remove_worktree_checked(&locked_wt, &locked_head)
+            .remove_worktree_checked(
+                &locked_wt,
+                &locked_head,
+                "feat/locked",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(locked_wt.exists());
@@ -242,7 +525,12 @@ fn t_g3_checked_worktree_remove_guards_dirty_untracked_locked_head_and_allows_cl
     run_git(&moved_wt, &["commit", "-m", "new commit"]);
     assert!(
         opened
-            .remove_worktree_checked(&moved_wt, &old_head)
+            .remove_worktree_checked(
+                &moved_wt,
+                &old_head,
+                "feat/moved",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(moved_wt.exists());
@@ -260,7 +548,12 @@ fn t_g3_checked_worktree_remove_guards_dirty_untracked_locked_head_and_allows_cl
     assert!(ignored_snap.is_completely_clean());
 
     opened
-        .remove_worktree_checked(&ignored_wt, &ignored_head)
+        .remove_worktree_checked(
+            &ignored_wt,
+            &ignored_head,
+            "feat/ignored",
+            ignored_snap.ignored_fingerprint.as_ref().unwrap(),
+        )
         .expect("clean worktree with only ignored file should remove without --force");
     assert!(!ignored_wt.exists());
     // Branch ref must still exist!
@@ -776,7 +1069,12 @@ fn cleanup_refuses_primary_detached_and_in_progress_merge_worktrees() {
     // 1. Primary worktree must always be refused
     assert!(
         opened
-            .remove_worktree_checked(&main_repo, &main_head)
+            .remove_worktree_checked(
+                &main_repo,
+                &main_head,
+                "main",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(main_repo.exists());
@@ -788,7 +1086,12 @@ fn cleanup_refuses_primary_detached_and_in_progress_merge_worktrees() {
     let detached_head = head_id(&detached_wt);
     assert!(
         opened
-            .remove_worktree_checked(&detached_wt, &detached_head)
+            .remove_worktree_checked(
+                &detached_wt,
+                &detached_head,
+                "feat/detached-check",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(detached_wt.exists());
@@ -809,7 +1112,12 @@ fn cleanup_refuses_primary_detached_and_in_progress_merge_worktrees() {
         .merge_commit_at(&head_id(&main_repo), "conflict");
     assert!(
         opened
-            .remove_worktree_checked(&merge_wt, &merge_head)
+            .remove_worktree_checked(
+                &merge_wt,
+                &merge_head,
+                "feat/in-merge",
+                &IgnoredFilesFingerprint::empty_verified()
+            )
             .is_err()
     );
     assert!(merge_wt.exists());

@@ -62,9 +62,11 @@ pub(super) fn panel(
                         repo_id,
                         path: paths.remove(0),
                     }),
-                    _ => this
-                        .store
-                        .dispatch(Msg::DiscardWorktreeChangesPaths { repo_id, paths }),
+                    _ => this.store.dispatch(Msg::DiscardWorktreeChangesPaths {
+                        repo_id,
+                        paths,
+                        unstaged_only: false,
+                    }),
                 }
                 this.close_popover(cx);
             }),

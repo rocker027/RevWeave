@@ -337,6 +337,7 @@ impl GitCometView {
         });
 
         Some(TerminalInstance {
+            launch_cwd: canonicalize_path(workdir.to_owned()),
             focus_handle,
             pty_sender: Some(pty_sender),
             child_pid: spawned.child_pid,
@@ -770,22 +771,15 @@ impl GitCometView {
     }
 
     pub(crate) fn worktree_paths_with_running_terminals(&self) -> Vec<std::path::PathBuf> {
-        let mut paths = Vec::new();
-        for (repo_id, session) in &self.terminal_sessions {
-            if !session.instances.iter().any(|i| i.connected) {
-                continue;
-            }
-            let path = self
-                .state
-                .repos
-                .iter()
-                .find(|repo| repo.id == *repo_id)
-                .map(|repo| repo.spec.workdir.clone())
-                .unwrap_or_else(|| session.workdir.clone());
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
+        let mut paths: Vec<_> = self
+            .terminal_sessions
+            .values()
+            .flat_map(|session| session.instances.iter())
+            .filter(|instance| instance.connected)
+            .map(|instance| instance.launch_cwd.clone())
+            .collect();
+        paths.sort();
+        paths.dedup();
         paths
     }
 

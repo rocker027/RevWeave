@@ -71,7 +71,7 @@ public static class RevWeaveBenchmarkWindow {
 $targetArgs = @($Repository)
 $appArgs = ($targetArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $targetPid = 0
-    $jobHandle = [RevWeaveBenchmarkJob]::Start($Binary,$appArgs,[ref]$targetPid)
+    $jobHandle = [GitCometBenchmarkJob]::Start($Binary,$appArgs,[ref]$targetPid)
     $capture = Get-Process -Id $targetPid
     $app = $capture
 $samples = [Collections.Generic.List[object]]::new()
@@ -90,7 +90,7 @@ try {
         $elapsed = $clock.Elapsed.TotalSeconds
         if ($elapsed -ge $nextSample) {
             $hwnd = $testWindow
-            $jobStats = [RevWeaveBenchmarkJob]::Read($jobHandle)
+            $jobStats = [GitCometBenchmarkJob]::Read($jobHandle)
             $samples.Add([pscustomobject]@{seconds=$elapsed; cpu_seconds=$app.TotalProcessorTime.TotalSeconds; tree_cpu_seconds=$jobStats.CpuSeconds; tree_processes=$jobStats.TotalProcesses; active_tree_processes=$jobStats.ActiveProcesses; working_set=$app.WorkingSet64; private_bytes=$app.PrivateMemorySize64; threads=$app.Threads.Count; hwnd=$hwnd.ToInt64(); visible=($hwnd -ne 0 -and [RevWeaveBenchmarkWindow]::IsWindowVisible($hwnd))})
             $nextSample += 1
         }
@@ -128,10 +128,10 @@ try {
 } finally {
     if ($app -and -not $app.HasExited) { $app.Kill() }
     if ($jobHandle -ne 0) {
-        [RevWeaveBenchmarkJob]::Read($jobHandle) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputDir 'final-tree-cpu.json')
-        [void][RevWeaveBenchmarkJob]::TerminateJobObject($jobHandle, 1)
-        [void][RevWeaveBenchmarkJob]::CloseHandle($jobHandle)
-        $nativeExit = [RevWeaveBenchmarkJob]::ExitCodeAndRelease($app.Id)
+        [GitCometBenchmarkJob]::Read($jobHandle) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputDir 'final-tree-cpu.json')
+        [void][GitCometBenchmarkJob]::TerminateJobObject($jobHandle, 1)
+        [void][GitCometBenchmarkJob]::CloseHandle($jobHandle)
+        $nativeExit = [GitCometBenchmarkJob]::ExitCodeAndRelease($app.Id)
     }
     $samples | Export-Csv -LiteralPath (Join-Path $outputDir 'resources.csv') -NoTypeInformation
     $events | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputDir 'events.json')

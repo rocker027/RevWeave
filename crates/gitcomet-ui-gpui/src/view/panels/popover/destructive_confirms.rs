@@ -155,6 +155,7 @@ pub(super) fn discard_all_panel(
                         Msg::DiscardWorktreeChangesPaths {
                             repo_id,
                             paths: paths.clone(),
+                            unstaged_only: true,
                         },
                         cx,
                     );

@@ -542,6 +542,14 @@ impl GitRepository for TrackingRepo {
         Ok(())
     }
 
+    fn stash_pop(&self, index: usize) -> Result<()> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(format!("stash-pop:{index}"));
+        Ok(())
+    }
+
     fn stash_drop(&self, index: usize) -> Result<()> {
         self.actions
             .lock()
@@ -4358,6 +4366,6 @@ fn the_merge_picker_merges_the_chosen_branch(cx: &mut gpui::TestAppContext) {
     click_debug_selector(cx, "picker_prompt_item_0");
     cx.run_until_parked();
     wait_until("merge dispatched", || {
-        repo.actions() == vec!["merge:feature".to_string()]
+        repo.actions() == vec!["merge:refs/heads/feature".to_string()]
     });
 }

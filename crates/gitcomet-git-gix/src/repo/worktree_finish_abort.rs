@@ -22,13 +22,13 @@ const REBASE_STATE_DIRS: [&str; 2] = ["rebase-merge", "rebase-apply"];
 
 fn refusal(operation: &str, reason: String) -> Error {
     Error::new(ErrorKind::Backend(format!(
-        "{operation} abort refused: {reason}; preserving index, working tree and conflict state for manual recovery."
+        "{operation} refused: {reason}; preserving index, working tree and conflict state for manual recovery."
     )))
 }
 
 impl GixRepo {
     pub(super) fn abort_merge_checked_impl(&self) -> Result<CommandOutput> {
-        self.refuse_unprovable_abort_restore("Merge", "HEAD")?;
+        self.refuse_unprovable_abort_restore("Merge abort", "HEAD")?;
         self.merge_abort_with_output_impl()
     }
 
@@ -36,13 +36,40 @@ impl GixRepo {
     /// fallbacks restore other commits, which the proof below does not cover.
     pub(super) fn abort_rebase_checked_impl(&self) -> Result<CommandOutput> {
         let original_head = self.rebase_original_head()?;
-        self.refuse_unprovable_abort_restore("Rebase", &original_head)?;
+        self.refuse_unprovable_abort_restore("Rebase abort", &original_head)?;
         let mut cmd = self.git_workdir_cmd();
         cmd.args(NO_COLOR_CONFIG)
             .arg("--no-pager")
             .arg("rebase")
             .arg("--abort");
         run_git_with_output(cmd, "git rebase --abort")
+    }
+
+    pub(super) fn rollback_to_head_checked_impl(
+        &self,
+        expected_head: &CommitId,
+        target: &CommitId,
+    ) -> Result<CommandOutput> {
+        validate_hex_commit_id(expected_head)?;
+        validate_hex_commit_id(target)?;
+        let before = self.finish_snapshot_impl(&CancellationToken::new())?;
+        if before.head.as_ref() != Some(expected_head)
+            || before.detached
+            || !before.is_clean_tracked()
+            || before.operation != gitcomet_core::worktree_finish::FinishOperation::None
+            || before.has_squash_msg
+        {
+            return Err(refusal(
+                "Rollback",
+                "the reviewed checkout has changed".into(),
+            ));
+        }
+        super::worktree_finish::refuse_hidden_index_paths(&self.spec.workdir)?;
+        self.refuse_unprovable_abort_restore("Rollback", target.as_ref())?;
+        // --keep gives Git a final check for tracked edits as it switches trees.
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["reset", "--keep", target.as_ref(), "--"]);
+        run_git_with_output(cmd, "git reset --keep for Worktree Finish rollback")
     }
 
     /// The commit `git rebase --abort` restores, read from this worktree's rebase state.
@@ -56,14 +83,14 @@ impl GixRepo {
             let original_head = recorded.trim().to_string();
             validate_hex_commit_id(&CommitId(original_head.as_str().into())).map_err(|_| {
                 refusal(
-                    "Rebase",
+                    "Rebase abort",
                     format!("'{state_dir}/orig-head' does not hold a commit id"),
                 )
             })?;
             return Ok(original_head);
         }
         Err(refusal(
-            "Rebase",
+            "Rebase abort",
             "could not read the commit the rebase started from".to_string(),
         ))
     }
@@ -76,10 +103,18 @@ impl GixRepo {
     /// to tracked files are not judged here; the caller compares them with its conflict baseline.
     fn refuse_unprovable_abort_restore(&self, operation: &str, restore_commit: &str) -> Result<()> {
         let restored_files = self.restore_tree_file_paths(restore_commit)?;
+        self.refuse_untracked_restore_paths(operation, &restored_files)
+    }
+
+    pub(super) fn refuse_untracked_restore_paths(
+        &self,
+        operation: &str,
+        restored_files: &[PathBuf],
+    ) -> Result<()> {
         let tracked = self.index_paths()?;
         let workdir = &self.spec.workdir;
         let mut inspected_parents: BTreeSet<&Path> = BTreeSet::new();
-        for path in &restored_files {
+        for path in restored_files {
             let blocker = untracked_entry_at(workdir, path, &tracked)
                 .or_else(|| untracked_parent_of(workdir, path, &tracked, &mut inspected_parents));
             if let Some(reason) = blocker {
@@ -198,15 +233,23 @@ fn untracked_parent_of<'a>(
         if parent.as_os_str().is_empty() || !inspected_parents.insert(parent) {
             break;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(workdir.join(parent))
-            && !meta.file_type().is_dir()
-            && !tracked.contains(parent)
-        {
-            return Some(format!(
-                "restoring '{}' would replace '{}', which Git does not track",
-                path.display(),
-                parent.display()
-            ));
+        match std::fs::symlink_metadata(workdir.join(parent)) {
+            Ok(meta) if !meta.file_type().is_dir() && !tracked.contains(parent) => {
+                return Some(format!(
+                    "restoring '{}' would replace '{}', which Git does not track",
+                    path.display(),
+                    parent.display()
+                ));
+            }
+            Err(err)
+                if !matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(format!("could not inspect '{}' ({err})", parent.display()));
+            }
+            _ => {}
         }
     }
     None

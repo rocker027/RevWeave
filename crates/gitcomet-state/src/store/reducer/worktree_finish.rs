@@ -371,17 +371,26 @@ fn preview_loaded(
     }
     run.target.locked_head = target_head;
     // Preserve an already-created temporary target worktree across mid-batch RefreshPreview (F8).
-    let keep_existing_temp =
-        matches!(
-            &run.target.host,
-            TargetHost::Temporary { created: true, .. }
-        ) && matches!(&target_host, TargetHost::Temporary { created: false, .. });
-    if !keep_existing_temp {
+    let mut blockers = Vec::new();
+    if let TargetHost::Temporary {
+        path,
+        created: true,
+    } = &run.target.host
+    {
+        // A fresh lookup sees the worktree created by this run as an ordinary linked checkout.
+        if !target_host.path().is_some_and(|found| {
+            canonicalize_or_original(found.to_owned()) == canonicalize_or_original(path.clone())
+        }) {
+            blockers.push(
+                "The target branch moved away from the temporary worktree created by this run."
+                    .into(),
+            );
+        }
+    } else {
         run.target.host = target_host;
     }
     run.target.snapshot = target_snapshot;
 
-    let mut blockers = Vec::new();
     let mut warnings = Vec::new();
 
     if conflict_with_other {
@@ -915,6 +924,8 @@ fn item_preflight_loaded(
         return Vec::new();
     }
 
+    run.sources[item].expected_merged_tree = expected_merged_tree;
+
     // T-Q4 / T-R8: detect source movement after preview lock.
     if let (Some(locked_src), Some(current_src)) =
         (run.sources[item].locked_head.clone(), source_head.clone())
@@ -958,7 +969,6 @@ fn item_preflight_loaded(
         return Vec::new();
     }
 
-    run.sources[item].expected_merged_tree = expected_merged_tree;
     dispatch_primary_step(run, item)
 }
 
@@ -1332,26 +1342,7 @@ fn step_finished(
                     && let Some((oldest, c)) = rebased_range
                     && c > 1
                 {
-                    let message = resolved_squash_message(run, item);
-                    run.sources[item].pending_squash_range =
-                        Some((oldest.clone(), new_head.clone()));
-                    let guard = build_step_guard(run, item, &FinishStep::SquashRange);
-                    run.sources[item].phase = ItemPhase::Running(FinishStep::SquashRange);
-                    return vec![Effect::WorktreeFinish(WorktreeFinishEffect::RunStep {
-                        run_id,
-                        origin_repo_id: run.origin_repo_id,
-                        item,
-                        step: FinishStep::SquashRange,
-                        site,
-                        guard,
-                        action: FinishStepAction::SquashRange {
-                            oldest,
-                            expected_head: new_head,
-                            message,
-                        },
-                        verify_rebase_target: None,
-                        auth: None,
-                    })];
+                    return start_rebase_squash(run, item, site, oldest, new_head);
                 }
                 let already_on_target = Some(&new_head) == original_locked.as_ref()
                     && (count == 0
@@ -1454,7 +1445,13 @@ fn step_finished(
                 && after.operation == FinishOperation::None
                 && after.head.as_ref() == Some(&head)
             {
-                run.sources[item].phase = ItemPhase::Queued;
+                run.sources[item].phase = ItemPhase::NeedsDecision {
+                    site,
+                    drift: DriftKind::Aborted {
+                        before_head: head,
+                        snapshot: after,
+                    },
+                };
                 run.sources[item].had_conflict = false;
                 run.sources[item].user_reviewed_resolution = false;
                 run.sources[item].conflict_baseline_entries = None;
@@ -1470,6 +1467,35 @@ fn step_finished(
         }
         FinishStep::PrepareTempWorktree | FinishStep::PreflightItem => Vec::new(),
     }
+}
+
+fn start_rebase_squash(
+    run: &mut WorktreeFinishRun,
+    item: usize,
+    site: PathBuf,
+    oldest: CommitId,
+    expected_head: CommitId,
+) -> Vec<Effect> {
+    let message = resolved_squash_message(run, item);
+    run.sources[item].pending_squash_range = Some((oldest.clone(), expected_head.clone()));
+    let guard = build_step_guard(run, item, &FinishStep::SquashRange);
+    run.phase = RunPhase::Running { current: item };
+    run.sources[item].phase = ItemPhase::Running(FinishStep::SquashRange);
+    vec![Effect::WorktreeFinish(WorktreeFinishEffect::RunStep {
+        run_id: run.id,
+        origin_repo_id: run.origin_repo_id,
+        item,
+        step: FinishStep::SquashRange,
+        site,
+        guard,
+        action: FinishStepAction::SquashRange {
+            oldest,
+            expected_head,
+            message,
+        },
+        verify_rebase_target: None,
+        auth: None,
+    })]
 }
 
 fn verify_and_complete_squash_commit(
@@ -1581,7 +1607,7 @@ fn recheck_loaded(
     item: usize,
     snapshot: Result<FinishSnapshot, Error>,
     target_is_ancestor: Option<bool>,
-    _rebased_range: Option<(CommitId, usize)>,
+    rebased_range: Option<(CommitId, usize)>,
 ) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
@@ -1750,6 +1776,7 @@ fn recheck_loaded(
                 drift: DriftKind::AdoptCommit {
                     before_head,
                     after_head,
+                    rebased_range,
                     snapshot: snap,
                 },
             };
@@ -2290,6 +2317,7 @@ fn resolve_drift(
             DriftKind::AdoptCommit {
                 after_head,
                 snapshot,
+                rebased_range,
                 ..
             },
             DriftResolution::AdoptCommit,
@@ -2319,40 +2347,63 @@ fn resolve_drift(
                         content_verified: verified,
                     }
                 }
-                (FinishMode::RebaseOnto, false) => {
-                    run.sources[current].result_head = Some(after_head.clone());
-                    ItemOutcome::Rebased {
-                        new_head: after_head,
-                        commits: 1,
-                    }
-                }
-                (FinishMode::RebaseOnto, true) => {
-                    run.sources[current].result_head = Some(after_head.clone());
-                    if run
-                        .target
-                        .locked_head
-                        .as_ref()
-                        .is_some_and(|t| snapshot.head_parents == vec![t.clone()])
-                    {
-                        ItemOutcome::RebasedSquashed {
-                            new_head: after_head,
+                (FinishMode::RebaseOnto, squash) => {
+                    if run.target.locked_head.as_ref() == Some(&after_head) {
+                        run.sources[current].result_head = Some(after_head);
+                        ItemOutcome::NothingNew
+                    } else if let Some((oldest, count)) = rebased_range {
+                        if squash && count > 1 {
+                            return start_rebase_squash(run, current, site, oldest, after_head);
+                        }
+                        if squash
+                            && run.target.locked_head.as_ref().is_none_or(|target| {
+                                snapshot.head_parents.as_slice() != std::slice::from_ref(target)
+                            })
+                        {
+                            return fail_item(
+                                run,
+                                current,
+                                "The adopted commit is not directly on the target branch.",
+                                None,
+                            );
+                        }
+                        run.sources[current].result_head = Some(after_head.clone());
+                        if squash {
+                            ItemOutcome::RebasedSquashed {
+                                new_head: after_head,
+                            }
+                        } else {
+                            ItemOutcome::Rebased {
+                                new_head: after_head,
+                                commits: count,
+                            }
                         }
                     } else {
-                        ItemOutcome::Rebased {
-                            new_head: after_head,
-                            commits: 1,
-                        }
+                        return fail_item(
+                            run,
+                            current,
+                            "Could not verify the externally rebased commit range.",
+                            None,
+                        );
                     }
                 }
             };
             run.sources[current].phase = ItemPhase::Done(outcome);
             advance_after_item(state, run_id, current)
         }
-        (DriftKind::AdoptCommit { before_head, .. }, DriftResolution::RollbackToBeforeHead) => {
+        (
+            DriftKind::AdoptCommit {
+                before_head,
+                after_head,
+                ..
+            },
+            DriftResolution::RollbackToBeforeHead,
+        ) => {
             let step = FinishStep::RollbackToHead {
                 head: before_head.clone(),
             };
-            let guard = build_step_guard(run, current, &step);
+            let mut guard = build_step_guard(run, current, &step);
+            guard.expected_head = Some(after_head.clone());
             run.phase = RunPhase::Running { current };
             run.sources[current].phase = ItemPhase::Running(step.clone());
             vec![Effect::WorktreeFinish(WorktreeFinishEffect::RunStep {
@@ -2362,7 +2413,10 @@ fn resolve_drift(
                 step,
                 site,
                 guard,
-                action: FinishStepAction::RollbackToHead { head: before_head },
+                action: FinishStepAction::RollbackToHead {
+                    expected_head: after_head,
+                    head: before_head,
+                },
                 verify_rebase_target: None,
                 auth: None,
             })]
@@ -2628,6 +2682,7 @@ fn cleanup_checked(
                 expected_branch: source.branch.clone(),
                 expected_head,
                 expected_ignored_fingerprint,
+                require_orca: check.active_sessions.is_ok(),
             },
         ));
     }
@@ -2719,12 +2774,23 @@ fn evaluate_cleanup_safety(
             }
         }
     }
-    if running_terminals.contains(&canonical_src) {
+    if running_terminals
+        .iter()
+        .any(|cwd| cwd.starts_with(&canonical_src))
+    {
         return Some(CleanupBlocker::OpenGitCometTerminal);
     }
     // D4: check Orca session occupancy conservatively.
     match &check.active_sessions {
         Ok(sessions) => {
+            if sessions.iter().any(|s| {
+                matches!(
+                    s.state,
+                    gitcomet_core::worktree_finish::AgentSessionState::Unknown(_)
+                )
+            }) {
+                return Some(CleanupBlocker::OrcaSessionUnverifiable);
+            }
             if sessions.iter().any(|s| s.state.is_active()) {
                 return Some(CleanupBlocker::ActiveOrcaAgent);
             }
@@ -2780,11 +2846,23 @@ fn finish_or_clean_temp_worktree(run: &mut WorktreeFinishRun) -> Vec<Effect> {
     } = &run.target.host
     {
         let temp_path = path.clone();
+        let Some(expected_head) = run.target.locked_head.clone() else {
+            run.temp_worktree_kept_note = Some(format!(
+                "Temporary worktree kept at {} because its expected HEAD is unknown.",
+                temp_path.display()
+            ));
+            finalize_run_phase(run);
+            return Vec::new();
+        };
         run.phase = RunPhase::CleaningUp;
         return vec![Effect::WorktreeFinish(
             WorktreeFinishEffect::CleanupTempWorktree {
                 run_id: run.id,
                 origin_repo_id: run.origin_repo_id,
+                expected_head,
+                expected_branch: run.target.branch.clone(),
+                expected_common_dir: run.common_dir.clone(),
+                require_orca: run.sources.iter().any(|source| source.dispatched_agent),
                 temp_path,
             },
         )];
@@ -2926,7 +3004,11 @@ fn build_step_guard(run: &WorktreeFinishRun, item: usize, step: &FinishStep) -> 
     };
     let require_clean_tracked = matches!(
         step,
-        FinishStep::Merge | FinishStep::SquashMerge | FinishStep::Rebase | FinishStep::SquashRange
+        FinishStep::Merge
+            | FinishStep::SquashMerge
+            | FinishStep::Rebase
+            | FinishStep::SquashRange
+            | FinishStep::RollbackToHead { .. }
     );
     let require_no_operation = require_clean_tracked;
     StepSiteGuard {

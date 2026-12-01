@@ -54,7 +54,7 @@ On Linux, install Clang and mold first; see [developer setup](CONTRIBUTING.md#ge
 
 ```bash
 cargo build -p gitcomet --features ui-gpui,gix
-cargo run -p gitcomet --features ui-gpui,gix -- /path/to/repo
+cargo run -p gitcomet --bin revweave --features ui-gpui,gix -- /path/to/repo
 ```
 
 The Cargo package keeps its upstream name `gitcomet`; the binary it builds is `revweave`.

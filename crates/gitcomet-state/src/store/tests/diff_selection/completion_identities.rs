@@ -65,6 +65,7 @@ fn status_actions_close_only_matching_diffs_after_success() {
                                 Msg::DiscardWorktreeChangesPaths {
                                     repo_id: RepoId(1),
                                     paths: paths.clone(),
+                                    unstaged_only: false,
                                 }
                             }
                             _ => unreachable!(),

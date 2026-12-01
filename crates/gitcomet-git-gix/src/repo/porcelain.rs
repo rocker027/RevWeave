@@ -1132,15 +1132,20 @@ impl GixRepo {
         super::log::stash_reflog_entries(&repo)
     }
 
-    pub(super) fn stash_apply_impl(&self, index: usize) -> Result<()> {
+    pub(super) fn stash_restore_impl(&self, index: usize, pop: bool) -> Result<()> {
         let preflight = self.stash_apply_preflight(index);
+        let (subcommand, label) = if pop {
+            ("pop", "git stash pop")
+        } else {
+            ("apply", "git stash apply")
+        };
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("-c")
             .arg("core.quotePath=false")
             .arg("stash")
-            .arg("apply")
+            .arg(subcommand)
             .arg(stash_spec(index));
-        let output = run_git_raw_output(cmd, "git stash apply")?;
+        let output = run_git_raw_output(cmd, label)?;
 
         if output.status.success() {
             return Ok(());
@@ -1173,7 +1178,7 @@ impl GixRepo {
         let detail = stash_apply_failure_detail(&stdout, &stderr);
         Err(Error::new(ErrorKind::Git(
             GitFailure::new(
-                "git stash apply",
+                label,
                 failure_id,
                 output.status.code(),
                 output.stdout,

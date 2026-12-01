@@ -282,6 +282,7 @@ impl PopoverHost {
             // rather than in the render path, so the generated message never
             // clobbers text the user typed while it was loading.
             this.sync_squash_prompt_prefill(cx);
+            worktree_finish_setup::sync_pending_setup(this, cx);
 
             // Any repo load can cancel the parent lookup an open confirmation
             // waits on; re-issue it instead of leaving the dialog disabled.

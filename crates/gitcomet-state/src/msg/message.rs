@@ -1070,6 +1070,7 @@ pub enum Msg {
     DiscardWorktreeChangesPaths {
         repo_id: RepoId,
         paths: Vec<PathBuf>,
+        unstaged_only: bool,
     },
     SaveWorktreeFile {
         repo_id: RepoId,

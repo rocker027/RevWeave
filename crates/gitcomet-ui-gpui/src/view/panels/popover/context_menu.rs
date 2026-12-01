@@ -1429,7 +1429,14 @@ impl PopoverHost {
         };
 
         if paths.len() > 1 {
-            self.dispatch_open_file_change(Msg::DiscardWorktreeChangesPaths { repo_id, paths }, cx);
+            self.dispatch_open_file_change(
+                Msg::DiscardWorktreeChangesPaths {
+                    repo_id,
+                    paths,
+                    unstaged_only: false,
+                },
+                cx,
+            );
             return;
         }
 

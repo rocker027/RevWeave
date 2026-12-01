@@ -160,6 +160,7 @@ pub enum DriftKind {
     AdoptCommit {
         before_head: CommitId,
         after_head: CommitId,
+        rebased_range: Option<(CommitId, usize)>,
         snapshot: FinishSnapshot,
     },
     /// The operation was aborted externally and HEAD returned to `before_head`.

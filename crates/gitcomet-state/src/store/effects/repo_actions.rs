@@ -1041,6 +1041,7 @@ pub(super) fn schedule_discard_worktree_changes_paths(
     msg_tx: StoreWorkerSender,
     repo_id: RepoId,
     paths: Vec<PathBuf>,
+    unstaged_only: bool,
 ) {
     let context = paths_context(&paths, "files");
     let completed_paths = paths.clone().into();
@@ -1054,7 +1055,11 @@ pub(super) fn schedule_discard_worktree_changes_paths(
         move |repo| {
             let unique = dedup_paths(paths);
             let refs = unique.iter().map(|p| p.as_path()).collect::<Vec<_>>();
-            repo.discard_worktree_changes(&refs)
+            if unstaged_only {
+                repo.discard_unstaged_changes(&refs)
+            } else {
+                repo.discard_worktree_changes(&refs)
+            }
         },
         |_msg_tx, _repo_id, _result| {},
         move |repo_id, result| InternalMsg::RepoPathsActionFinished {
@@ -1232,40 +1237,18 @@ pub(super) fn schedule_pop_stash(
     repo_id: RepoId,
     index: usize,
 ) {
-    let context = Some(format!("stash@{{{index}}}"));
-    spawn_repo_action(
+    schedule_repo_action_with_hook(
         executor,
         repos,
-        repo_id,
         msg_tx,
+        repo_id,
         RepoActionKind::PopStash,
-        move |repo, msg_tx| {
-            let operation = GitOperationTask::start(
-                repo_id,
-                RepoActionKind::PopStash.hook_activity_label(),
-                context,
-                &msg_tx,
-            );
-            let (applied, result) = {
-                let _scope = operation.attach();
-                let apply_result = repo.stash_apply(index);
-                let applied = apply_result.is_ok();
-                let result = apply_result.and_then(|()| repo.stash_drop(index));
-                (applied, result)
-            };
-            if applied {
-                send_or_log(&msg_tx, Msg::LoadStashes { repo_id });
-            }
-            let outcome = GitOperationTask::outcome(&result);
-            operation.finish(
-                outcome,
-                InternalMsg::RepoActionFinished {
-                    repo_id,
-                    action: RepoActionKind::PopStash,
-                    result,
-                },
-            );
+        Some(format!("stash@{{{index}}}")),
+        move |repo| repo.stash_pop(index),
+        |msg_tx, repo_id, _result| {
+            send_or_log(msg_tx, Msg::LoadStashes { repo_id });
         },
+        repo_action_finished(RepoActionKind::PopStash),
     );
 }
 

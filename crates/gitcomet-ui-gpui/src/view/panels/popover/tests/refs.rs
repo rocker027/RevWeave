@@ -1547,7 +1547,7 @@ fn local_branch_menu_has_pull_merge_and_squash_actions(cx: &mut gpui::TestAppCon
                 disabled,
             )) => {
                 assert_eq!(rid, repo_id);
-                assert_eq!(reference, branch_name);
+                assert_eq!(reference, format!("refs/heads/{branch_name}"));
                 assert!(!disabled);
             }
             _ => panic!("expected Merge into current entry with MergeRef action"),
@@ -1574,7 +1574,7 @@ fn local_branch_menu_has_pull_merge_and_squash_actions(cx: &mut gpui::TestAppCon
                 disabled,
             )) => {
                 assert_eq!(rid, repo_id);
-                assert_eq!(reference, branch_name);
+                assert_eq!(reference, format!("refs/heads/{branch_name}"));
                 assert!(!disabled);
             }
             _ => panic!("expected Squash into current entry with SquashRef action"),
@@ -1594,7 +1594,7 @@ fn local_branch_menu_has_pull_merge_and_squash_actions(cx: &mut gpui::TestAppCon
                     target,
                     ..
                 }
-            }) if rid == repo_id && target == branch_name
+            }) if rid == repo_id && target == format!("refs/heads/{branch_name}")
         ));
 
         let has_pull_into_current = model.items.iter().any(|item| match item {

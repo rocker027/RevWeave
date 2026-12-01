@@ -53,8 +53,9 @@ impl GixRepo {
         cancellation.check_cancelled()?;
 
         let target_tree = self.commit_tree_id(target, cancellation)?;
-        let (merged_tree, conflict_paths) =
-            self.merge_tree_preview(target, source, cancellation)?;
+        let (tree, conflicts) = self.merge_tree_result(target.as_ref(), source, cancellation)?;
+        let merged_tree = conflicts.is_none().then_some(tree);
+        let conflict_paths = conflicts.unwrap_or_default();
         cancellation.check_cancelled()?;
 
         let linear = self.range_is_linear(target, source, cancellation)?;
@@ -108,13 +109,14 @@ impl GixRepo {
         let git_dir = repo.path().to_path_buf();
         // Ref-dependent state goes through the refs storage adapter. A rebase or cherry-pick
         // outranks a merge there, and `classify_operation` reports those first as well.
-        let has_merge_head =
-            crate::refs::operation_state(&repo)? == Some(gix::state::InProgress::Merge);
+        let repo_operation = crate::refs::operation_state(&repo)?;
+        let has_merge_head = repo_operation == Some(gix::state::InProgress::Merge);
+        let bisect = repo_operation == Some(gix::state::InProgress::Bisect);
         let has_squash_msg = git_dir.join("SQUASH_MSG").is_file();
         let sequencer = self.sequencer_state_impl()?;
 
         if is_bare {
-            let operation = classify_operation(sequencer, has_merge_head, false);
+            let operation = classify_operation(sequencer, has_merge_head, bisect, false);
             return Ok(FinishSnapshot {
                 worktree_exists: true,
                 is_primary_worktree,
@@ -138,11 +140,21 @@ impl GixRepo {
         let operation = classify_operation(
             sequencer,
             has_merge_head,
+            bisect,
             !status_summary.unmerged.is_empty(),
         );
 
         let conflict_marker_paths = if operation != FinishOperation::None || has_squash_msg {
-            scan_conflict_markers(workdir, &status_summary.candidate_marker_paths)
+            let mut paths = scan_conflict_markers(workdir, &status_summary.candidate_marker_paths);
+            for (path, id) in &status_summary.staged_marker_blobs {
+                cancellation.check_cancelled()?;
+                if self.staged_blob_has_markers(*id, cancellation)? {
+                    paths.push(path.clone());
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            paths
         } else {
             Vec::new()
         };
@@ -198,7 +210,7 @@ impl GixRepo {
         reference: &CommitId,
         message: &str,
     ) -> Result<FinishStepCommandOutput> {
-        validate_hex_commit_id(reference)?;
+        self.check_merge_ignored_collisions_impl(reference)?;
         let label = format!(
             "git merge --ff --no-edit -m <message> -- {}",
             reference.as_ref()
@@ -207,6 +219,7 @@ impl GixRepo {
         cmd.args(NO_COLOR_CONFIG)
             .arg("--no-pager")
             .arg("merge")
+            .arg("--no-overwrite-ignore")
             .arg("--ff")
             .arg("--no-edit")
             .arg("-m")
@@ -220,12 +233,13 @@ impl GixRepo {
         &self,
         reference: &CommitId,
     ) -> Result<FinishStepCommandOutput> {
-        validate_hex_commit_id(reference)?;
+        self.check_merge_ignored_collisions_impl(reference)?;
         let label = format!("git merge --squash --no-commit -- {}", reference.as_ref());
         let mut cmd = self.git_workdir_cmd();
         cmd.args(NO_COLOR_CONFIG)
             .arg("--no-pager")
             .arg("merge")
+            .arg("--no-overwrite-ignore")
             .arg("--squash")
             .arg("--no-commit")
             .arg("--")
@@ -516,9 +530,18 @@ impl GixRepo {
         &self,
         path: &Path,
         expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: &IgnoredFilesFingerprint,
     ) -> Result<CommandOutput> {
         validate_hex_commit_id(expected_head)?;
         let target_repo = crate::GixBackend.open(path)?;
+        if target_repo.common_dir().map(canonicalize_or_original)
+            != Some(canonicalize_or_original(self.common_dir_impl()))
+        {
+            return Err(Error::new(ErrorKind::Backend(
+                "worktree repository changed".into(),
+            )));
+        }
         let snapshot = target_repo.finish_snapshot(&CancellationToken::new())?;
         if !snapshot.worktree_exists {
             return Err(Error::new(ErrorKind::Backend(
@@ -545,7 +568,7 @@ impl GixRepo {
                 "worktree contains initialized submodules".to_string(),
             )));
         }
-        if snapshot.operation != FinishOperation::None {
+        if snapshot.operation != FinishOperation::None || snapshot.has_squash_msg {
             return Err(Error::new(ErrorKind::Backend(
                 "worktree has an in-progress Git operation".to_string(),
             )));
@@ -555,14 +578,24 @@ impl GixRepo {
                 "worktree HEAD is detached".to_string(),
             )));
         }
-        if snapshot.head.as_ref() != Some(expected_head) {
+        if snapshot.head.as_ref() != Some(expected_head)
+            || snapshot.branch.as_deref() != Some(expected_branch)
+        {
             return Err(Error::new(ErrorKind::Backend(
-                "worktree HEAD changed since integration completed".to_string(),
+                "worktree HEAD or branch changed since integration completed".to_string(),
             )));
         }
         if !snapshot.is_completely_clean() {
             return Err(Error::new(ErrorKind::Backend(
                 "worktree has uncommitted or untracked changes".to_string(),
+            )));
+        }
+        refuse_hidden_index_paths(path)?;
+        if !matches!(expected_ignored, IgnoredFilesFingerprint::Verified { .. })
+            || snapshot.ignored_fingerprint.as_ref() != Some(expected_ignored)
+        {
+            return Err(Error::new(ErrorKind::Backend(
+                "Git-ignored files changed or could not be verified before removal.".into(),
             )));
         }
         // Never passes `--force` and never deletes the branch ref.
@@ -700,18 +733,18 @@ impl GixRepo {
         Ok((!sha.is_empty()).then(|| TreeId::from(sha)))
     }
 
-    fn merge_tree_preview(
+    fn merge_tree_result(
         &self,
-        target: &CommitId,
+        target: &str,
         source: &CommitId,
         cancellation: &CancellationToken,
-    ) -> Result<(Option<TreeId>, Vec<PathBuf>)> {
+    ) -> Result<(TreeId, Option<Vec<PathBuf>>)> {
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("merge-tree")
             .arg("--write-tree")
             .arg("-z")
             .arg("--name-only")
-            .arg(target.as_ref())
+            .arg(target)
             .arg(source.as_ref());
         let output = run_command_with_timeout(
             cmd,
@@ -719,21 +752,63 @@ impl GixRepo {
             git_command_timeout(),
             Some(cancellation),
         )?;
-        match output.status.code() {
-            Some(0) => {
-                let first = output.stdout.split(|b| *b == 0).next().unwrap_or_default();
-                let tree = String::from_utf8_lossy(first).trim().to_string();
-                Ok(((!tree.is_empty()).then(|| TreeId::from(tree)), Vec::new()))
+        let conflicts = match output.status.code() {
+            Some(0) => None,
+            Some(1) => Some(parse_merge_tree_conflict_paths(&output.stdout)?),
+            _ => {
+                return Err(git_command_failed_error(
+                    "git merge-tree --write-tree",
+                    output,
+                ));
             }
-            Some(1) => {
-                let conflict_paths = parse_merge_tree_conflict_paths(&output.stdout)?;
-                Ok((None, conflict_paths))
-            }
-            _ => Err(git_command_failed_error(
-                "git merge-tree --write-tree -z --name-only",
-                output,
-            )),
+        };
+        let first = output.stdout.split(|b| *b == 0).next().unwrap_or_default();
+        let tree = gix::ObjectId::from_hex(first).map_err(|err| {
+            Error::new(ErrorKind::Backend(format!("invalid merge tree ID: {err}")))
+        })?;
+        Ok((TreeId::from(tree.to_string()), conflicts))
+    }
+
+    pub(super) fn check_merge_ignored_collisions_impl(&self, source: &CommitId) -> Result<()> {
+        validate_hex_commit_id(source)?;
+        let token = CancellationToken::new();
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ]);
+        if run_git_capture_bytes_cancellable(cmd, "git ls-files ignored paths", &token)?.is_empty()
+        {
+            return Ok(());
         }
+        // ort can overwrite ignored files in a non-fast-forward merge even with
+        // --no-overwrite-ignore. Its result tree accounts for directory renames
+        // and paths relocated by file/directory conflicts. Use the same ref
+        // spellings as the merge so the conflict filenames match.
+        let (tree, _) = self.merge_tree_result("HEAD", source, &token)?;
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--diff-filter=AMT",
+            "--name-only",
+            "-z",
+            "HEAD",
+            tree.as_ref(),
+            "--",
+        ]);
+        let changed = run_git_capture_bytes_cancellable(cmd, "git diff merged tree paths", &token)?;
+        let paths = changed
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| path_buf_from_git_bytes(p, "merge destination path"))
+            .collect::<Result<Vec<_>>>()?;
+        self.refuse_untracked_restore_paths("Merge", &paths)
     }
 
     fn range_is_linear(
@@ -916,6 +991,42 @@ impl GixRepo {
         Ok((None, has_head))
     }
 
+    fn staged_blob_has_markers(
+        &self,
+        id: gix::ObjectId,
+        cancellation: &CancellationToken,
+    ) -> Result<bool> {
+        let repo = self.repo();
+        let header = repo
+            .find_header(id)
+            .map_err(|e| Error::new(ErrorKind::Backend(format!("read staged blob {id}: {e}"))))?;
+        if header.size() <= MAX_CONFLICT_MARKER_SCAN_BYTES {
+            let blob = repo.find_blob(id).map_err(|e| {
+                Error::new(ErrorKind::Backend(format!("read staged blob {id}: {e}")))
+            })?;
+            return Ok(reader_has_conflict_markers(
+                blob.data.as_slice(),
+                header.size() + 1,
+            )?);
+        }
+        // Stream large blobs through Git to inspect the entire index version
+        // while bounding memory independently of blob and line size.
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["cat-file", "blob", &id.to_string()]);
+        crate::util::run_git_parsed_stdout_cancellable(
+            cmd,
+            "git cat-file staged blob",
+            false,
+            cancellation,
+            |stdout| {
+                let mut reader = BufReader::new(stdout);
+                let flagged = reader_has_conflict_markers(&mut reader, u64::MAX)?;
+                std::io::copy(&mut reader, &mut std::io::sink())?;
+                Ok(flagged)
+            },
+        )
+    }
+
     fn porcelain_v2_status_summary(
         &self,
         cancellation: &CancellationToken,
@@ -978,11 +1089,31 @@ struct StatusSummary {
     raw_dirty_entries: Vec<RawDirtyEntry>,
     dirty_entries_truncated: bool,
     candidate_marker_paths: Vec<PathBuf>,
+    staged_marker_blobs: Vec<(PathBuf, gix::ObjectId)>,
+}
+
+/// Git status and worktree removal both trust these flags, even when a tracked
+/// file was edited on disk. Refuse destructive writes when cleanliness is unknown.
+pub(super) fn refuse_hidden_index_paths(workdir: &Path) -> Result<()> {
+    let mut cmd = crate::util::git_workdir_cmd_for(workdir);
+    cmd.args(["ls-files", "-v", "-z"]);
+    let records = crate::util::run_git_capture_bytes(cmd, "git ls-files -v")?;
+    for record in records.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        if record[0] == b'S' || record[0].is_ascii_lowercase() {
+            let path = path_buf_from_git_bytes(&record[2..], "hidden index path")?;
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Cannot verify tracked contents of '{}': skip-worktree or assume-unchanged is set.",
+                path.display()
+            ))));
+        }
+    }
+    Ok(())
 }
 
 fn classify_operation(
     sequencer: SequencerState,
     has_merge_head: bool,
+    bisect: bool,
     has_unmerged: bool,
 ) -> FinishOperation {
     match sequencer {
@@ -991,6 +1122,8 @@ fn classify_operation(
         SequencerState::None => {
             if has_merge_head {
                 FinishOperation::Merge
+            } else if bisect {
+                FinishOperation::Bisect
             } else if has_unmerged {
                 FinishOperation::SquashMergeConflict
             } else {
@@ -1060,6 +1193,7 @@ fn parse_porcelain_v2_status(bytes: &[u8]) -> Result<StatusSummary> {
         raw_dirty_entries: Vec::new(),
         dirty_entries_truncated: false,
         candidate_marker_paths: Vec::new(),
+        staged_marker_blobs: Vec::new(),
     };
 
     let mut fields = bytes.split(|b| *b == 0).peekable();
@@ -1080,6 +1214,7 @@ fn parse_porcelain_v2_status(bytes: &[u8]) -> Result<StatusSummary> {
                 }
                 if let Some((prefix, path_bytes)) = split_after_nth_space(record, 8) {
                     let path = path_buf_from_git_bytes(path_bytes, "git status path")?;
+                    collect_staged_marker_blob(&mut summary, prefix, &path)?;
                     if summary.candidate_marker_paths.len() < MAX_CONFLICT_MARKER_SCAN_FILES {
                         summary.candidate_marker_paths.push(path.clone());
                     }
@@ -1124,6 +1259,7 @@ fn parse_porcelain_v2_status(bytes: &[u8]) -> Result<StatusSummary> {
                     && let Some(raw_orig) = orig_path_bytes.filter(|raw| !raw.is_empty())
                 {
                     let path = path_buf_from_git_bytes(path_bytes, "git status rename path")?;
+                    collect_staged_marker_blob(&mut summary, prefix, &path)?;
                     let orig_path =
                         Some(path_buf_from_git_bytes(raw_orig, "git status orig path")?);
                     if summary.candidate_marker_paths.len() < MAX_CONFLICT_MARKER_SCAN_FILES {
@@ -1228,6 +1364,23 @@ fn parse_porcelain_v2_status(bytes: &[u8]) -> Result<StatusSummary> {
     Ok(summary)
 }
 
+// Both ordinary and rename records contain mI and hI at columns 4 and 7.
+// hI identifies the exact stage-zero contents that Git will commit.
+fn collect_staged_marker_blob(
+    summary: &mut StatusSummary,
+    prefix: &[u8],
+    path: &Path,
+) -> Result<()> {
+    let cols: Vec<_> = prefix.split(|b| *b == b' ').collect();
+    if cols[1].starts_with(b".") || !matches!(cols[4], b"100644" | b"100755") {
+        return Ok(());
+    }
+    let oid = gix::ObjectId::from_hex(cols[7])
+        .map_err(|e| Error::new(ErrorKind::Backend(format!("invalid staged blob ID: {e}"))))?;
+    summary.staged_marker_blobs.push((path.to_path_buf(), oid));
+    Ok(())
+}
+
 fn split_after_nth_space(bytes: &[u8], spaces: usize) -> Option<(&[u8], &[u8])> {
     let mut count = 0;
     for (idx, byte) in bytes.iter().enumerate() {
@@ -1256,13 +1409,11 @@ fn compute_ignored_fingerprint(
         return Ok(IgnoredFilesFingerprint::empty_verified());
     }
 
+    // Components discard trailing directory separators while preserving native
+    // bytes and literal backslashes on Unix.
     let mut roots: Vec<PathBuf> = ignored_paths
         .iter()
-        .map(|p| {
-            let s = p.to_string_lossy();
-            let trimmed = s.trim_end_matches(['/', '\\']);
-            PathBuf::from(trimmed)
-        })
+        .map(|p| p.components().collect())
         .collect();
     roots.sort();
     roots.dedup();
@@ -1564,6 +1715,9 @@ fn scan_conflict_markers(workdir: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut flagged = Vec::new();
     for rel in paths {
         let full = workdir.join(rel);
+        if !std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
         let Ok(file) = File::open(&full) else {
             continue;
         };
@@ -1594,6 +1748,10 @@ pub(super) fn first_unowned_entry_in_dir(
         let Ok(entries) = std::fs::read_dir(workdir.join(&current)) else {
             return Some(current);
         };
+        let mut entries = entries.peekable();
+        if entries.peek().is_none() {
+            return Some(current);
+        }
         for entry in entries {
             let Ok(entry) = entry else {
                 return Some(current);

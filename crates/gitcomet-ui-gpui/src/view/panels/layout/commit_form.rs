@@ -4,6 +4,7 @@ use super::*;
 use crate::localization::{Language, text};
 use crate::view::pending_commit::{AiCommitDraft, AiCommitText, PendingCommit};
 use gitcomet_core::services::GitHooks;
+use gitcomet_state::store::orca_commit_message::{StagedTrees, generate_staged_commit_message};
 
 pub(super) fn commit_allowed(is_merge_active: bool, staged_count: usize) -> bool {
     staged_count > 0 || is_merge_active
@@ -297,6 +298,7 @@ impl DetailsPaneView {
             head: repo.head_commit_id(),
             head_branch_rev: repo.head_branch_rev,
             worktree_write_rev: repo.local_worktree_write_rev,
+            staged_status_rev: repo.staged_status_cache_rev(),
             text: AiCommitText::Original(self.commit_message_input.read(cx).text_snapshot()),
         };
         self.ai_commit_drafts.insert(target.0, draft);
@@ -307,6 +309,7 @@ impl DetailsPaneView {
         &mut self,
         repo_id: RepoId,
         message: String,
+        trees: StagedTrees,
         cx: &mut gpui::Context<Self>,
     ) {
         let Some(mut draft) = self.ai_commit_drafts.remove(&repo_id) else {
@@ -331,12 +334,12 @@ impl DetailsPaneView {
                     == original.as_str()
             }
             AiCommitText::Edited => false,
-            AiCommitText::Suggestion(_) => return,
+            AiCommitText::Suggestion(..) => return,
         };
         if untouched {
             self.set_extension_commit_message(repo_id, draft.lifetime, message, cx);
         } else {
-            draft.text = AiCommitText::Suggestion(message.into());
+            draft.text = AiCommitText::Suggestion(message.into(), trees);
             self.ai_commit_drafts.insert(repo_id, draft);
         }
     }
@@ -349,34 +352,64 @@ impl DetailsPaneView {
         if self.active_repo_id() != Some(repo_id) {
             return;
         }
-        if let Some(draft) = self.ai_commit_drafts.remove(&repo_id)
-            && self.active_repo().is_some_and(|repo| draft.matches(repo))
-            && let AiCommitText::Suggestion(message) = draft.text
-        {
-            self.set_extension_commit_message(repo_id, draft.lifetime, message.to_string(), cx);
+        let Some(draft) = self.ai_commit_drafts.get(&repo_id) else {
+            return;
+        };
+        if !self.active_repo().is_some_and(|repo| draft.matches(repo)) {
+            return;
         }
+        let AiCommitText::Suggestion(message, trees) = &draft.text else {
+            return;
+        };
+        let (message, trees) = (message.to_string(), trees.clone());
+        // Reuse the draft guard so edits made during the disk check are also preserved.
+        let Some((_, workdir)) = self.begin_ai_commit_message(cx) else {
+            return;
+        };
+        self.start_ai_commit_task(
+            repo_id,
+            move || {
+                trees.check_current(&workdir)?;
+                Ok((message, trees))
+            },
+            cx,
+        );
     }
 
     fn generate_ai_commit_message(&mut self, cx: &mut gpui::Context<Self>) {
         let Some((repo_id, workdir)) = self.begin_ai_commit_message(cx) else {
             return;
         };
-        let language = Language::current(cx);
-        let task = cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+        self.start_ai_commit_task(
+            repo_id,
+            move || {
                 let template = gitcomet_state::session::load()
                     .commit_message_prompt_template
                     .unwrap_or_default();
-                gitcomet_state::store::orca_commit_message::generate_commit_message(
-                    &workdir, &template,
-                )
-            })
-            .await;
+                generate_staged_commit_message(&workdir, &template)
+            },
+            cx,
+        );
+    }
+
+    fn start_ai_commit_task(
+        &mut self,
+        repo_id: RepoId,
+        run: impl FnOnce() -> Result<(String, StagedTrees), String> + Send + 'static,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let language = Language::current(cx);
+        let task = cx.spawn(async move |this, cx| {
+            let result = if crate::ui_runtime::current().uses_background_compute() {
+                smol::unblock(run).await
+            } else {
+                run()
+            };
             let _ = this.update(cx, |this, cx| {
                 this.commit_message_generation = None;
                 match result {
-                    Ok(message) => {
-                        this.receive_ai_commit_message(repo_id, message, cx);
+                    Ok((message, trees)) => {
+                        this.receive_ai_commit_message(repo_id, message, trees, cx);
                     }
                     Err(error) => {
                         this.ai_commit_drafts.remove(&repo_id);
@@ -758,7 +791,7 @@ impl DetailsPaneView {
         let suggestion = self.active_repo().and_then(|repo| {
             let draft = self.ai_commit_drafts.get(&repo.id)?;
             match &draft.text {
-                AiCommitText::Suggestion(message) if draft.matches(repo) => {
+                AiCommitText::Suggestion(message, _) if draft.matches(repo) => {
                     Some((repo.id, message.clone()))
                 }
                 _ => None,
@@ -801,6 +834,7 @@ impl DetailsPaneView {
                                         ),
                                     )
                                     .style(components::ButtonStyle::Outlined)
+                                    .disabled(self.commit_message_generation.is_some())
                                     .on_click(theme, cx, move |this, _, _, cx| {
                                         this.apply_ai_commit_suggestion(repo_id, cx)
                                     })

@@ -205,7 +205,7 @@ impl PopoverHost {
                 self.open_popover_centered(
                     PopoverKind::RebaseOntoConfirm {
                         repo_id,
-                        onto: name,
+                        onto: format!("refs/heads/{name}"),
                     },
                     window,
                     cx,
@@ -226,7 +226,7 @@ impl PopoverHost {
                 {
                     self.store.dispatch(Msg::MergeRef {
                         repo_id,
-                        reference: name,
+                        reference: format!("refs/heads/{name}"),
                     });
                 } else {
                     let reason = if finish_busy {

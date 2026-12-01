@@ -1473,6 +1473,12 @@ pub trait GitRepository: Send + Sync {
     fn stash_list(&self, cancellation: &CancellationToken) -> Result<Vec<StashEntry>>;
 
     fn stash_apply(&self, index: usize) -> Result<()>;
+    /// Apply and remove the entry with the backend's native pop operation.
+    fn stash_pop(&self, _index: usize) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "stash pop is not implemented for this backend",
+        )))
+    }
     fn stash_drop(&self, index: usize) -> Result<()>;
 
     fn stage(&self, paths: &[&Path]) -> Result<()>;
@@ -2212,6 +2218,13 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    /// Refuses a merge that may overwrite an ignored path in this target checkout.
+    fn check_merge_ignored_collisions(&self, _source: &CommitId) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "cannot verify ignored paths in the target worktree",
+        )))
+    }
+
     /// Merges a locked commit ID into HEAD with `--ff --no-edit -m <message>`.
     fn merge_commit_at(
         &self,
@@ -2290,12 +2303,25 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    /// Restore the reviewed target only when tracked edits and local restore obstructions are absent.
+    fn rollback_to_head_checked(
+        &self,
+        _expected_head: &CommitId,
+        _target: &CommitId,
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "checked worktree finish rollback is not implemented for this backend",
+        )))
+    }
+
     /// Re-verifies that the target linked worktree is still at `expected_head` and clean, then removes
     /// it without `--force` and without deleting its branch ref.
     fn remove_worktree_checked(
         &self,
         _path: &Path,
         _expected_head: &CommitId,
+        _expected_branch: &str,
+        _expected_ignored: &crate::worktree_finish::IgnoredFilesFingerprint,
     ) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "checked worktree removal is not implemented for this backend",
@@ -2443,6 +2469,13 @@ pub trait GitRepository: Send + Sync {
     }
 
     fn discard_worktree_changes(&self, paths: &[&Path]) -> Result<()>;
+
+    /// Discard only current unstaged changes, preserving staged-only paths and submodules.
+    fn discard_unstaged_changes(&self, _paths: &[&Path]) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "discarding only unstaged changes is not implemented for this backend",
+        )))
+    }
 }
 
 fn validate_safe_push_after_commit_target<R: GitRepository + ?Sized>(

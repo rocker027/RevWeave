@@ -220,41 +220,38 @@ pub fn parse_conflict_marker_ranges_bytes(text: &[u8]) -> Vec<ParsedConflictSegm
     segments
 }
 
-/// Parse merged text into alternating context text and conflict blocks.
+/// Scan for a complete conflict block using the marker rules of
+/// [`parse_conflict_marker_ranges`]. Only the first seven bytes of each line
+/// are buffered. The scan reads at most `budget_bytes`.
 ///
-/// Parsing is intentionally conservative. If a marker block is malformed,
-/// all consumed marker text is preserved as context and parsing continues.
-/// Whether `reader` yields a complete conflict block, following the same marker
-/// rules as [`parse_conflict_marker_ranges`] but streaming, so the answer comes
-/// as soon as the first block closes rather than after reading the whole file.
-///
-/// `budget_bytes` bounds the read, and with it the memory used: a file with no
-/// line breaks in it is one `read_until` call, so the bound has to sit under the
-/// reader rather than being checked between lines. Running out of budget having
-/// already seen an opening marker answers `true`: for a file the caller already
-/// knows git reports as conflicted, markers that do not close within the budget
-/// cannot be taken as resolved.
+/// If the budget runs out after an opening marker, return true so a caller
+/// checking a conflicted file cannot mistake an incomplete scan for a resolution.
 pub fn reader_has_conflict_markers<R: std::io::BufRead>(
     reader: R,
     budget_bytes: u64,
 ) -> std::io::Result<bool> {
-    use std::io::BufRead as _;
+    use std::io::{BufRead as _, Read as _};
 
     let mut reader = reader.take(budget_bytes);
     // Bytes, not `read_line`: the scan must not fail on a file that is not valid
     // UTF-8, and the markers are ASCII at the start of a line either way.
-    let mut line = Vec::new();
+    let mut line = Vec::with_capacity(7);
     let mut saw_opener = false;
     let mut saw_separator = false;
 
     loop {
         line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
+        if reader.by_ref().take(7).read_until(b'\n', &mut line)? == 0 {
             // Nothing left to read: either the end of the file, where a block
             // left open is malformed and the strict parser treats it as ordinary
             // text, or the budget running out, where an opener that never closed
             // cannot be called resolved.
             return Ok(saw_opener && reader.limit() == 0);
+        }
+        // Only the first seven bytes participate in marker recognition.
+        // Draining long lines also bounds memory when scanning an entire blob.
+        if line.last() != Some(&b'\n') {
+            reader.skip_until(b'\n')?;
         }
 
         if line.starts_with(b"<<<<<<<") {

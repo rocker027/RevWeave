@@ -390,7 +390,9 @@ fn stash_prompt_can_leave_untracked_files_out(cx: &mut gpui::TestAppContext) {
 
 /// The toolbar Pop restores the newest stash in one click, as GitKraken's.
 #[gpui::test]
-fn the_toolbar_pop_button_pops_the_newest_stash(cx: &mut gpui::TestAppContext) {
+fn the_toolbar_pop_uses_index_zero_even_when_the_cached_list_is_stale(
+    cx: &mut gpui::TestAppContext,
+) {
     let (store, events, repo, _workdir) = create_tracking_store("stash-toolbar-pop");
     let store_for_view = store.clone();
     let repo_id = store
@@ -403,7 +405,7 @@ fn the_toolbar_pop_button_pops_the_newest_stash(cx: &mut gpui::TestAppContext) {
         gitcomet_state::msg::InternalMsg::StashesLoaded {
             repo_id,
             result: Ok(vec![gitcomet_core::domain::StashEntry {
-                index: 0,
+                index: 2,
                 id: CommitId("0123456789012345678901234567890123456789".into()),
                 message: "WIP on main".into(),
                 created_at: None,
@@ -432,9 +434,7 @@ fn the_toolbar_pop_button_pops_the_newest_stash(cx: &mut gpui::TestAppContext) {
     cx.simulate_click(pop, gpui::Modifiers::default());
     cx.run_until_parked();
 
-    wait_until("stash popped", || {
-        repo.actions() == vec!["stash-apply:0".to_string(), "stash-drop:0".to_string()]
-    });
+    wait_until("stash popped", || repo.actions() == ["stash-pop:0"]);
 }
 
 fn click_toolbar_stash_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -536,9 +536,7 @@ fn toolbar_pop_picker_restores_and_drops_the_selected_older_stash(cx: &mut gpui:
 
     click_toolbar_stash_control(cx, "picker_prompt_item_1");
 
-    wait_until("older stash popped", || {
-        repo.actions() == ["stash-apply:1", "stash-drop:1"]
-    });
+    wait_until("older stash popped", || repo.actions() == ["stash-pop:1"]);
 }
 
 #[gpui::test]

@@ -50,6 +50,7 @@ pub enum FinishOperation {
     /// index entries (and usually `SQUASH_MSG`).
     SquashMergeConflict,
     Rebase,
+    Bisect,
     Other(SequencerState),
 }
 
@@ -258,6 +259,15 @@ pub trait AgentDispatcher: Send + Sync {
         workspace: &Path,
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentSession>>;
+
+    /// Directory removal requires a complete inventory, including sessions without usable IDs.
+    fn sessions_for_cleanup(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AgentSession>> {
+        self.sessions(workspace, cancellation)
+    }
 }
 
 /// Builds the fixed conflict-resolution prompt sent to an Orca agent.

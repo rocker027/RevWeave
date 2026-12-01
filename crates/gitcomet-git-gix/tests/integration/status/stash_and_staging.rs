@@ -48,6 +48,42 @@ fn stash_create_list_apply_and_drop_work() {
 }
 
 #[test]
+fn stash_pop_applies_only_the_newest_entry_and_keeps_the_next_on_failure() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.email", "you@example.com"]);
+    run_git(repo, &["config", "user.name", "You"]);
+    write(repo, "a.txt", "base\n");
+    run_git(repo, &["add", "a.txt"]);
+    run_git(
+        repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "base"],
+    );
+
+    let opened = GixBackend.open(repo).unwrap();
+    write(repo, "a.txt", "older\n");
+    opened.stash_create("older", false).unwrap();
+    let older_id = git_stdout(repo, &["rev-parse", "refs/stash"]);
+    write(repo, "a.txt", "newer\n");
+    opened.stash_create("newer", false).unwrap();
+
+    opened.stash_pop(0).unwrap();
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "newer\n");
+    assert_eq!(git_stdout(repo, &["rev-parse", "refs/stash"]), older_id);
+
+    let error = opened.stash_pop(0).unwrap_err();
+    assert_git_failure(
+        &error,
+        "git stash pop",
+        GitFailureId::WorktreeWouldBeOverwritten,
+    );
+    assert_eq!(git_stdout(repo, &["rev-parse", "refs/stash"]), older_id);
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "newer\n");
+}
+
+#[test]
 fn stash_apply_conflict_is_mergeable() {
     test_git_env::ensure_initialized();
     let dir = tempfile::tempdir().unwrap();
@@ -757,6 +793,33 @@ fn discard_worktree_changes_reverts_modified_file_to_head() {
         .unwrap();
     assert!(status.staged.is_empty());
     assert!(status.unstaged.is_empty());
+}
+
+#[test]
+fn discard_unstaged_preserves_a_file_staged_after_selection() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init"]);
+    write(repo, "keep.txt", "new");
+    write(repo, "discard.txt", "untracked");
+    let opened = GixBackend.open(repo).unwrap();
+    let before = opened
+        .status(&gitcomet_core::services::CancellationToken::new())
+        .unwrap();
+    let paths: Vec<_> = before
+        .unstaged
+        .iter()
+        .map(|entry| entry.path.as_path())
+        .collect();
+    assert_eq!(paths.len(), 2);
+
+    run_git(repo, &["add", "keep.txt"]);
+    opened.discard_unstaged_changes(&paths).unwrap();
+
+    assert_eq!(fs::read_to_string(repo.join("keep.txt")).unwrap(), "new");
+    assert_eq!(git_stdout(repo, &["show", ":keep.txt"]), "new");
+    assert!(!repo.join("discard.txt").exists());
 }
 
 #[test]

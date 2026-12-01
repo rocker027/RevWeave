@@ -360,6 +360,7 @@ pub enum Effect {
     DiscardWorktreeChangesPaths {
         repo_id: RepoId,
         paths: Vec<PathBuf>,
+        unstaged_only: bool,
     },
     Commit {
         repo_id: RepoId,

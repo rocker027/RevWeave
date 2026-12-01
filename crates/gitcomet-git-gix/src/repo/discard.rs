@@ -8,7 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 impl GixRepo {
-    pub(super) fn discard_worktree_changes_impl(&self, paths: &[&Path]) -> Result<()> {
+    pub(super) fn discard_worktree_changes_impl(
+        &self,
+        paths: &[&Path],
+        unstaged_only: bool,
+    ) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -33,7 +37,7 @@ impl GixRepo {
 
         for entry in status.unstaged.iter() {
             let path = entry.path.as_path();
-            if !selected.contains(path) {
+            if !selected.contains(path) || (unstaged_only && submodule_paths.contains(path)) {
                 continue;
             }
 
@@ -49,7 +53,7 @@ impl GixRepo {
         let mut remove_paths: Vec<&Path> = Vec::with_capacity(paths.len());
         for entry in status.staged.iter() {
             let path = entry.path.as_path();
-            if !selected.contains(path) {
+            if unstaged_only || !selected.contains(path) {
                 continue;
             }
 

@@ -9,13 +9,17 @@ pub(in crate::view) struct AiCommitDraft {
     pub head: Option<CommitId>,
     pub head_branch_rev: u64,
     pub worktree_write_rev: u64,
+    pub staged_status_rev: u64,
     pub text: AiCommitText,
 }
 
 pub(in crate::view) enum AiCommitText {
     Original(crate::kit::text_model::TextModelSnapshot),
     Edited,
-    Suggestion(SharedString),
+    Suggestion(
+        SharedString,
+        gitcomet_state::store::orca_commit_message::StagedTrees,
+    ),
 }
 
 impl AiCommitDraft {
@@ -23,6 +27,7 @@ impl AiCommitDraft {
         self.lifetime == repo.lifetime()
             && self.head_branch_rev == repo.head_branch_rev
             && self.worktree_write_rev == repo.local_worktree_write_rev
+            && self.staged_status_rev == repo.staged_status_cache_rev()
             && repo.local_actions_in_flight == 0
             && self.head == repo.head_commit_id()
             && repo.commit_in_flight == 0

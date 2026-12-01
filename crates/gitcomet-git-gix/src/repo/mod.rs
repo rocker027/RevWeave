@@ -1439,7 +1439,13 @@ impl GitRepository for GixRepo {
     fn stash_apply(&self, index: usize) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.stash_apply_impl(index)
+        self.stash_restore_impl(index, false)
+    }
+
+    fn stash_pop(&self, index: usize) -> Result<()> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.stash_restore_impl(index, true)
     }
 
     fn stash_drop(&self, index: usize) -> Result<()> {
@@ -2102,13 +2108,31 @@ impl GitRepository for GixRepo {
         self.conclude_merge_impl(message)
     }
 
+    fn check_merge_ignored_collisions(&self, source: &CommitId) -> Result<()> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.check_merge_ignored_collisions_impl(source)
+    }
+
+    fn rollback_to_head_checked(
+        &self,
+        expected_head: &CommitId,
+        target: &CommitId,
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.rollback_to_head_checked_impl(expected_head, target)
+    }
+
     fn remove_worktree_checked(
         &self,
         path: &Path,
         expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: &gitcomet_core::worktree_finish::IgnoredFilesFingerprint,
     ) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
-        self.remove_worktree_checked_impl(path, expected_head)
+        self.remove_worktree_checked_impl(path, expected_head, expected_branch, expected_ignored)
     }
 
     fn resolve_ref_commit(&self, reference: &str) -> Result<Option<CommitId>> {
@@ -2253,7 +2277,13 @@ impl GitRepository for GixRepo {
     fn discard_worktree_changes(&self, paths: &[&Path]) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.discard_worktree_changes_impl(paths)
+        self.discard_worktree_changes_impl(paths, false)
+    }
+
+    fn discard_unstaged_changes(&self, paths: &[&Path]) -> Result<()> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.discard_worktree_changes_impl(paths, true)
     }
 }
 

@@ -60,6 +60,7 @@ pub(super) fn test_terminal_instance(
         )
     });
     TerminalInstance {
+        launch_cwd: PathBuf::from("/tmp/terminal-exit-test"),
         focus_handle,
         pty_sender: None,
         child_pid: None,

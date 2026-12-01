@@ -576,13 +576,30 @@ fn commit_message_focus_after_initial_draw_accepts_typed_input(cx: &mut gpui::Te
     assert_eq!(text, "x");
 }
 
+fn ai_repo(
+    id: u64,
+) -> (
+    tempfile::TempDir,
+    gitcomet_state::model::RepoState,
+    gitcomet_state::store::orca_commit_message::StagedTrees,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_support::git(dir.path(), &["init", "-q"]);
+    std::fs::write(dir.path().join("staged.txt"), "first").unwrap();
+    crate::test_support::git(dir.path(), &["add", "staged.txt"]);
+    let trees = gitcomet_state::store::orca_commit_message::StagedTrees::read(dir.path()).unwrap();
+    let mut repo = staged_repo(id);
+    repo.spec.workdir = dir.path().to_owned();
+    (dir, repo, trees)
+}
+
 #[gpui::test]
 fn ai_commit_message_preserves_edits_until_explicitly_applied(cx: &mut gpui::TestAppContext) {
     let (view, cx) = new_commit_view(cx);
-    let a = staged_repo(41);
+    let (dir, a, trees) = ai_repo(41);
     let b = staged_repo(42);
     let id = a.id;
-    for background in [false, true] {
+    for (background, restaged) in [(false, false), (true, false), (false, true)] {
         commit_box_window(cx, &view, two_repo_state(a.clone(), b.clone(), id));
         set_commit_box_text(cx, &view, "original");
         cx.update(|_, app| {
@@ -597,7 +614,7 @@ fn ai_commit_message_preserves_edits_until_explicitly_applied(cx: &mut gpui::Tes
         }
         cx.update(|_, app| {
             view.read(app).details_pane.clone().update(app, |pane, cx| {
-                pane.receive_ai_commit_message(id, "AI suggestion".into(), cx);
+                pane.receive_ai_commit_message(id, "AI suggestion".into(), trees.clone(), cx);
             });
         });
         if background {
@@ -611,8 +628,26 @@ fn ai_commit_message_preserves_edits_until_explicitly_applied(cx: &mut gpui::Tes
         let button = cx
             .debug_bounds("apply_ai_commit_suggestion")
             .expect("offer suggestion");
+        if restaged {
+            std::fs::write(dir.path().join("staged.txt"), "second").unwrap();
+            crate::test_support::git(dir.path(), &["add", "staged.txt"]);
+        }
         cx.simulate_click(button.center(), Modifiers::default());
-        assert_eq!(commit_box_text_of(cx, &view), "AI suggestion");
+        super::super::shortcuts::wait_until(cx, "suggestion checked against the index", |cx| {
+            cx.update(|_, app| {
+                view.read(app)
+                    .details_pane
+                    .read(app)
+                    .commit_message_generation
+                    .is_none()
+            })
+        });
+        let expected = if restaged {
+            "my changes"
+        } else {
+            "AI suggestion"
+        };
+        assert_eq!(commit_box_text_of(cx, &view), expected);
     }
 }
 
@@ -621,13 +656,13 @@ fn ai_commit_message_applies_to_unchanged_draft_and_ignores_a_submitted_request(
     cx: &mut gpui::TestAppContext,
 ) {
     let (view, cx) = new_commit_view(cx);
-    let repo = staged_repo(61);
+    let (_dir, repo, trees) = ai_repo(61);
     let id = repo.id;
     commit_box_window(cx, &view, app_state_with_repo(repo, id));
     cx.update(|_, app| {
         view.read(app).details_pane.clone().update(app, |pane, cx| {
             assert!(pane.begin_ai_commit_message(cx).is_some());
-            pane.receive_ai_commit_message(id, "generated".into(), cx);
+            pane.receive_ai_commit_message(id, "generated".into(), trees.clone(), cx);
         });
     });
     assert_eq!(commit_box_text_of(cx, &view), "generated");
@@ -640,7 +675,7 @@ fn ai_commit_message_applies_to_unchanged_draft_and_ignores_a_submitted_request(
     set_commit_box_text(cx, &view, "");
     cx.update(|_, app| {
         view.read(app).details_pane.clone().update(app, |pane, cx| {
-            pane.receive_ai_commit_message(id, "late".into(), cx);
+            pane.receive_ai_commit_message(id, "late".into(), trees.clone(), cx);
             assert!(!pane.ai_commit_drafts.contains_key(&id));
         });
     });
@@ -650,7 +685,7 @@ fn ai_commit_message_applies_to_unchanged_draft_and_ignores_a_submitted_request(
 #[gpui::test]
 fn ai_commit_message_respects_restored_text_and_checkout_changes(cx: &mut gpui::TestAppContext) {
     let (view, cx) = new_commit_view(cx);
-    let mut repo = staged_repo(44);
+    let (_dir, mut repo, trees) = ai_repo(44);
     let id = repo.id;
     repo.head_branch = gitcomet_state::model::Loadable::Ready("main".into());
     commit_box_window(cx, &view, app_state_with_repo(repo.clone(), id));
@@ -663,7 +698,7 @@ fn ai_commit_message_respects_restored_text_and_checkout_changes(cx: &mut gpui::
     set_commit_box_text(cx, &view, "");
     cx.update(|_, app| {
         view.read(app).details_pane.clone().update(app, |pane, cx| {
-            pane.receive_ai_commit_message(id, "suggestion".into(), cx);
+            pane.receive_ai_commit_message(id, "suggestion".into(), trees.clone(), cx);
         });
     });
     assert_eq!(commit_box_text_of(cx, &view), "");
@@ -685,7 +720,7 @@ fn ai_commit_message_ignores_a_checkout_in_progress_or_just_completed(
 ) {
     let (view, cx) = new_commit_view(cx);
     for in_progress in [true, false] {
-        let mut repo = staged_repo(62);
+        let (_dir, mut repo, trees) = ai_repo(62);
         let id = repo.id;
         commit_box_window(cx, &view, app_state_with_repo(repo.clone(), id));
         cx.update(|_, app| {
@@ -701,7 +736,7 @@ fn ai_commit_message_ignores_a_checkout_in_progress_or_just_completed(
         commit_box_window(cx, &view, app_state_with_repo(repo, id));
         cx.update(|_, app| {
             view.read(app).details_pane.clone().update(app, |pane, cx| {
-                pane.receive_ai_commit_message(id, "obsolete".into(), cx);
+                pane.receive_ai_commit_message(id, "obsolete".into(), trees.clone(), cx);
                 assert!(!pane.ai_commit_drafts.contains_key(&id));
                 if in_progress {
                     assert!(pane.begin_ai_commit_message(cx).is_none());
