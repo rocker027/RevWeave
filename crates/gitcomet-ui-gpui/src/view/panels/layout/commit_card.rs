@@ -397,7 +397,7 @@ impl DetailsPaneView {
                     .child(
                         div()
                             .text_size(theme.ui_text(12.0))
-                            .text_color(theme.colors.foreground.secondary)
+                            .text_color(theme.colors.foreground.primary)
                             .line_clamp(1)
                             .whitespace_nowrap()
                             .child(when),
