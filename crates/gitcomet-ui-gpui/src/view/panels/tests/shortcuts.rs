@@ -9,14 +9,22 @@ use std::time::{Duration, Instant};
 fn shortcut_entry<'a>(
     model: &'a ContextMenuModel,
     shortcut: &str,
-) -> (&'a ContextMenuAction, usize) {
+) -> (&'a ContextMenuAction, Option<usize>) {
     if shortcut == "Enter" {
         let ix = runtime_entry_ix_for_shortcut(model, shortcut)
             .unwrap_or_else(|| panic!("expected shortcut `{shortcut}` to resolve at runtime"));
         return match model.items.get(ix) {
-            Some(ContextMenuItem::Entry { action, .. }) => (action.as_ref(), ix),
+            Some(ContextMenuItem::Entry { action, .. }) => (action.as_ref(), Some(ix)),
             _ => panic!("expected runtime shortcut `{shortcut}` to target an entry"),
         };
+    }
+
+    if let Some((_, _, action)) = model
+        .shortcut_actions
+        .iter()
+        .find(|(key, _, _)| key.as_ref() == shortcut)
+    {
+        return (action, None);
     }
 
     model
@@ -28,7 +36,7 @@ fn shortcut_entry<'a>(
                 shortcut: Some(entry_shortcut),
                 action,
                 ..
-            } if entry_shortcut.as_ref() == shortcut => Some((action.as_ref(), ix)),
+            } if entry_shortcut.as_ref() == shortcut => Some((action.as_ref(), Some(ix))),
             _ => None,
         })
         .unwrap_or_else(|| panic!("expected shortcut `{shortcut}` to exist"))
@@ -48,7 +56,20 @@ fn runtime_entry_ix_for_shortcut(model: &ContextMenuModel, shortcut: &str) -> Op
 macro_rules! assert_shortcut_action {
     ($model:expr, $shortcut:expr, $pat:pat $(if $guard:expr)? ) => {{
         let (action, expected_ix) = shortcut_entry(&$model, $shortcut);
-        if let Some(runtime_ix) = runtime_entry_ix_for_shortcut(&$model, $shortcut) {
+        if expected_ix.is_none() {
+            let disabled = $model.shortcut_actions.iter()
+                .find(|(_, _, candidate)| std::ptr::eq(candidate, action)).unwrap().1;
+            let runtime_action = super::super::popover::context_menu::context_menu_shortcut_action(&$model, &$shortcut.to_ascii_lowercase());
+            if disabled {
+                assert!(runtime_action.is_none(), "disabled collapsed shortcut must not resolve");
+            } else {
+                assert!(runtime_action.is_some_and(|resolved| std::ptr::eq(resolved, action)),
+                    "collapsed shortcut resolves to the declared action");
+            }
+        }
+        if let Some(expected_ix) = expected_ix
+            && let Some(runtime_ix) = runtime_entry_ix_for_shortcut(&$model, $shortcut)
+        {
             assert_eq!(
                 runtime_ix, expected_ix,
                 "expected runtime resolution for `{}` to target entry {}",

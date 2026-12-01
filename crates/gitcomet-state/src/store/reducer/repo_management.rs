@@ -832,6 +832,13 @@ fn remove_repo(
         state.branch_exists_prompt = None;
     }
     if state
+        .rejected_push_prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.repo_id == repo_id)
+    {
+        state.rejected_push_prompt = None;
+    }
+    if state
         .force_delete_branch_prompt
         .as_ref()
         .is_some_and(|prompt| prompt.repo_id == repo_id)
@@ -1127,6 +1134,7 @@ fn fill_set_active_repo_inline_impl(
     let changed = previous_active != Some(repo_id);
     let reuse_selected_diff = repo_switch_reuses_selected_diff(state, repo_id, unchanged);
     if changed {
+        state.rejected_push_prompt = None;
         // The inactive tab may have observed a HEAD move while no monitor was
         // attached to it. Refresh its retained path before capturing the diff
         // reload plan below.

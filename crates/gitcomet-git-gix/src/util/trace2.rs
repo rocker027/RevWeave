@@ -384,6 +384,9 @@ pub(super) fn apply_trace2_event(
                 .get("code")
                 .and_then(serde_json::Value::as_i64)
                 .and_then(|code| i32::try_from(code).ok());
+            if hook.name == "pre-push" && exit_code.is_some_and(|code| code != 0) {
+                context.record_pre_push_rejection();
+            }
             if hook.can_reject_refs && exit_code.is_some_and(|code| code != 0) {
                 context.record_ref_transaction_rejection();
                 if hooks.merge_sessions.contains(sid) {

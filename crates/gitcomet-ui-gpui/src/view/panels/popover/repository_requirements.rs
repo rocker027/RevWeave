@@ -104,6 +104,8 @@ impl PopoverKind {
             | Self::FileHistoryCommitMenu { .. }
             | Self::PushSetUpstreamPrompt { .. }
             | Self::ForcePushConfirm { .. }
+            | Self::RejectedPushConfirm(_)
+            | Self::BranchDeleteConfirm { .. }
             | Self::ForceDeleteBranchConfirm(_)
             | Self::ForceRemoveWorktreeConfirm(_)
             | Self::PullPicker
@@ -327,6 +329,7 @@ impl PopoverHost {
             | ContextMenuAction::ConvertLineEndings { .. }
             | ContextMenuAction::SaveWithEncoding { .. }
             | ContextMenuAction::SetTabSize { .. }
+            | ContextMenuAction::ToggleHistoryActionGroup { .. }
             | ContextMenuAction::ToggleHistoryRefGroup { .. }
             | ContextMenuAction::AddRepoMenu(_)
             | ContextMenuAction::OpenWorktreeDiff { .. }

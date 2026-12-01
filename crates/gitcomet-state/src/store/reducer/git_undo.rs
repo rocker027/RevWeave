@@ -262,9 +262,11 @@ fn command_keeps_git_undo(command: &RepoCommandKind) -> bool {
             | RepoCommandKind::PushAfterCommit { .. }
             | RepoCommandKind::ForcePush
             | RepoCommandKind::ForcePushWithLease { .. }
+            | RepoCommandKind::RetryRejectedPush { .. }
             | RepoCommandKind::PushSetUpstream { .. }
             | RepoCommandKind::SetUpstreamBranch { .. }
             | RepoCommandKind::UnsetUpstreamBranch { .. }
+            | RepoCommandKind::DeleteLocalAndRemoteBranch { .. }
             | RepoCommandKind::DeleteRemoteBranch { .. }
             | RepoCommandKind::DeleteRemoteBranches { .. }
             | RepoCommandKind::CreateTag { .. }

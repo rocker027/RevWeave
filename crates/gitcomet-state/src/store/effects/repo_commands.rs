@@ -153,6 +153,10 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
                 context
             }
         }
+        RepoCommandKind::RetryRejectedPush { reviewed } => {
+            let lease = &reviewed.lease;
+            format!("{} → {}/{}", lease.local_branch, lease.remote, lease.branch)
+        }
         RepoCommandKind::ForcePushWithLease { lease } => {
             format!("{} → {}/{}", lease.local_branch, lease.remote, lease.branch)
         }
@@ -163,6 +167,12 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
             format!("{branch} → {}/{}", upstream.remote, upstream.branch)
         }
         RepoCommandKind::UnsetUpstreamBranch { branch } => branch.clone(),
+        RepoCommandKind::DeleteLocalAndRemoteBranch {
+            local,
+            remote,
+            branch,
+            ..
+        } => format!("{local}, {remote}/{branch}"),
         RepoCommandKind::DeleteRemoteBranch { remote, branch } => {
             format!("{remote}/{branch}")
         }
@@ -2925,6 +2935,18 @@ pub(super) fn schedule(
             tracking_branch_context(thread_state, repo_id),
             auth,
         ),
+        RepoCommandEffect::RetryRejectedPush {
+            repo_id,
+            reviewed,
+            auth,
+        } => {
+            let command = RepoCommandKind::RetryRejectedPush {
+                reviewed: reviewed.clone(),
+            };
+            schedule_repo_command(executor, repos, msg_tx, repo_id, command, move |repo| {
+                run_with_git_auth(auth, || repo.retry_rejected_push_with_output(&reviewed))
+            });
+        }
         RepoCommandEffect::ForcePushWithLease {
             repo_id,
             lease,
@@ -2952,6 +2974,37 @@ pub(super) fn schedule(
         } => schedule_set_upstream_branch(executor, repos, msg_tx, repo_id, branch, upstream),
         RepoCommandEffect::UnsetUpstreamBranch { repo_id, branch } => {
             schedule_unset_upstream_branch(executor, repos, msg_tx, repo_id, branch)
+        }
+        RepoCommandEffect::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local,
+            remote,
+            branch,
+            auth,
+            force,
+            expected_local,
+            expected_remote,
+        } => {
+            let command = RepoCommandKind::DeleteLocalAndRemoteBranch {
+                local: local.clone(),
+                remote: remote.clone(),
+                branch: branch.clone(),
+                force,
+                expected_local: expected_local.clone(),
+                expected_remote: expected_remote.clone(),
+            };
+            schedule_repo_command(executor, repos, msg_tx, repo_id, command, move |repo| {
+                run_with_git_auth(auth, || {
+                    repo.delete_local_and_remote_branch_with_output(
+                        &local,
+                        &remote,
+                        &branch,
+                        force,
+                        &expected_local,
+                        &expected_remote,
+                    )
+                })
+            });
         }
         RepoCommandEffect::DeleteRemoteBranch {
             repo_id,

@@ -959,6 +959,7 @@ impl PopoverHost {
             pin_menu_scroll: UniformListScrollHandle::default(),
             context_menu_row_extents: Default::default(),
             expanded_history_ref: None,
+            expanded_history_action_group: None,
             first_history_ref_click: None,
             history_ref_expansion_task: None,
             repo_picker_selected_index: None,
@@ -1096,6 +1097,11 @@ impl PopoverHost {
             submodule_name_input,
             submodule_add_advanced_expanded: false,
             submodule_force_enabled: false,
+            branch_delete_include_unmerged: false,
+            branch_delete_include_unmerged_focus_handle: cx
+                .focus_handle()
+                .tab_index(0)
+                .tab_stop(true),
             rebase_reword_input,
             rebase_reword_description_input,
             rebase_reword_description_scroll,
@@ -1477,6 +1483,8 @@ impl PopoverHost {
         self.pin_menu_entries = None;
         self.context_menu_selected_ix = None;
         self.expanded_history_ref = None;
+        self.expanded_history_action_group = None;
+        self.branch_delete_include_unmerged = false;
         self.first_history_ref_click = None;
         self.history_ref_expansion_task = None;
         self.picker_row_menu = None;
@@ -1666,9 +1674,27 @@ impl PopoverHost {
         cx.stop_propagation();
     }
 
+    pub(in crate::view) fn close_stale_rejected_push_prompt(
+        &mut self,
+        state: &AppState,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(PopoverKind::RejectedPushConfirm(prompt)) = self.popover.as_ref()
+            && (state.active_repo != Some(prompt.repo_id)
+                || state.rejected_push_prompt.as_ref() != Some(prompt))
+        {
+            self.close_popover(cx);
+        }
+    }
+
     /// A force prompt lives in shared state and must be dismissed there too,
     /// or the same refusal could not offer it again.
     fn dismiss_open_force_prompt(&self) {
+        if let Some(PopoverKind::RejectedPushConfirm(prompt)) = self.popover.as_ref() {
+            self.store.dispatch(Msg::DismissRejectedPush {
+                prompt: prompt.clone(),
+            });
+        }
         if let Some(PopoverKind::ForceRemoveWorktreeConfirm(prompt)) = self.popover.as_ref() {
             self.store.dispatch(Msg::DismissForceRemoveWorktreePrompt {
                 prompt: prompt.clone(),
@@ -2063,6 +2089,8 @@ impl PopoverHost {
         self.first_history_ref_click = None;
         self.history_ref_expansion_task = None;
         // A ref picked from the row's ref list opens with its actions showing.
+        self.expanded_history_action_group = None;
+        self.branch_delete_include_unmerged = false;
         self.expanded_history_ref = match &kind {
             PopoverKind::CommitMenu {
                 refs: CommitMenuRefs::Only(target),

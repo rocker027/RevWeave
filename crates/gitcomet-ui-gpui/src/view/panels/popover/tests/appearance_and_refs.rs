@@ -163,6 +163,7 @@ fn history_ref_chooser_keeps_typed_refs_worktrees_and_keyboard_actions(
     cx.update(|_, app| {
         view.update(app, |this, cx| this.popover_host.update(cx, |host, cx| {
         assert_eq!(host.expanded_history_ref, Some(release.clone()));
+        host.expanded_history_action_group = Some((Some(release.clone()), HistoryActionGroup::History));
         let model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
         let open = model.groups[1].start + 1;
         assert!(matches!(&model.items[open],
@@ -192,6 +193,7 @@ fn history_ref_chooser_keeps_typed_refs_worktrees_and_keyboard_actions(
             matches!(item, ContextMenuItem::Entry { action, .. }
                 if matches!(action.as_ref(), ContextMenuAction::OpenRepo { .. }))));
         host.expanded_history_ref = Some(HistoryMenuRef::Tag("release".into()));
+        host.expanded_history_action_group = Some((host.expanded_history_ref.clone(), HistoryActionGroup::Delete));
         let tag_model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
         assert!(tag_model.items.iter().any(|item| matches!(item,
             ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
@@ -205,6 +207,7 @@ fn history_ref_chooser_keeps_typed_refs_worktrees_and_keyboard_actions(
                 ContextMenuAction::OpenPopover { kind: PopoverKind::CheckoutRemoteBranchPrompt { remote, branch, .. } }
                     if remote == "team/alice" && branch == "release"))));
         host.expanded_history_ref = Some(release.clone());
+        host.expanded_history_action_group = None;
         }));
     });
     simulate_key_press(cx, "left");
@@ -427,6 +430,10 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
                         window,
                         cx,
                     );
+                    host.expanded_history_action_group = Some((
+                        host.expanded_history_ref.clone(),
+                        HistoryActionGroup::CopyCompare,
+                    ));
                     let model = host
                         .context_menu_model(host.popover.as_ref().unwrap(), cx)
                         .unwrap();
@@ -450,9 +457,14 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
                             _ => None,
                         })
                         .collect();
-                    // Expanded groups carry their own "Copy branch name"; skip them.
-                    let commit_section = model.groups.last().map_or(0, |group| group.end);
-                    let copied_branch_names = model.items[commit_section..]
+                    // A picked branch exposes Copy inside that branch's category.
+                    // The general commit menu exposes its own Copy category below refs.
+                    let copy_start = if host.expanded_history_ref.is_some() {
+                        0
+                    } else {
+                        model.groups.last().map_or(0, |group| group.end)
+                    };
+                    let copied_branch_names = model.items[copy_start..]
                         .iter()
                         .filter_map(|item| match item {
                             ContextMenuItem::Entry { label, action, .. }
@@ -995,4 +1007,122 @@ fn pull_controls_on_adjusted_branches_follow_annex_support_and_settings(
             });
         }
     }
+}
+
+#[gpui::test]
+fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let repo = ref_repo();
+    let repo_id = repo.id;
+    let commit_id = repo.branches.ready().unwrap()[0].target.clone();
+    let state = Arc::new(AppState {
+        active_repo: Some(repo_id),
+        repos: vec![repo],
+        ..AppState::test_default()
+    });
+    store.replace_snapshot_for_test(state);
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    let kind = PopoverKind::CommitMenu {
+        repo_id,
+        commit_id,
+        refs: CommitMenuRefs::All,
+    };
+    cx.update(|window, app| {
+        view.read(app).popover_host.clone().update(app, |host, cx| {
+            host.open_popover_at(kind.clone(), point(px(20.0), px(20.0)), window, cx);
+            let model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
+            assert!(!model.items.iter().any(|item| matches!(item,
+                ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(), ContextMenuAction::CopyCommitSha { .. }))));
+            let copy = model.items.iter().position(|item| matches!(item,
+                ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryActionGroup {
+                    target: None, group: HistoryActionGroup::CopyCompare }))).unwrap();
+            host.context_menu_selected_ix = Some(copy);
+        });
+        let _ = window.draw(app);
+    });
+    simulate_key_press(cx, "right");
+    cx.update(|_, app| {
+        let host = view.read(app).popover_host.read(app);
+        assert_eq!(
+            host.expanded_history_action_group,
+            Some((None, HistoryActionGroup::CopyCompare))
+        );
+    });
+    simulate_key_press(cx, "left");
+    cx.update(|_, app| {
+        assert!(
+            view.read(app)
+                .popover_host
+                .read(app)
+                .expanded_history_action_group
+                .is_none()
+        )
+    });
+    simulate_key_press(cx, "enter");
+    cx.update(|_, app| {
+        assert_eq!(
+            view.read(app)
+                .popover_host
+                .read(app)
+                .expanded_history_action_group,
+            Some((None, HistoryActionGroup::CopyCompare))
+        )
+    });
+    simulate_key_press(cx, "enter");
+    cx.update(|_, app| {
+        assert!(
+            view.read(app)
+                .popover_host
+                .read(app)
+                .expanded_history_action_group
+                .is_none()
+        )
+    });
+    simulate_key_press(cx, "right");
+    simulate_key_press(cx, "escape");
+    cx.update(|window, app| {
+        view.read(app).popover_host.clone().update(app, |host, cx| {
+            host.open_popover_at(kind, point(px(20.0), px(20.0)), window, cx);
+            assert!(host.expanded_history_action_group.is_none());
+        });
+    });
+}
+
+#[gpui::test]
+fn collapsed_graph_action_groups_keep_the_copy_sha_shortcut(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let repo = ref_repo();
+    let repo_id = repo.id;
+    let commit_id = repo.branches.ready().unwrap()[0].target.clone();
+    store.replace_snapshot_for_test(Arc::new(AppState {
+        active_repo: Some(repo_id),
+        repos: vec![repo],
+        ..AppState::test_default()
+    }));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    cx.update(|window, app| {
+        view.read(app).popover_host.clone().update(app, |host, cx| {
+            host.open_popover_at(
+                PopoverKind::CommitMenu {
+                    repo_id,
+                    commit_id: commit_id.clone(),
+                    refs: CommitMenuRefs::All,
+                },
+                point(px(20.0), px(20.0)),
+                window,
+                cx,
+            );
+            assert!(host.expanded_history_action_group.is_none());
+        });
+        let _ = window.draw(app);
+    });
+    simulate_key_press(cx, "c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(commit_id.as_ref().into())
+    );
+    cx.update(|_, app| assert!(view.read(app).popover_host.read(app).popover.is_none()));
 }

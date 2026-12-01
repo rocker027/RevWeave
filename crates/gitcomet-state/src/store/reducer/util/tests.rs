@@ -1647,3 +1647,75 @@ fn uncertain_ai_receipt_keeps_the_actual_worktree_in_command_and_action_logs() {
         &entry.kind, CommandLogKind::RepairBlocked { workdir } if workdir == target
     )));
 }
+
+#[test]
+fn push_outcome_reads_porcelain_statuses_without_hiding_ref_updates() {
+    for (stdout, stderr, expected) in [
+        (
+            "To /tmp/remote\n=\trefs/heads/feature:refs/heads/published\t[up to date]\nDone\n",
+            "",
+            "Everything up-to-date",
+        ),
+        (
+            "=\trefs/heads/one:refs/heads/one\t[up to date]\n=\trefs/heads/two:refs/heads/two\t[up to date]\n",
+            "",
+            "Everything up-to-date",
+        ),
+        (
+            "=\trefs/heads/one:refs/heads/one\t[up to date]\n \trefs/heads/two:refs/heads/two\t1234567..abcdef0\n",
+            "",
+            "Completed",
+        ),
+        (
+            "+\trefs/heads/two:refs/heads/two\t1234567...abcdef0 (forced update)\n=\trefs/heads/one:refs/heads/one\t[up to date]\n",
+            "Everything up-to-date from a hook",
+            "Completed",
+        ),
+        (
+            "*\trefs/heads/new:refs/heads/new\t[new branch]\n",
+            "",
+            "Completed",
+        ),
+        ("-\t:refs/heads/old\t[deleted]\n", "", "Completed"),
+        ("", "Everything up-to-date\n", "Everything up-to-date"),
+        ("", "", "Completed"),
+        (
+            "To /tmp/remote\n=not a porcelain status\nDone\n",
+            "",
+            "Completed",
+        ),
+        (
+            "=\trefs/heads/one:refs/heads/one\t[up to date]\n",
+            UPSTREAM_CONFIG_WRITE_FAILED,
+            "Pushed, but the upstream was not saved",
+        ),
+    ] {
+        let output = command_output("git push --porcelain", stdout, stderr);
+        assert_eq!(push_outcome(&output), expected, "{stdout:?}, {stderr:?}");
+    }
+}
+
+#[test]
+fn push_outcome_porcelain_up_to_date_flows_into_selected_branch_summary() {
+    let (_, summary) = summarize_command(
+        &RepoCommandKind::PushBranch {
+            local_branch: "feature".into(),
+            upstream: Upstream {
+                remote: "fork".into(),
+                branch: "published".into(),
+            },
+            set_upstream: false,
+        },
+        &command_output(
+            "git push --porcelain",
+            "=\trefs/heads/feature:refs/heads/published\t[up to date]\n",
+            "",
+        ),
+        true,
+        None,
+    );
+    assert_eq!(
+        summary,
+        "Push feature → fork/published: Everything up-to-date"
+    );
+}

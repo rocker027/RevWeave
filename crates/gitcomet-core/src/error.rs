@@ -108,6 +108,13 @@ impl Error {
         self
     }
 
+    pub fn with_rejected_push(mut self, context: crate::services::RejectedPush) -> Self {
+        if let ErrorKind::Git(failure) = &mut Arc::make_mut(&mut self.data).kind {
+            failure.extras_mut().rejected_push = Some(context);
+        }
+        self
+    }
+
     pub fn with_remote_overwrite(mut self, context: crate::domain::RemoteOverwriteContext) -> Self {
         if let ErrorKind::Git(failure) = &mut Arc::make_mut(&mut self.data).kind {
             failure.extras_mut().remote_overwrite = Some(Arc::new(context));
@@ -224,6 +231,7 @@ struct GitFailureExtras {
     auth_outcome: Option<crate::auth::AuthOutcome>,
     fast_forward: Option<Arc<crate::domain::FastForwardContext>>,
     remote_overwrite: Option<Arc<crate::domain::RemoteOverwriteContext>>,
+    rejected_push: Option<crate::services::RejectedPush>,
 }
 
 impl GitFailure {
@@ -298,6 +306,10 @@ impl GitFailure {
 
     pub fn fast_forward(&self) -> Option<&Arc<crate::domain::FastForwardContext>> {
         self.extras.as_ref()?.fast_forward.as_ref()
+    }
+
+    pub fn rejected_push(&self) -> Option<&crate::services::RejectedPush> {
+        self.extras.as_ref()?.rejected_push.as_ref()
     }
 
     pub fn remote_overwrite(&self) -> Option<&Arc<crate::domain::RemoteOverwriteContext>> {

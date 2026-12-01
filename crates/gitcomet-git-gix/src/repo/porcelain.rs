@@ -10,7 +10,9 @@ use gitcomet_core::domain::{
 };
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::path_utils::{canonicalize_or_original, symlink_free_write_target};
-use gitcomet_core::services::{CheckoutRemoteBranchMode, CommitOperationOutcome, GitHooks, Result};
+use gitcomet_core::services::{
+    CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome, GitHooks, Result,
+};
 use gix::bstr::ByteSlice as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
@@ -714,6 +716,138 @@ impl GixRepo {
             ));
         }
         Err(git_command_failed_error(label, output))
+    }
+
+    fn ref_is_symbolic(&self, name: &str) -> Result<bool> {
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["symbolic-ref", "--quiet", name]);
+        let output = run_git_raw_output(cmd, "git symbolic-ref before branch deletion")?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(git_command_failed_error(
+                "git symbolic-ref before branch deletion",
+                output,
+            )),
+        }
+    }
+
+    /// Without an explicit force, both tips must remain reachable from HEAD after deletion.
+    fn combined_delete_local_tip(&self, local: &str, force: bool) -> Result<CommitId> {
+        if self.ref_is_symbolic(&format!("refs/heads/{local}"))? {
+            return Err(Error::new(ErrorKind::Backend(
+                "Select a direct local branch before deleting both branches.".into(),
+            )));
+        }
+        if let Some(holding) = branch_in_use_worktree_path(&self.reopen_repo()?, local)? {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Local branch '{local}' is used by worktree '{}'.",
+                holding.display_path().display()
+            ))));
+        }
+        let tip = self
+            .verified_commit(&format!("refs/heads/{local}"))?
+            .ok_or_else(|| {
+                Error::new(ErrorKind::Backend(format!(
+                    "Local branch '{local}' no longer exists."
+                )))
+            })?;
+        let head = self
+            .verified_commit("HEAD")?
+            .ok_or_else(|| Error::new(ErrorKind::Backend("HEAD has no commit.".into())))?;
+        if !force && !self.commit_is_ancestor(&tip, &head)? {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Local branch '{local}' is not fully merged into HEAD. Merge it before deleting both branches."
+            ))));
+        }
+        Ok(tip)
+    }
+
+    pub(super) fn delete_local_and_remote_branch_with_output_impl(
+        &self,
+        local: &str,
+        remote: &str,
+        branch: &str,
+        force: bool,
+        expected_local: &CommitId,
+        expected_remote: &CommitId,
+    ) -> Result<CommandOutput> {
+        validate_ref_like_arg(local, "local branch name")?;
+        validate_ref_like_arg(remote, "remote name")?;
+        validate_ref_like_arg(branch, "remote branch name")?;
+        validate_hex_commit_id(expected_local)?;
+        validate_hex_commit_id(expected_remote)?;
+        if self.combined_delete_local_tip(local, force)?.as_ref() != expected_local.as_ref() {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Local branch '{local}' changed since deletion was confirmed. Review the branch again."
+            ))));
+        }
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["remote", "get-url", "--push", "--all", remote]);
+        let push_urls = crate::util::run_git_capture(
+            cmd,
+            "git remote get-url before combined branch deletion",
+        )?;
+        if push_urls.lines().count() != 1 {
+            return Err(Error::new(ErrorKind::Backend("Deleting both branches requires one push URL. Select remote deletion separately for a remote with several push URLs.".into())));
+        }
+        let upstream = Upstream {
+            remote: remote.to_string(),
+            branch: branch.to_string(),
+        };
+        let tracking = self.live_tracking_ref(&upstream, "delete local and remote branch")?;
+        let current_remote = self.verified_commit(&tracking)?.ok_or_else(|| {
+            Error::new(ErrorKind::Backend(
+                "Fetch and review the remote branch before deleting both branches.".into(),
+            ))
+        })?;
+        if self.ref_is_symbolic(&tracking)? || current_remote.as_ref() != expected_remote.as_ref() {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "The tracking ref for '{remote}/{branch}' changed since deletion was confirmed. Fetch and review the remote branch again."
+            ))));
+        }
+        let head = self
+            .verified_commit("HEAD")?
+            .ok_or_else(|| Error::new(ErrorKind::Backend("HEAD has no commit.".into())))?;
+        if !force && !self.commit_is_ancestor(expected_remote, &head)? {
+            return Err(Error::new(ErrorKind::Backend("The remote branch is not fully merged into HEAD. Merge it before deleting both branches.".into())));
+        }
+        let mut output =
+            self.delete_remote_branch_with_lease_impl(remote, branch, Some(expected_remote))?;
+        let delete_local = (|| {
+            let head = self
+                .verified_commit("HEAD")?
+                .ok_or_else(|| Error::new(ErrorKind::Backend("HEAD has no commit.".into())))?;
+            if !force && !self.commit_is_ancestor(expected_remote, &head)? {
+                return Err(Error::new(ErrorKind::Backend(
+                    "HEAD changed and no longer contains the deleted remote branch.".into(),
+                )));
+            }
+            if self.combined_delete_local_tip(local, force)? != *expected_local {
+                return Err(Error::new(ErrorKind::Backend(
+                    "The local branch moved during remote deletion.".into(),
+                )));
+            }
+            let mut cmd = self.git_workdir_cmd();
+            cmd.args([
+                "update-ref",
+                "--no-deref",
+                "-d",
+                &format!("refs/heads/{local}"),
+                expected_local.as_ref(),
+            ]);
+            run_git_simple(cmd, "git update-ref checked local branch deletion")?;
+            delete_local_branch_config_section(&self.reopen_repo()?, local)
+        })();
+        if let Err(error) = delete_local {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Remote branch '{remote}/{branch}' at {expected_remote} was deleted. Local branch '{local}' could not be deleted completely: {error}. Refresh the branch list before retrying."
+            ))));
+        }
+        output
+            .stdout
+            .push_str(&format!("\nDeleted local branch {local}.\n"));
+        Ok(output)
     }
 
     /// Git's rule for `branch -d`: the tip must be in the branch's upstream,

@@ -74,6 +74,9 @@ pub enum RepoCommandKind {
         hooks: GitHooks,
     },
     ForcePush,
+    RetryRejectedPush {
+        reviewed: gitcomet_core::services::RejectedPush,
+    },
     ForcePushWithLease {
         lease: ForcePushLease,
     },
@@ -87,6 +90,14 @@ pub enum RepoCommandKind {
     },
     UnsetUpstreamBranch {
         branch: String,
+    },
+    DeleteLocalAndRemoteBranch {
+        local: String,
+        remote: String,
+        branch: String,
+        force: bool,
+        expected_local: CommitId,
+        expected_remote: CommitId,
     },
     DeleteRemoteBranch {
         remote: String,
@@ -305,9 +316,11 @@ impl RepoCommandKind {
                     | Self::PushAfterCommit { .. }
                     | Self::ForcePush
                     | Self::ForcePushWithLease { .. }
+                    | Self::RetryRejectedPush { .. }
                     | Self::PushSetUpstream { .. }
                     | Self::PushTag { .. }
                     | Self::DeleteRemoteTag { .. }
+                    | Self::DeleteLocalAndRemoteBranch { .. }
                     | Self::DeleteRemoteBranch { .. }
                     | Self::DeleteRemoteBranches { .. }
                     | Self::AddRemote { .. }
@@ -332,9 +345,11 @@ impl RepoCommandKind {
             | Self::PushAfterCommit { .. }
             | Self::ForcePush
             | Self::ForcePushWithLease { .. }
+            | Self::RetryRejectedPush { .. }
             | Self::PushSetUpstream { .. }
             | Self::SetUpstreamBranch { .. }
             | Self::UnsetUpstreamBranch { .. }
+            | Self::DeleteLocalAndRemoteBranch { .. }
             | Self::DeleteRemoteBranch { .. }
             | Self::DeleteRemoteBranches { .. }
             | Self::SquashCommits { .. }
@@ -448,9 +463,11 @@ impl RepoCommandKind {
             | Self::PushAfterCommit { .. }
             | Self::ForcePush
             | Self::ForcePushWithLease { .. }
+            | Self::RetryRejectedPush { .. }
             | Self::PushSetUpstream { .. }
             | Self::SetUpstreamBranch { .. }
             | Self::UnsetUpstreamBranch { .. }
+            | Self::DeleteLocalAndRemoteBranch { .. }
             | Self::DeleteRemoteBranch { .. }
             | Self::DeleteRemoteBranches { .. }
             | Self::CreateTag { .. }
@@ -509,7 +526,9 @@ impl RepoCommandKind {
             | Self::PushAfterCommit { .. }
             | Self::ForcePush
             | Self::ForcePushWithLease { .. }
+            | Self::RetryRejectedPush { .. }
             | Self::PushSetUpstream { .. }
+            | Self::DeleteLocalAndRemoteBranch { .. }
             | Self::DeleteRemoteBranch { .. }
             | Self::DeleteRemoteBranches { .. }
             | Self::PushTag { .. }
@@ -597,10 +616,13 @@ impl RepoCommandKind {
             } => "Push and set upstream",
             Self::Push | Self::PushBranch { .. } | Self::PushAfterCommit { .. } => "Push",
             Self::PushWithTags { request } => request.mode.label(),
-            Self::ForcePush | Self::ForcePushWithLease { .. } => "Force push",
+            Self::ForcePush | Self::ForcePushWithLease { .. } | Self::RetryRejectedPush { .. } => {
+                "Force push"
+            }
             Self::PushSetUpstream { .. } => "Push and set upstream",
             Self::SetUpstreamBranch { .. } => "Set upstream",
             Self::UnsetUpstreamBranch { .. } => "Unset upstream",
+            Self::DeleteLocalAndRemoteBranch { .. } => "Delete local and remote branch",
             Self::DeleteRemoteBranch { .. } | Self::DeleteRemoteBranches { .. } => {
                 "Delete remote branch"
             }

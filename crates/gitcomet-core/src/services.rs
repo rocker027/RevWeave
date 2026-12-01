@@ -628,13 +628,21 @@ pub struct SafePushAfterCommitTarget {
     pub local_head: CommitId,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ForcePushLease {
     pub remote: String,
     pub branch: String,
     pub expected: CommitId,
     pub local_branch: String,
     pub local_head: CommitId,
+}
+
+/// An ordinary push refused a specific branch. The destination fingerprint
+/// binds a later confirmation to the same push URL without retaining credentials.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RejectedPush {
+    pub lease: ForcePushLease,
+    pub destination_fingerprint: String,
 }
 
 /// Replay only `upstream..expected_head` onto an immutable parent, without
@@ -1931,6 +1939,13 @@ pub trait GitRepository: Send + Sync {
         }
     }
 
+    fn retry_rejected_push_with_output(&self, reviewed: &RejectedPush) -> Result<CommandOutput> {
+        let _ = reviewed;
+        Err(Error::new(ErrorKind::Unsupported(
+            "retrying a rejected named branch push is not implemented for this backend",
+        )))
+    }
+
     fn push_force_with_lease_with_output(&self, lease: &ForcePushLease) -> Result<CommandOutput> {
         let _ = lease;
         Err(Error::new(ErrorKind::Unsupported(
@@ -1960,6 +1975,21 @@ pub trait GitRepository: Send + Sync {
     fn unset_upstream_branch_with_output(&self, _branch: &str) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "unsetting a branch upstream is not implemented for this backend",
+        )))
+    }
+
+    /// Delete a local branch and its selected remote counterpart after checking both refs.
+    fn delete_local_and_remote_branch_with_output(
+        &self,
+        _local: &str,
+        _remote: &str,
+        _branch: &str,
+        _force: bool,
+        _expected_local: &CommitId,
+        _expected_remote: &CommitId,
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "combined branch deletion is not implemented for this backend",
         )))
     }
 

@@ -40,6 +40,7 @@ fn graph_commit_worktree_prompt_uses_the_full_sha(cx: &mut gpui::TestAppContext)
     let commit_id = CommitId("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
     cx.update(|window, app| {
         view.read(app).popover_host.clone().update(app, |host, cx| {
+            host.expanded_history_action_group = Some((None, HistoryActionGroup::Manage));
             let action = host
                 .context_menu_model(
                     &PopoverKind::CommitMenu {
@@ -388,6 +389,7 @@ fn merge_entry_names_and_gates_on_the_commits_own_repository(cx: &mut gpui::Test
         cx.update(|_window, app| {
             view.update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -579,6 +581,8 @@ fn commit_menu_copies_titles_in_history_order_including_uncached_commits(
             vcx.update(|window, app| {
                 let host = view.read(app).popover_host.clone();
                 host.update(app, |host, cx| {
+                    host.expanded_history_action_group =
+                        Some((None, HistoryActionGroup::CopyCompare));
                     let model = host
                         .context_menu_model(
                             &PopoverKind::CommitMenu {
@@ -665,6 +669,8 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
             .update(|_window, app| {
                 view.update(app, |this, cx| {
                     this.popover_host.update(cx, |host, cx| {
+                        host.expanded_history_action_group =
+                            Some((None, HistoryActionGroup::CopyCompare));
                         host.context_menu_model(
                             &PopoverKind::CommitMenu {
                                 repo_id,
@@ -803,6 +809,10 @@ fn commit_menu_lists_the_checked_out_branch_first(cx: &mut gpui::TestAppContext)
                 this.popover_host.update(cx, |host, cx| {
                     host.expanded_history_ref =
                         expanded.map(|name| HistoryMenuRef::Branch(BranchMenuTarget::local(name)));
+                    host.expanded_history_action_group = host
+                        .expanded_history_ref
+                        .clone()
+                        .map(|target| (Some(target), HistoryActionGroup::CopyCompare));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,

@@ -249,6 +249,9 @@ impl PopoverHost {
             PopoverKind::PushSetUpstreamPrompt { repo_id, mode, .. } => {
                 push_set_upstream_prompt::panel(self, repo_id, mode, cx)
             }
+            PopoverKind::RejectedPushConfirm(prompt) => {
+                rejected_push_confirm::panel(self, prompt, cx)
+            }
             PopoverKind::ForcePushConfirm { repo_id } => {
                 force_push_confirm::panel(self, repo_id, cx)
             }
@@ -624,6 +627,21 @@ impl PopoverHost {
             PopoverKind::SidebarAncestorMenu { repo_id, section } => {
                 self.context_menu_view(PopoverKind::SidebarAncestorMenu { repo_id, section }, cx)
             }
+            PopoverKind::BranchDeleteConfirm {
+                repo_id,
+                local,
+                remote,
+                expected_local,
+                expected_remote,
+            } => branch_delete_confirm::panel(
+                self,
+                repo_id,
+                local,
+                remote,
+                expected_local,
+                expected_remote,
+                cx,
+            ),
             PopoverKind::DeleteBranchesConfirm {
                 repo_id,
                 section,

@@ -24,6 +24,7 @@ pub(in super::super) mod context_menu;
 pub(in crate::view) use context_menu::compare_with_mark_label;
 #[cfg(test)]
 pub(in crate::view) use context_menu::fixup_target_blocker_for_test;
+mod branch_delete_confirm;
 mod create_branch_from_ref_prompt;
 mod create_tag_prompt;
 mod delete_branches_confirm;
@@ -56,6 +57,7 @@ mod picker_row_menu;
 mod pull_reconcile_prompt;
 mod push_set_upstream_prompt;
 mod rebase_onto_confirm;
+mod rejected_push_confirm;
 mod remote_add_prompt;
 mod remote_edit_url_prompt;
 mod remote_remove_confirm;
@@ -303,6 +305,7 @@ pub(in super::super) struct PopoverHost {
     /// scrolls into view.
     context_menu_row_extents: context_menu::RowExtents,
     expanded_history_ref: Option<HistoryMenuRef>,
+    expanded_history_action_group: Option<(Option<HistoryMenuRef>, HistoryActionGroup)>,
     first_history_ref_click: Option<crate::view::panes::history::HistoryPointerClick>,
     history_ref_expansion_task: Option<gpui::Task<()>>,
     repo_picker_selected_index: Option<usize>,
@@ -487,6 +490,8 @@ pub(in super::super) struct PopoverHost {
     submodule_name_input: Entity<components::TextInput>,
     submodule_add_advanced_expanded: bool,
     submodule_force_enabled: bool,
+    branch_delete_include_unmerged: bool,
+    branch_delete_include_unmerged_focus_handle: FocusHandle,
     rebase_reword_input: Entity<components::TextInput>,
     rebase_reword_description_input: Entity<components::TextInput>,
     rebase_reword_description_scroll: ScrollHandle,
@@ -749,6 +754,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
             | PopoverKind::ErrorDetails { .. }
             | PopoverKind::KeyboardShortcuts
             | PopoverKind::ForcePushConfirm { .. }
+            | PopoverKind::RejectedPushConfirm(_)
             | PopoverKind::CherryPickCommitConfirm { .. }
             | PopoverKind::InteractiveCherryPickConfirm { .. }
             | PopoverKind::RevertCommitConfirm { .. }
@@ -761,6 +767,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
             | PopoverKind::RebaseReword { .. }
             | PopoverKind::BranchExistsPrompt { .. }
             | PopoverKind::ForceDeleteBranchConfirm(_)
+            | PopoverKind::BranchDeleteConfirm { .. }
             | PopoverKind::DeleteBranchesConfirm { .. }
             | PopoverKind::ForceRemoveWorktreeConfirm(_)
             | PopoverKind::DiscardChangesConfirm { .. }
@@ -1117,6 +1124,7 @@ fn popover_anchor_corner(kind: &PopoverKind) -> Anchor {
         }
         | PopoverKind::PushSetUpstreamPrompt { .. }
         | PopoverKind::ForcePushConfirm { .. }
+        | PopoverKind::RejectedPushConfirm(_)
         | PopoverKind::CherryPickCommitConfirm { .. }
         | PopoverKind::InteractiveCherryPickConfirm { .. }
         | PopoverKind::RevertCommitConfirm { .. }
@@ -1188,7 +1196,8 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         PopoverKind::KeyboardShortcuts => Some(keyboard_shortcuts::WIDTH),
         PopoverKind::CreateBranchFromRefPrompt { .. }
         | PopoverKind::RenameBranchPrompt { .. }
-        | PopoverKind::CheckoutRemoteBranchPrompt { .. } => Some(DIALOG_540_WIDTH),
+        | PopoverKind::CheckoutRemoteBranchPrompt { .. }
+        | PopoverKind::BranchDeleteConfirm { .. } => Some(DIALOG_540_WIDTH),
         PopoverKind::StashDropConfirm { .. }
         | PopoverKind::DeleteTagConfirm { .. }
         | PopoverKind::DiscardAllConfirm { .. }
@@ -1209,6 +1218,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
             ..
         }
         | PopoverKind::ForcePushConfirm { .. }
+        | PopoverKind::RejectedPushConfirm(_)
         | PopoverKind::ForceDeleteBranchConfirm(_)
         | PopoverKind::DeleteBranchesConfirm { .. }
         | PopoverKind::DiscardChangesConfirm { .. }

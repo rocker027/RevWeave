@@ -277,6 +277,7 @@ pub(crate) enum PopoverKind {
     ForcePushConfirm {
         repo_id: RepoId,
     },
+    RejectedPushConfirm(gitcomet_state::model::RejectedPushPrompt),
     CherryPickCommitConfirm {
         repo_id: RepoId,
         commit_id: CommitId,
@@ -560,6 +561,14 @@ pub(crate) enum PopoverKind {
     /// Confirms deleting every branch in a group. Carries the resolved member
     /// list so the dialog names what it is about to remove, rather than
     /// re-deriving it and risking a different answer than the menu showed.
+    /// Captured local and remote targets for a branch deletion confirmation.
+    BranchDeleteConfirm {
+        repo_id: RepoId,
+        local: Option<String>,
+        remote: Option<(String, String)>,
+        expected_local: Option<CommitId>,
+        expected_remote: Option<CommitId>,
+    },
     DeleteBranchesConfirm {
         repo_id: RepoId,
         section: BranchSection,

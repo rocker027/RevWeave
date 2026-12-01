@@ -78,14 +78,18 @@ fn commit_menu_has_add_tag_entry(cx: &mut gpui::TestAppContext) {
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
-                    host.context_menu_model(
-                        &PopoverKind::CommitMenu {
-                            repo_id,
-                            commit_id: commit_id.clone(),
-                            refs: CommitMenuRefs::All,
-                        },
-                        cx,
-                    )
+                    let kind = PopoverKind::CommitMenu {
+                        repo_id,
+                        commit_id: commit_id.clone(),
+                        refs: CommitMenuRefs::All,
+                    };
+                    let collapsed = host
+                        .context_menu_model(&kind, cx)
+                        .expect("collapsed commit menu");
+                    assert!(!context_menu_has_entry(&collapsed, "Add tag…"));
+                    assert!(!context_menu_has_entry(&collapsed, "Cherry-pick"));
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::Manage));
+                    host.context_menu_model(&kind, cx)
                 })
             })
             .expect("expected commit context menu model");
@@ -149,6 +153,7 @@ fn commit_menu_disables_add_tag_when_history_tags_are_hidden(cx: &mut gpui::Test
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::Manage));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -343,6 +348,7 @@ fn commit_menu_hides_cherry_pick_for_current_head(cx: &mut gpui::TestAppContext)
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -382,6 +388,7 @@ fn commit_menu_disables_cherry_pick_when_local_operation_in_progress(
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -419,6 +426,7 @@ fn commit_menu_disables_merge_when_repository_is_busy(cx: &mut gpui::TestAppCont
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -459,6 +467,7 @@ fn detached_head_commit_menu_names_head_as_merge_destination(cx: &mut gpui::Test
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
+                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -2275,6 +2284,7 @@ fn review_adjusted_branch_menus_disable_merge_and_squash(cx: &mut gpui::TestAppC
                         )
                     ));
                 }
+                host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                 let model = host
                     .context_menu_model(
                         &PopoverKind::CommitMenu {

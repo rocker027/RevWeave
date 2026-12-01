@@ -207,6 +207,195 @@ fn settle(
 }
 
 #[gpui::test]
+fn rebased_graph_branch_push_confirms_the_selected_branch_without_switching_head(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::view::panels::{ContextMenuAction, HistoryActionGroup};
+
+    cx.update(|app| {
+        app.set_global(crate::localization::Language::TraditionalChinese);
+        crate::app::bind_text_input_keys_for_test(app);
+    });
+    let dir = repository_with_edits();
+    let remote = tempfile::tempdir().expect("remote directory");
+    let root = dir.path();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "clean fixture"]);
+    git(
+        root,
+        &["init", "-q", "--bare", remote.path().to_str().unwrap()],
+    );
+    git(
+        root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(root, &["push", "-q", "origin", "main"]);
+    git(root, &["checkout", "-qb", "topic"]);
+    std::fs::write(root.join("topic.txt"), "topic\n").unwrap();
+    git(root, &["add", "topic.txt"]);
+    git(root, &["commit", "-qm", "topic"]);
+    git(root, &["push", "-qu", "origin", "topic:published-topic"]);
+    let published_topic = head(root);
+    git(root, &["checkout", "-q", "main"]);
+    std::fs::write(root.join("main.txt"), "main advanced\n").unwrap();
+    git(root, &["add", "main.txt"]);
+    git(root, &["commit", "-qm", "advance main"]);
+    let unchanged_main = head(root);
+    git(root, &["checkout", "-q", "topic"]);
+    git(root, &["rebase", "main"]);
+    let rebased_topic = head(root);
+    assert_ne!(published_topic, rebased_topic);
+    git(root, &["checkout", "-q", "main"]);
+    let published_main = String::from_utf8(crate::test_support::git(
+        remote.path(),
+        &["rev-parse", "refs/heads/main"],
+    ))
+    .unwrap();
+
+    let (store, events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    store.dispatch(Msg::SetGitRuntimeState(available_git_runtime_state()));
+    store.dispatch(Msg::OpenRepo(root.to_path_buf()));
+    let store_for_view = store.clone();
+    let (view, cx) = cx
+        .add_window_view(|window, cx| GitCometView::new(store_for_view, events, None, window, cx));
+    let repo_id = RepoId(1);
+    settle(cx, &view, &store, "selected branch push data", |_| {
+        let state = store.snapshot();
+        state.repos.first().is_some_and(|repo| {
+            repo.head_branch.ready().is_some_and(|name| name == "main")
+                && repo.branches.ready().is_some_and(|branches| {
+                    branches.iter().any(|branch| {
+                        branch.name == "topic"
+                            && branch.upstream.as_ref().is_some_and(|upstream| {
+                                upstream.remote == "origin" && upstream.branch == "published-topic"
+                            })
+                    })
+                })
+                && repo.remotes.ready().is_some()
+                && repo.remote_branches.ready().is_some()
+        })
+    });
+    let push_selected = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            let host = view.read(app).popover_host.clone();
+            host.update(app, |host, cx| {
+                let kind = PopoverKind::BranchMenu {
+                    repo_id,
+                    target: BranchMenuTarget::local("topic"),
+                };
+                host.open_popover_at(
+                    kind.clone()
+                        .invoked_by("history_branch_chip_menu_roundtrip".into()),
+                    point(px(100.0), px(100.0)),
+                    window,
+                    cx,
+                );
+                let group = host
+                    .context_menu_actions_for_test(&kind, cx)
+                    .into_iter()
+                    .find(|action| {
+                        matches!(
+                            action,
+                            ContextMenuAction::ToggleHistoryActionGroup {
+                                group: HistoryActionGroup::Sync,
+                                ..
+                            }
+                        )
+                    })
+                    .expect("graph remote group");
+                host.context_menu_activate_action(group, window, cx);
+                let action = host
+                    .context_menu_actions_for_test(&kind, cx)
+                    .into_iter()
+                    .find(|action| {
+                        matches!(action,
+                        ContextMenuAction::PushBranch { local_branch, upstream, .. }
+                            if local_branch == "topic" && upstream.remote == "origin"
+                                && upstream.branch == "published-topic")
+                    })
+                    .expect("push the selected branch to its differently named upstream");
+                host.context_menu_activate_action(action, window, cx);
+            });
+        });
+    };
+    let published_ref = || {
+        String::from_utf8(crate::test_support::git(
+            remote.path(),
+            &["rev-parse", "refs/heads/published-topic"],
+        ))
+        .unwrap()
+        .trim()
+        .to_string()
+    };
+    push_selected(cx);
+    settle(
+        cx,
+        &view,
+        &store,
+        "automatic rejected push confirmation",
+        |cx| cx.debug_bounds("rejected_push_go").is_some(),
+    );
+    let first = store
+        .snapshot()
+        .rejected_push_prompt
+        .clone()
+        .expect("push prompt");
+    assert_eq!(first.reviewed.lease.local_branch, "topic");
+    assert_eq!(first.reviewed.lease.branch, "published-topic");
+    assert_eq!(first.reviewed.lease.local_head.as_ref(), rebased_topic);
+    assert_eq!(first.reviewed.lease.expected.as_ref(), published_topic);
+    assert_eq!(published_ref(), published_topic);
+    click_with(cx, "rejected_push_cancel", gpui::Modifiers::default());
+    settle(cx, &view, &store, "cancelled rejected push", |_| {
+        store.snapshot().rejected_push_prompt.is_none()
+    });
+    assert_eq!(published_ref(), published_topic);
+    assert_eq!(head(dir.path()), unchanged_main);
+
+    push_selected(cx);
+    settle(
+        cx,
+        &view,
+        &store,
+        "second rejected push confirmation",
+        |cx| cx.debug_bounds("rejected_push_go").is_some(),
+    );
+    let second = store
+        .snapshot()
+        .rejected_push_prompt
+        .clone()
+        .expect("new push prompt");
+    assert_ne!(first.generation, second.generation);
+    click_with(cx, "rejected_push_go", gpui::Modifiers::default());
+    settle(
+        cx,
+        &view,
+        &store,
+        "confirmed rejected push to complete",
+        |_| {
+            let snapshot = store.snapshot();
+            snapshot.rejected_push_prompt.is_none()
+                && snapshot.repos[0].push_in_flight == 0
+                && published_ref() == rebased_topic
+        },
+    );
+    assert_eq!(head(dir.path()), unchanged_main);
+    assert_eq!(
+        crate::test_support::git(dir.path(), &["branch", "--show-current"]),
+        b"main\n"
+    );
+    assert_eq!(
+        String::from_utf8(crate::test_support::git(
+            remote.path(),
+            &["rev-parse", "refs/heads/main"],
+        ))
+        .unwrap(),
+        published_main
+    );
+}
+
+#[gpui::test]
 fn go_to_enter_resolves_single_character_refs_with_the_real_git_backend(
     cx: &mut gpui::TestAppContext,
 ) {

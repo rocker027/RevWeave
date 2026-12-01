@@ -1266,6 +1266,7 @@ pub struct GitCometView {
     pub(super) pending_file_edits_action: Option<UnsavedFileEditsAction>,
     pub(super) pending_quit_other_views: Vec<gpui::WeakEntity<GitCometView>>,
     pub(super) pending_pull_reconcile_prompt: Option<RepoId>,
+    pub(super) pending_rejected_push_prompt: Option<gitcomet_state::model::RejectedPushPrompt>,
     pub(super) pending_branch_exists_prompt: Option<BranchExistsPromptState>,
     pub(super) pending_force_delete_branch_prompt:
         Option<gitcomet_state::model::ForceDeleteBranchPrompt>,

@@ -157,6 +157,8 @@ pub struct AppState {
     /// Cancels local key validation; submitted secrets live only in its effect.
     pub auth_validation_cancellation: Option<gitcomet_core::services::CancellationToken>,
     pub branch_exists_prompt: Option<BranchExistsPromptState>,
+    pub rejected_push_prompt: Option<RejectedPushPrompt>,
+    pub rejected_push_prompt_generation: u64,
     pub force_delete_branch_prompt: Option<ForceDeleteBranchPrompt>,
     /// Every force-delete prompt has a distinct generation, so a refusal that
     /// repeats the last one is still a new prompt.
@@ -476,6 +478,14 @@ pub enum BranchExistsPromptOperation {
     CheckoutRemoteBranch { remote: String, branch: String },
     RetryRemoteOverwrite(Arc<super::RemoteOverwriteContext>),
     RenameBranch { old_name: String },
+}
+
+/// A normal push refused a reviewed branch update that may be retried after confirmation.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RejectedPushPrompt {
+    pub generation: u64,
+    pub repo_id: RepoId,
+    pub reviewed: gitcomet_core::services::RejectedPush,
 }
 
 /// `git branch -d` refused a branch that is not fully merged.

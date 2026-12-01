@@ -2569,6 +2569,38 @@ fn commit_card_overflow_opens_refs_including_remotes_hidden_from_graph(
                 HistoryMenuRef::Tag("v1.0".into()),
             ]
         );
+        let actions = host.update(app, |host, cx| {
+            host.context_menu_model_with_history_expansion_for_test(
+                &expected,
+                Some(HistoryMenuRef::Branch(BranchMenuTarget::local("qa"))),
+                None,
+                cx,
+            )
+            .expect("expected the expanded details chooser")
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                ContextMenuItem::Entry { action, .. } => Some(*action),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        });
+        assert!(actions.iter().any(|action| matches!(
+            action, ContextMenuAction::CheckoutBranch { name, .. } if name == "qa"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action, ContextMenuAction::DeleteBranch { name, .. } if name == "qa"
+        )));
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                ContextMenuAction::ToggleHistoryActionGroup { .. }
+                    | ContextMenuAction::OpenPopover {
+                        kind: PopoverKind::BranchDeleteConfirm { .. }
+                    }
+            )),
+            "the details chooser keeps its direct branch actions"
+        );
     });
 }
 
@@ -2620,12 +2652,14 @@ fn commit_menu_entry(
         view.update(app, |this, cx| {
             this.popover_host.update(cx, |host, cx| {
                 let model = host
-                    .context_menu_model(
+                    .context_menu_model_with_history_expansion_for_test(
                         &PopoverKind::CommitMenu {
                             repo_id,
                             commit_id: commit_id.clone(),
                             refs: crate::view::CommitMenuRefs::All,
                         },
+                        None,
+                        Some(crate::view::panels::HistoryActionGroup::History),
                         cx,
                     )
                     .expect("expected the commit menu");
@@ -2688,12 +2722,14 @@ fn fixup_menu_entry(
         view.update(app, |this, cx| {
             this.popover_host.update(cx, |host, cx| {
                 let model = host
-                    .context_menu_model(
+                    .context_menu_model_with_history_expansion_for_test(
                         &PopoverKind::CommitMenu {
                             repo_id,
                             commit_id: commit_id.clone(),
                             refs: crate::view::CommitMenuRefs::All,
                         },
+                        None,
+                        Some(crate::view::panels::HistoryActionGroup::History),
                         cx,
                     )
                     .expect("expected the commit menu");
@@ -2908,12 +2944,14 @@ fn undo_commit_soft_resets_head_to_its_parent(cx: &mut gpui::TestAppContext) {
         view.update(app, |this, cx| {
             this.popover_host.update(cx, |host, cx| {
                 let model = host
-                    .context_menu_model(
+                    .context_menu_model_with_history_expansion_for_test(
                         &PopoverKind::CommitMenu {
                             repo_id,
                             commit_id: reword_commit_id(REWORD_HEAD_SHA),
                             refs: crate::view::CommitMenuRefs::All,
                         },
+                        None,
+                        Some(crate::view::panels::HistoryActionGroup::History),
                         cx,
                     )
                     .expect("expected the commit menu");
@@ -2943,12 +2981,14 @@ fn undo_commit_soft_resets_head_to_its_parent(cx: &mut gpui::TestAppContext) {
     let older_menu = cx.update(|_window, app| {
         view.update(app, |this, cx| {
             this.popover_host.update(cx, |host, cx| {
-                host.context_menu_model(
+                host.context_menu_model_with_history_expansion_for_test(
                     &PopoverKind::CommitMenu {
                         repo_id,
                         commit_id: reword_commit_id(REWORD_OLDER_SHA),
                         refs: crate::view::CommitMenuRefs::All,
                     },
+                    None,
+                    Some(crate::view::panels::HistoryActionGroup::History),
                     cx,
                 )
                 .expect("expected the commit menu")

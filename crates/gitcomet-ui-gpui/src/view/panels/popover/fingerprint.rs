@@ -361,6 +361,10 @@ fn repo_for_popover<'a>(
         | PopoverKind::MergeRepair { repo_id }
         | PopoverKind::MergeAbortConfirm { repo_id }
         | PopoverKind::BranchExistsPrompt { repo_id, .. }
+        | PopoverKind::RejectedPushConfirm(gitcomet_state::model::RejectedPushPrompt {
+            repo_id,
+            ..
+        })
         | PopoverKind::ForceDeleteBranchConfirm(gitcomet_state::model::ForceDeleteBranchPrompt {
             repo_id,
             ..
@@ -389,6 +393,7 @@ fn repo_for_popover<'a>(
         | PopoverKind::BranchGroupMenu { repo_id, .. }
         | PopoverKind::SidebarPinnedOverflow { repo_id, .. }
         | PopoverKind::SidebarAncestorMenu { repo_id, .. }
+        | PopoverKind::BranchDeleteConfirm { repo_id, .. }
         | PopoverKind::DeleteBranchesConfirm { repo_id, .. }
         | PopoverKind::CommitFileMenu { repo_id, .. }
         | PopoverKind::WorktreeFileMenu { repo_id, .. }
@@ -604,7 +609,8 @@ fn hash_repo_for_popover<H: Hasher>(
         PopoverKind::PullPicker
         | PopoverKind::PushPicker
         | PopoverKind::PullReconcilePrompt { .. }
-        | PopoverKind::ForcePushConfirm { .. } => {
+        | PopoverKind::ForcePushConfirm { .. }
+        | PopoverKind::RejectedPushConfirm(_) => {
             repo.head_branch_rev.hash(hasher);
             repo.branches_rev.hash(hasher);
             repo.remotes_rev.hash(hasher);
@@ -731,6 +737,7 @@ fn hash_repo_for_popover<H: Hasher>(
         | PopoverKind::ForceRemoveWorktreeConfirm(_)
         // Its member list is resolved when it opens and carried on the kind, so
         // it must not change under the user mid-confirmation.
+        | PopoverKind::BranchDeleteConfirm { .. }
         | PopoverKind::DeleteBranchesConfirm { .. }
         | PopoverKind::FileBrowserFileMenu { .. }
         | PopoverKind::BrowseHistoryMenu { .. }
@@ -972,6 +979,16 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
             repo_id.hash(hasher);
             remote.hash(hasher);
             mode.hash(hasher);
+        }
+        PopoverKind::RejectedPushConfirm(prompt) => {
+            prompt.repo_id.hash(hasher);
+            prompt.generation.hash(hasher);
+            let lease = &prompt.reviewed.lease;
+            lease.remote.hash(hasher);
+            lease.branch.hash(hasher);
+            lease.local_branch.hash(hasher);
+            lease.local_head.hash(hasher);
+            lease.expected.hash(hasher);
         }
         PopoverKind::ForcePushConfirm { repo_id } => {
             repo_id.hash(hasher);
@@ -1291,6 +1308,19 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
             "sidebar_ancestors".hash(hasher);
             repo_id.hash(hasher);
             hash_branch_section(*section, hasher);
+        }
+        PopoverKind::BranchDeleteConfirm {
+            repo_id,
+            local,
+            remote,
+            expected_local,
+            expected_remote,
+        } => {
+            repo_id.hash(hasher);
+            local.hash(hasher);
+            remote.hash(hasher);
+            expected_local.hash(hasher);
+            expected_remote.hash(hasher);
         }
         PopoverKind::DeleteBranchesConfirm {
             repo_id,

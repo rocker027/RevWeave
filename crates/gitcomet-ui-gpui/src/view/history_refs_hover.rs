@@ -445,8 +445,20 @@ impl HistoryRefsHoverHost {
         self.set_item_menu_open(true, cx);
         let root_view = self.root_view.clone();
         let _ = root_view.update(cx, |root, cx| {
+            let focus = root
+                .main_pane
+                .read(cx)
+                .history_view
+                .read(cx)
+                .history_panel_focus_handle
+                .clone();
             root.popover_host.update(cx, |host, cx| {
-                host.open_popover_at(kind.invoked_by(invoker), position, window, cx)
+                host.open_popover_at(
+                    kind.invoked_by(invoker).returning_focus_to(focus),
+                    position,
+                    window,
+                    cx,
+                )
             });
             cx.notify();
         });

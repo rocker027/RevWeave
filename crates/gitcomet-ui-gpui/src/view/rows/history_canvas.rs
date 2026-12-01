@@ -3129,7 +3129,8 @@ pub(super) fn history_commit_row_canvas(
                                 ),
                             };
                             this.open_popover_at(
-                                kind.invoked_by(invoker),
+                                kind.invoked_by(invoker)
+                                    .returning_focus_to(this.history_panel_focus_handle.clone()),
                                 event.position(),
                                 window,
                                 cx,

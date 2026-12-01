@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+mod combined_delete;
 mod push_delete_refmap;
+mod rejected_push;
 mod scoped_pull;
 
 // Local bare remotes require file protocol to be permitted.

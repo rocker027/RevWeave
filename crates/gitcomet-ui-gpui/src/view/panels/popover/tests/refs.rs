@@ -311,25 +311,27 @@ fn combined_ref_menu_scopes_actions_to_expanded_tag(cx: &mut gpui::TestAppContex
     });
 
     cx.update(|_window, app| {
-        let model = view
+        let models = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
                     host.expanded_history_ref = Some(HistoryMenuRef::Tag("release".into()));
-                    host.context_menu_model(
-                        &PopoverKind::CommitMenu {
-                            repo_id,
-                            commit_id: commit_id.clone(),
-                            refs: CommitMenuRefs::All,
-                        },
-                        cx,
-                    )
+                    let kind = PopoverKind::CommitMenu {
+                        repo_id,
+                        commit_id: commit_id.clone(),
+                        refs: CommitMenuRefs::All,
+                    };
+                    let collapsed = host.context_menu_model(&kind, cx).unwrap();
+                    assert!(!collapsed.items.iter().any(|item| matches!(item,
+                        ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+                            ContextMenuAction::DeleteTag { .. } | ContextMenuAction::DeleteRemoteTag { .. } | ContextMenuAction::PushTag { .. }))));
+                    [HistoryActionGroup::Sync, HistoryActionGroup::Delete].map(|group| {
+                        host.expanded_history_action_group = Some((host.expanded_history_ref.clone(), group));
+                        host.context_menu_model(&kind, cx).unwrap()
+                    })
                 })
-            })
-            .expect("expected single tag context menu model");
+            });
 
-        let labels = model
-            .items
-            .iter()
+        let labels = models.iter().flat_map(|model| model.items.iter())
             .filter_map(|item| match item {
                 ContextMenuItem::Entry { label, .. } => Some(label.as_ref().to_owned()),
                 _ => None,
@@ -1289,6 +1291,13 @@ fn branch_menu_groups_actions_in_sidebar_and_history(cx: &mut gpui::TestAppConte
                     [ContextMenuItem::Header(heading), ContextMenuItem::Separator, ..]
                         if heading.as_ref() == "Local branch · main"
                 ));
+                assert!(!local.items.iter().any(|item| matches!(
+                    item,
+                    ContextMenuItem::Entry { action, .. }
+                        if matches!(action.as_ref(), ContextMenuAction::OpenPopover {
+                            kind: PopoverKind::BranchDeleteConfirm { .. }
+                        })
+                )), "the sidebar retains its single-side branch deletion action");
                 assert_eq!(
                     branch_menu_groups(&local.items[2..]),
                     [
@@ -1327,52 +1336,28 @@ fn branch_menu_groups_actions_in_sidebar_and_history(cx: &mut gpui::TestAppConte
 
                 let history_ref = HistoryMenuRef::Branch(target);
                 host.expanded_history_ref = Some(history_ref.clone());
-                let history = host
-                    .context_menu_model(
-                        &PopoverKind::CommitMenu {
-                            repo_id,
-                            commit_id: tip.clone(),
-                            refs: CommitMenuRefs::Only(history_ref),
-                        },
-                        cx,
-                    )
-                    .expect("expanded history branch menu");
-                let range = &history.groups[0];
-                let mut embedded_groups = remote_groups.clone();
-                assert_eq!(
-                    embedded_groups[2].pop(),
-                    Some("Interactive rebase main onto origin/feature/topic")
-                );
-                embedded_groups.remove(4);
-                embedded_groups[6].truncate(3);
-                assert_eq!(
-                    branch_menu_groups(&history.items[range.start + 1..range.end]),
-                    embedded_groups
-                );
-
-                let chooser = host
-                    .context_menu_model(
-                        &PopoverKind::CommitMenu {
-                            repo_id,
-                            commit_id: tip,
-                            refs: CommitMenuRefs::Chooser,
-                        },
-                        cx,
-                    )
-                    .expect("expanded ref chooser");
-                let range = &chooser.groups[0];
-                assert_eq!(
-                    branch_menu_groups(&chooser.items[range.start + 1..range.end]),
-                    remote_groups
-                );
-
-                for model in [&remote, &history] {
+                let kind = PopoverKind::CommitMenu {
+                    repo_id,
+                    commit_id: tip.clone(),
+                    refs: CommitMenuRefs::Only(history_ref.clone()),
+                };
+                let history = host.context_menu_model(&kind, cx).expect("history branch menu");
+                assert!(history.items.iter().any(|item| matches!(item,
+                    ContextMenuItem::Entry { label, action, .. }
+                        if label == "Create and manage" && matches!(action.as_ref(),
+                            ContextMenuAction::ToggleHistoryActionGroup { group: HistoryActionGroup::Manage, .. }))));
+                assert!(!history.items.iter().any(|item| matches!(item,
+                    ContextMenuItem::Entry { label, .. } if label == "Create tag…")));
+                host.expanded_history_action_group = Some((Some(history_ref), HistoryActionGroup::Manage));
+                let expanded = host.context_menu_model(&kind, cx).expect("expanded history actions");
+                for model in [&remote, &expanded] {
                     let tag_index = model.items.iter().position(|item| matches!(
                         item,
                         ContextMenuItem::Entry { label, disabled: true, .. } if label.as_ref() == "Create tag…"
                     )).expect("disabled Create tag action");
                     assert!(model.entry_tooltips[&tag_index].contains("Show tags in history view"));
                 }
+
             });
         });
     });
@@ -1422,6 +1407,8 @@ fn local_branch_menu_push_uses_the_clicked_branch_in_sidebar_and_history(
                 let target = BranchMenuTarget::local("feature/test");
                 let history_ref = HistoryMenuRef::Branch(target.clone());
                 host.expanded_history_ref = Some(history_ref.clone());
+                host.expanded_history_action_group =
+                    Some((Some(history_ref.clone()), HistoryActionGroup::Sync));
                 for kind in [
                     PopoverKind::BranchMenu { repo_id, target },
                     PopoverKind::CommitMenu {

@@ -380,6 +380,11 @@ fn remote_only_same_short_name_overflow_preserves_both_exact_remote_targets(
             format!("context_menu_mark_{remote}_topic_for_comparison").leak();
         let wrong_action: &'static str =
             format!("context_menu_mark_{other}_topic_for_comparison").leak();
+        assert!(cx.debug_bounds(action).is_none());
+        let copy_group = cx.debug_bounds("context_menu_graph_group_copy").unwrap();
+        cx.simulate_mouse_move(copy_group.center(), None, gpui::Modifiers::default());
+        cx.simulate_click(copy_group.center(), gpui::Modifiers::default());
+        crate::view::test_support::redraw(cx);
         assert!(
             cx.debug_bounds(action).is_some(),
             "expanded exact remote target {remote}/topic"

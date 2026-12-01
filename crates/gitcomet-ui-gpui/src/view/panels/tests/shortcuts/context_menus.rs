@@ -8,6 +8,13 @@ fn copied_path_ends_with(text: &str, suffix: &std::path::Path) -> bool {
 }
 
 fn declared_shortcuts(model: &ContextMenuModel) -> Vec<String> {
+    if !model.shortcut_actions.is_empty() {
+        return model
+            .shortcut_actions
+            .iter()
+            .map(|(shortcut, _, _)| shortcut.to_string())
+            .collect();
+    }
     model
         .items
         .iter()
@@ -73,6 +80,40 @@ fn context_menu_model_for(
     })
 }
 
+fn open_context_menu_group_for(
+    cx: &mut gpui::VisualTestContext,
+    view: &gpui::Entity<super::super::super::GitCometView>,
+    kind: PopoverKind,
+    group: HistoryActionGroup,
+) -> ContextMenuModel {
+    cx.update(|window, app| {
+        let popover = view.read(app).popover_host.clone();
+        popover.update(app, |host, cx| {
+            host.open_popover_at(kind.clone(), point(px(20.0), px(20.0)), window, cx);
+            let menu = host.context_menu_model(&kind, cx).unwrap();
+            let action = menu
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ContextMenuItem::Entry {
+                        action,
+                        disabled: false,
+                        ..
+                    } if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryActionGroup {
+                        target: None, group: candidate,
+                    } if *candidate == group) =>
+                    {
+                        Some(action.as_ref().clone())
+                    }
+                    _ => None,
+                })
+                .expect("the graph menu has the requested collapsed action group");
+            host.context_menu_activate_action(action, window, cx);
+            host.context_menu_model(&kind, cx).unwrap()
+        })
+    })
+}
+
 /// The example's branch and commit menu entry: in local and remote branch
 /// menus and in commit menus, after the comparison entries, and run with
 /// what the menu was opened on.
@@ -111,7 +152,7 @@ fn extension_ref_menu_entries_run_with_the_menus_target(cx: &mut gpui::TestAppCo
             RefMenuTarget::LocalBranch {
                 name: "feature".into(),
             },
-            "Focus",
+            Some("Focus"),
         ),
         (
             PopoverKind::BranchMenu {
@@ -122,7 +163,7 @@ fn extension_ref_menu_entries_run_with_the_menus_target(cx: &mut gpui::TestAppCo
                 remote: "origin".into(),
                 branch: "feature".into(),
             },
-            "Focus",
+            Some("Focus"),
         ),
         (
             PopoverKind::CommitMenu {
@@ -133,21 +174,33 @@ fn extension_ref_menu_entries_run_with_the_menus_target(cx: &mut gpui::TestAppCo
             RefMenuTarget::Commit {
                 id: commit_id.clone(),
             },
-            "Export patch…",
+            None,
         ),
     ];
     for (kind, expected, next) in cases {
-        let model = cx.update(|_window, app| context_menu_model_for(&view, app, kind.clone()));
+        let model = if matches!(kind, PopoverKind::CommitMenu { .. }) {
+            open_context_menu_group_for(cx, &view, kind.clone(), HistoryActionGroup::Manage)
+        } else {
+            cx.update(|_window, app| context_menu_model_for(&view, app, kind.clone()))
+        };
         let labels: Vec<&str> = model.entry_labels().into_iter().collect();
         let at = labels
             .iter()
             .position(|label| *label == "Mark reviewed here")
             .unwrap_or_else(|| panic!("no extension entry in {kind:?}: {labels:?}"));
-        assert_eq!(
-            labels.get(at + 1),
-            Some(&next),
-            "the entry closes the view-shaping entries in {kind:?}"
-        );
+        if let Some(next) = next {
+            assert_eq!(
+                labels.get(at + 1),
+                Some(&next),
+                "the entry closes the view-shaping entries in {kind:?}"
+            );
+        } else {
+            assert!(labels.contains(&"Create and manage"));
+            assert!(
+                !labels.contains(&"Export patch…"),
+                "the Copy group stays collapsed when Manage is opened"
+            );
+        }
         let action = model
             .items
             .iter()
@@ -1457,17 +1510,16 @@ fn commit_context_menu_disables_history_rewrites_during_active_operations(
             &view,
             app_state_with_active_repo(shortcut_fixture_repo(repo_id, &workdir, &commit_id)),
         );
-        cx.update(|_window, app| {
-            context_menu_model_for(
-                &view,
-                app,
-                PopoverKind::CommitMenu {
-                    repo_id,
-                    commit_id: commit_id.clone(),
-                    refs: CommitMenuRefs::All,
-                },
-            )
-        })
+        open_context_menu_group_for(
+            cx,
+            &view,
+            PopoverKind::CommitMenu {
+                repo_id,
+                commit_id: commit_id.clone(),
+                refs: CommitMenuRefs::All,
+            },
+            HistoryActionGroup::History,
+        )
     };
     assert!(
         !context_menu_entry_disabled_by_label(&idle_model, "Revert cafebabe…"),
@@ -1477,17 +1529,16 @@ fn commit_context_menu_disables_history_rewrites_during_active_operations(
         let mut repo = shortcut_fixture_repo(repo_id, &workdir, &commit_id);
         make_busy(&mut repo);
         apply_state(cx, &view, app_state_with_active_repo(repo));
-        let model = cx.update(|_window, app| {
-            context_menu_model_for(
-                &view,
-                app,
-                PopoverKind::CommitMenu {
-                    repo_id,
-                    commit_id: commit_id.clone(),
-                    refs: CommitMenuRefs::All,
-                },
-            )
-        });
+        let model = open_context_menu_group_for(
+            cx,
+            &view,
+            PopoverKind::CommitMenu {
+                repo_id,
+                commit_id: commit_id.clone(),
+                refs: CommitMenuRefs::All,
+            },
+            HistoryActionGroup::History,
+        );
         assert!(
             context_menu_entry_disabled_by_label(&model, "Cherry-pick"),
             "Cherry-pick enabled during {state_name}"

@@ -192,8 +192,8 @@ pub(super) fn model(
     language: Language,
 ) -> ContextMenuModel {
     let graph_chooser = matches!(refs, CommitMenuRefs::Chooser);
-    let include_hidden_remotes = matches!(refs, CommitMenuRefs::DetailsChooser);
-    let chooser = include_hidden_remotes || graph_chooser;
+    let details_chooser = matches!(refs, CommitMenuRefs::DetailsChooser);
+    let chooser = details_chooser || graph_chooser;
     let commit = (!chooser).then(|| commit::model(this, repo_id, commit_id, refs, language));
     let sha = commit_id.as_ref();
     let mut model = ContextMenuModel::new(vec![ContextMenuItem::Header(
@@ -243,7 +243,7 @@ pub(super) fn model(
             .flat_map(|branches| branches.iter())
             .filter(|branch| {
                 branch.target == *commit_id
-                    && (include_hidden_remotes || !hidden_remotes.contains(&branch.remote))
+                    && (details_chooser || !hidden_remotes.contains(&branch.remote))
             })
             .map(|branch| {
                 HistoryMenuRef::Branch(BranchMenuTarget::remote(&branch.remote, &branch.name))
@@ -366,11 +366,16 @@ pub(super) fn model(
             let actions = match &target {
                 // Commit context menus already list the actions for this tip.
                 HistoryMenuRef::Branch(target) => {
-                    branch::model(this, repo_id, target, chooser, language)
+                    branch::model(this, repo_id, target, chooser, !details_chooser, language)
                 }
                 HistoryMenuRef::Tag(name) => {
                     tag::model_for_tag(this, repo_id, commit_id, name, language)
                 }
+            };
+            let actions = if details_chooser {
+                actions
+            } else {
+                super::history_action_groups::model(this, actions, Some(target.clone()), language)
             };
             append_actions(&mut model, actions, true);
         }
@@ -433,6 +438,7 @@ pub(super) fn model(
         model.items.push(ContextMenuItem::Separator);
     }
     if let Some(commit) = commit {
+        let commit = super::history_action_groups::model(this, commit, None, language);
         append_actions(&mut model, commit, false);
     }
     model
@@ -460,6 +466,11 @@ fn append_chooser_load_state<T>(
 
 /// Keep presentation metadata attached to its action while composing menus.
 fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, clear_shortcuts: bool) {
+    if !clear_shortcuts {
+        model
+            .shortcut_actions
+            .extend(source.shortcut_actions.iter().cloned());
+    }
     let first = source
         .items
         .iter()

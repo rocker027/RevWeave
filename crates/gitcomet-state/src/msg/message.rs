@@ -2,8 +2,8 @@ use crate::model::GitLogTagFetchMode;
 use crate::model::{
     BranchExistsPromptState, CommitRequest, ConflictFileLoadMode, DefaultTagType,
     FileBrowserSettings, ForceDeleteBranchPrompt, ForceRemoveWorktreePrompt,
-    GitOperationOuterOutcome, MaintenanceSettings, RangeSelection, RemoteSettings, RepoId,
-    SidebarDataRequest, SidebarMode,
+    GitOperationOuterOutcome, MaintenanceSettings, RangeSelection, RejectedPushPrompt,
+    RemoteSettings, RepoId, SidebarDataRequest, SidebarMode,
 };
 use gitcomet_core::auth::StagedGitAuth;
 use gitcomet_core::conflict_session::ConflictSession;
@@ -1183,6 +1183,16 @@ pub enum Msg {
     ForcePush {
         repo_id: RepoId,
     },
+    ConfirmRejectedPush {
+        prompt: RejectedPushPrompt,
+    },
+    DismissRejectedPush {
+        prompt: RejectedPushPrompt,
+    },
+    RetryRejectedPush {
+        repo_id: RepoId,
+        reviewed: gitcomet_core::services::RejectedPush,
+    },
     ForcePushWithLease {
         repo_id: RepoId,
         lease: ForcePushLease,
@@ -1200,6 +1210,15 @@ pub enum Msg {
     UnsetUpstreamBranch {
         repo_id: RepoId,
         branch: String,
+    },
+    DeleteLocalAndRemoteBranch {
+        repo_id: RepoId,
+        local: String,
+        remote: String,
+        branch: String,
+        force: bool,
+        expected_local: CommitId,
+        expected_remote: CommitId,
     },
     DeleteRemoteBranch {
         repo_id: RepoId,

@@ -622,7 +622,8 @@ impl HistoryView {
                 commit_id,
                 refs: CommitMenuRefs::All,
             }
-            .invoked_by(invoker),
+            .invoked_by(invoker)
+            .returning_focus_to(self.history_panel_focus_handle.clone()),
             anchor,
             window,
             cx,

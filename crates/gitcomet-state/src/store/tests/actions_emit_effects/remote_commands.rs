@@ -1,4 +1,74 @@
 use super::*;
+use crate::msg::{InternalMsg, ReferenceEffect};
+
+#[test]
+fn combined_delete_runs_as_one_push_and_refreshes_after_partial_failure() {
+    let mut repos: RepositoryRuntimes = Default::default();
+    let id_alloc = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let repo_id = RepoId(1);
+    repos.attach_repository_for_test(repo_id, Arc::new(DummyRepo::new("/tmp/repo")));
+    state.repos.push(RepoState::new_opening(
+        repo_id,
+        RepoSpec {
+            workdir: PathBuf::from("/tmp/repo"),
+        },
+    ));
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local: "local".into(),
+            remote: "origin".into(),
+            branch: "different-name".into(),
+            force: false,
+            expected_local: CommitId("1111111111111111111111111111111111111111".into()),
+            expected_remote: CommitId("1111111111111111111111111111111111111111".into()),
+        },
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::RepoCommand(RepoCommandEffect::DeleteLocalAndRemoteBranch {
+        repo_id: RepoId(1), local, remote, branch, ..
+    })] if local == "local" && remote == "origin" && branch == "different-name")
+    );
+    assert_eq!(state.repos[0].push_in_flight, 1);
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(InternalMsg::RepoCommandFinished {
+            repo_id,
+            command: RepoCommandKind::DeleteLocalAndRemoteBranch {
+                local: "local".into(),
+                remote: "origin".into(),
+                branch: "different-name".into(),
+                force: false,
+                expected_local: CommitId("1111111111111111111111111111111111111111".into()),
+                expected_remote: CommitId("1111111111111111111111111111111111111111".into()),
+            },
+            result: Err(Error::new(gitcomet_core::error::ErrorKind::Backend(
+                "Remote deleted; local moved".into(),
+            ))),
+        }),
+    );
+    assert_eq!(state.repos[0].push_in_flight, 0);
+    assert!(
+        state.repos[0]
+            .feedback
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.contains("local moved"))
+    );
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::References(ReferenceEffect::LoadBranches {
+            repo_id: RepoId(1),
+            ..
+        })
+    )));
+}
 
 #[test]
 fn pull_and_push_mark_in_flight_until_command_finished() {
@@ -1488,4 +1558,320 @@ fn safe_push_after_commit_published_amend_lease_survives_followup_git_state_refr
     );
 
     assert_eq!(state.repos[0].pending.force_push_lease, Some(lease));
+}
+
+fn rejected_push_review() -> gitcomet_core::services::RejectedPush {
+    gitcomet_core::services::RejectedPush {
+        lease: gitcomet_core::services::ForcePushLease {
+            remote: "fork".into(),
+            branch: "published".into(),
+            expected: CommitId("1111111111111111111111111111111111111111".into()),
+            local_branch: "feature".into(),
+            local_head: CommitId("2222222222222222222222222222222222222222".into()),
+        },
+        destination_fingerprint: "reviewed-destination".into(),
+    }
+}
+
+fn rejected_push_error() -> Error {
+    use gitcomet_core::error::{ErrorKind, GitFailure, GitFailureId};
+    Error::new(ErrorKind::Git(GitFailure::new(
+        "git push",
+        GitFailureId::CommandFailed,
+        Some(1),
+        Vec::new(),
+        b"push rejected".to_vec(),
+        None,
+    )))
+    .with_rejected_push(rejected_push_review())
+}
+
+#[test]
+fn rejected_push_offers_the_selected_branch_without_a_failure_toast_and_requires_confirmation() {
+    let mut repos = RepositoryRuntimes::default();
+    let id_alloc = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let repo_id = RepoId(1);
+    repos.attach_repository_for_test(repo_id, Arc::new(DummyRepo::new("/tmp/repo")));
+    let mut repo = RepoState::new_opening(
+        repo_id,
+        RepoSpec {
+            workdir: "/tmp/repo".into(),
+        },
+    );
+    repo.head_branch = Loadable::Ready("main".into());
+    repo.push_in_flight = 1;
+    state.repos.push(repo);
+    state.active_repo = Some(repo_id);
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(
+            RepoCommandKind::PushBranch {
+                local_branch: "feature".into(),
+                upstream: Upstream {
+                    remote: "fork".into(),
+                    branch: "published".into(),
+                },
+                set_upstream: false,
+            }
+            .finished(repo_id, Err(rejected_push_error())),
+        ),
+    );
+    let prompt = state
+        .rejected_push_prompt
+        .clone()
+        .expect("review selected branch");
+    assert_eq!(prompt.reviewed, rejected_push_review());
+    assert_eq!(state.repos[0].push_in_flight, 0);
+    assert!(state.repos[0].feedback.last_error.is_none());
+    assert_eq!(state.repos[0].feedback.command_log.len(), 1);
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        Effect::RepoCommand(RepoCommandEffect::RetryRejectedPush { .. })
+    )));
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::ConfirmRejectedPush {
+            prompt: prompt.clone(),
+        },
+    );
+    assert!(matches!(effects.as_slice(), [Effect::RepoCommand(
+        RepoCommandEffect::RetryRejectedPush { repo_id: RepoId(1), reviewed, auth: None }
+    )] if *reviewed == rejected_push_review()));
+    assert!(state.rejected_push_prompt.is_none());
+    assert_eq!(state.repos[0].push_in_flight, 1);
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::ConfirmRejectedPush { prompt }
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rejected_push_cancel_and_stale_confirmation_do_not_start_a_push() {
+    let mut repos = RepositoryRuntimes::default();
+    let id_alloc = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let repo_id = RepoId(1);
+    state.active_repo = Some(repo_id);
+    state.repos.push(RepoState::new_opening(
+        repo_id,
+        RepoSpec {
+            workdir: "/tmp/repo".into(),
+        },
+    ));
+    let prompt = crate::model::RejectedPushPrompt {
+        repo_id,
+        generation: 2,
+        reviewed: rejected_push_review(),
+    };
+    state.rejected_push_prompt = Some(prompt.clone());
+    let mut old = prompt.clone();
+    old.generation = 1;
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::ConfirmRejectedPush {
+                prompt: old.clone()
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::DismissRejectedPush { prompt: old }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.rejected_push_prompt.as_ref(), Some(&prompt));
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::DismissRejectedPush {
+                prompt: prompt.clone()
+            }
+        )
+        .is_empty()
+    );
+    assert!(state.rejected_push_prompt.is_none());
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::ConfirmRejectedPush { prompt }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.repos[0].push_in_flight, 0);
+}
+
+#[test]
+fn rejected_push_does_not_offer_force_for_first_push_or_unstructured_failure() {
+    for (set_upstream, structured) in [(true, true), (false, false)] {
+        let mut repos = RepositoryRuntimes::default();
+        let id_alloc = AtomicU64::new(1);
+        let mut state = AppState::test_default();
+        let repo_id = RepoId(1);
+        state.active_repo = Some(repo_id);
+        state.repos.push(RepoState::new_opening(
+            repo_id,
+            RepoSpec {
+                workdir: "/tmp/repo".into(),
+            },
+        ));
+        let error = if structured {
+            rejected_push_error()
+        } else {
+            Error::new(gitcomet_core::error::ErrorKind::Backend(
+                "non-fast-forward words from a hook".into(),
+            ))
+        };
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::Internal(
+                RepoCommandKind::PushBranch {
+                    local_branch: "feature".into(),
+                    upstream: Upstream {
+                        remote: "fork".into(),
+                        branch: "published".into(),
+                    },
+                    set_upstream,
+                }
+                .finished(repo_id, Err(error)),
+            ),
+        );
+        assert!(state.rejected_push_prompt.is_none());
+        assert!(state.repos[0].feedback.last_error.is_some());
+    }
+}
+
+#[test]
+fn rejected_push_retry_releases_the_push_counter_and_refreshes_after_failure() {
+    let mut repos = RepositoryRuntimes::default();
+    let id_alloc = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let repo_id = RepoId(1);
+    let mut repo = RepoState::new_opening(
+        repo_id,
+        RepoSpec {
+            workdir: "/tmp/repo".into(),
+        },
+    );
+    repo.push_in_flight = 1;
+    state.repos.push(repo);
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(
+            RepoCommandKind::RetryRejectedPush {
+                reviewed: rejected_push_review(),
+            }
+            .finished(
+                repo_id,
+                Err(Error::new(gitcomet_core::error::ErrorKind::Backend(
+                    "remote moved".into(),
+                ))),
+            ),
+        ),
+    );
+    assert_eq!(state.repos[0].push_in_flight, 0);
+    assert!(
+        state.repos[0]
+            .feedback
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("remote moved")
+    );
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::References(ReferenceEffect::LoadBranches { .. })
+    )));
+    assert!(state.rejected_push_prompt.is_none());
+}
+
+#[test]
+fn rejected_push_toolbar_prompt_is_cleared_when_switching_or_closing_its_repository() {
+    let mut repos = RepositoryRuntimes::default();
+    let id_alloc = AtomicU64::new(3);
+    let mut state = AppState::test_default();
+    for number in [1, 2] {
+        state.repos.push(RepoState::new_opening(
+            RepoId(number),
+            RepoSpec {
+                workdir: PathBuf::from(format!("/tmp/repo-{number}")),
+            },
+        ));
+    }
+    state.active_repo = Some(RepoId(1));
+    reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(RepoCommandKind::Push.finished(RepoId(1), Err(rejected_push_error()))),
+    );
+    let first = state
+        .rejected_push_prompt
+        .clone()
+        .expect("toolbar push prompts");
+    reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::SetActiveRepo { repo_id: RepoId(2) },
+    );
+    assert!(state.rejected_push_prompt.is_none());
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::ConfirmRejectedPush { prompt: first }
+        )
+        .is_empty()
+    );
+
+    state.active_repo = Some(RepoId(1));
+    reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(RepoCommandKind::Push.finished(RepoId(1), Err(rejected_push_error()))),
+    );
+    let second = state.rejected_push_prompt.clone().unwrap();
+    reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::CloseRepo { repo_id: RepoId(1) },
+    );
+    assert!(state.rejected_push_prompt.is_none());
+    assert!(
+        reduce(
+            &mut repos,
+            &id_alloc,
+            &mut state,
+            Msg::ConfirmRejectedPush { prompt: second }
+        )
+        .is_empty()
+    );
 }

@@ -1422,15 +1422,23 @@ fn sequencer_operation_label(output: &CommandOutput, error: Option<&Error>) -> &
         .unwrap_or("Rebase")
 }
 
-/// How a push ended, from its stderr. One that sets an upstream (`-u`, or
+/// How a push ended, from porcelain stdout or legacy stderr. One that sets an upstream (`-u`, or
 /// `push.autoSetupRemote`) exits 0 when only saving the upstream failed.
 fn push_outcome(output: &CommandOutput) -> &'static str {
     if output.stderr.contains(UPSTREAM_CONFIG_WRITE_FAILED) {
-        "Pushed, but the upstream was not saved"
-    } else if output.stderr.contains("Everything up-to-date") {
-        "Everything up-to-date"
-    } else {
-        "Completed"
+        return "Pushed, but the upstream was not saved";
+    }
+    let mut statuses = output.stdout.lines().filter_map(|line| {
+        let (flag, details) = line.split_once('\t')?;
+        let (references, _) = details.split_once('\t')?;
+        (matches!(flag, " " | "+" | "-" | "*" | "!" | "=") && references.contains(':'))
+            .then_some(flag)
+    });
+    match statuses.next() {
+        Some("=") if statuses.all(|flag| flag == "=") => "Everything up-to-date",
+        Some(_) => "Completed",
+        None if output.stderr.contains("Everything up-to-date") => "Everything up-to-date",
+        None => "Completed",
     }
 }
 
@@ -1458,10 +1466,12 @@ fn summarize_command(
             RepoCommandKind::Push | RepoCommandKind::PushBranch { .. } => "Push",
             RepoCommandKind::PushAfterCommit { .. } => "Push after commit",
             RepoCommandKind::ForcePush => "Force push",
-            RepoCommandKind::ForcePushWithLease { .. } => "Force push with lease",
+            RepoCommandKind::ForcePushWithLease { .. }
+            | RepoCommandKind::RetryRejectedPush { .. } => "Force push with lease",
             RepoCommandKind::PushSetUpstream { .. } => "Push",
             RepoCommandKind::SetUpstreamBranch { .. } => "Set as tracking upstream",
             RepoCommandKind::UnsetUpstreamBranch { .. } => "Unlink upstream branch",
+            RepoCommandKind::DeleteLocalAndRemoteBranch { .. } => "Delete local and remote branch",
             RepoCommandKind::DeleteRemoteBranch { .. } => "Delete remote branch",
             RepoCommandKind::DeleteRemoteBranches { .. } => "Delete remote branches",
             RepoCommandKind::PushTag { .. } => "Push tag",
@@ -1647,7 +1657,7 @@ fn summarize_command(
             format!("Push after commit{flag}: {}", push_outcome(output))
         }
         RepoCommandKind::ForcePush => format!("Force push: {}", push_outcome(output)),
-        RepoCommandKind::ForcePushWithLease { .. } => {
+        RepoCommandKind::ForcePushWithLease { .. } | RepoCommandKind::RetryRejectedPush { .. } => {
             format!("Force push with lease: {}", push_outcome(output))
         }
         RepoCommandKind::PushWithTags { request } => format!(
@@ -1668,6 +1678,12 @@ fn summarize_command(
         RepoCommandKind::UnsetUpstreamBranch { branch } => {
             format!("Branch {branch}: Upstream unlinked")
         }
+        RepoCommandKind::DeleteLocalAndRemoteBranch {
+            local,
+            remote,
+            branch,
+            ..
+        } => format!("Local branch {local} and remote branch {remote}/{branch}: Deleted"),
         RepoCommandKind::DeleteRemoteBranch { remote, branch } => {
             format!("Remote branch {remote}/{branch}: Deleted")
         }

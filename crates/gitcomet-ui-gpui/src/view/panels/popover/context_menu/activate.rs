@@ -8,7 +8,7 @@ use super::{
 };
 use crate::view::gitcomet_view_requests::{RootRequest, RootRequests as _};
 use crate::view::panes::history::HISTORY_WORKTREE_ROW_MENU_PREFIX;
-use crate::view::{PopoverRequest, RepoPopoverKind, WorktreePopoverKind};
+use crate::view::{PopoverRequest, RemotePopoverKind, RepoPopoverKind, WorktreePopoverKind};
 
 impl PopoverHost {
     pub(in crate::view) fn context_menu_activate_action(
@@ -56,7 +56,21 @@ impl PopoverHost {
                 }
             }
             ContextMenuAction::Hosted(action) => action.invoke(cx),
+            ContextMenuAction::ToggleHistoryActionGroup { target, group } => {
+                let key = (target.clone(), group);
+                self.expanded_history_action_group =
+                    (self.expanded_history_action_group.as_ref() != Some(&key)).then_some(key);
+                self.context_menu_selected_ix = self.popover.as_ref().and_then(|kind| self.context_menu_model(kind, cx)).and_then(|menu| {
+                    menu.items.iter().position(|item| matches!(item,
+                        ContextMenuItem::Entry { action, .. }
+                            if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryActionGroup { target: candidate, group: candidate_group }
+                                if candidate == &target && *candidate_group == group)))
+                });
+                cx.notify();
+                return;
+            }
             ContextMenuAction::ToggleHistoryRefGroup { target } => {
+                self.expanded_history_action_group = None;
                 self.expanded_history_ref = if self.expanded_history_ref.as_ref() == Some(&target) {
                     None
                 } else {
@@ -1309,8 +1323,20 @@ impl PopoverHost {
                         }
                     );
                 let discards_from_diff = matches!(&kind, PopoverKind::DiscardLinesConfirm { .. });
+                let is_branch_delete = matches!(
+                    &kind,
+                    PopoverKind::BranchDeleteConfirm { .. }
+                        | PopoverKind::Repo {
+                            kind: RepoPopoverKind::Remote(
+                                RemotePopoverKind::DeleteBranchConfirm { .. }
+                            ),
+                            ..
+                        }
+                );
                 let mut request = PopoverRequest::from(kind);
-                if keep_graph_focus && let Some(focus) = self.focus_return.clone() {
+                if (is_branch_delete || keep_graph_focus)
+                    && let Some(focus) = self.focus_return.clone()
+                {
                     request = request.returning_focus_to(focus);
                 } else if discards_from_diff {
                     // Cancelled, focus goes back to the diff the menu came

@@ -1445,6 +1445,7 @@ impl GitCometView {
             pending_file_edits_action: None,
             pending_quit_other_views: Vec::new(),
             pending_pull_reconcile_prompt: None,
+            pending_rejected_push_prompt: None,
             pending_branch_exists_prompt: initial_state.branch_exists_prompt.clone(),
             pending_force_delete_branch_prompt: None,
             pending_force_delete_branch_centered: false,

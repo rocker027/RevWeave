@@ -16,7 +16,7 @@ use crate::store::repository_runtime::RepositoryRuntimes;
 use gitcomet_core::auth::StagedGitAuth;
 use gitcomet_core::conflict_session::{ConflictRegionResolution, ConflictResolverStrategy};
 use gitcomet_core::domain::{DiffTarget, FileConflictKind, Upstream};
-use gitcomet_core::error::Error;
+use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::{
     CheckoutRemoteBranchMode, CommandOutput, ForcePushLease, GitHooks, InteractiveRebaseEntry,
     PullMode, SafePushAfterCommitTarget,
@@ -485,6 +485,20 @@ pub(super) fn force_push_with_lease(
     })]
 }
 
+pub(super) fn retry_rejected_push(
+    repos: &RepositoryRuntimes,
+    state: &mut AppState,
+    repo_id: RepoId,
+    reviewed: gitcomet_core::services::RejectedPush,
+) -> Vec<Effect> {
+    bump_in_flight(repos, state, repo_id, InFlightKind::Push);
+    vec![Effect::RepoCommand(RepoCommandEffect::RetryRejectedPush {
+        repo_id,
+        reviewed,
+        auth: None,
+    })]
+}
+
 pub(super) fn push_set_upstream(
     repos: &RepositoryRuntimes,
     state: &mut AppState,
@@ -499,6 +513,32 @@ pub(super) fn push_set_upstream(
         branch,
         auth: None,
     })]
+}
+
+pub(super) fn delete_local_and_remote_branch(
+    repos: &RepositoryRuntimes,
+    state: &mut AppState,
+    repo_id: RepoId,
+    local: String,
+    remote: String,
+    branch: String,
+    force: bool,
+    expected_local: gitcomet_core::domain::CommitId,
+    expected_remote: gitcomet_core::domain::CommitId,
+) -> Vec<Effect> {
+    bump_in_flight(repos, state, repo_id, InFlightKind::Push);
+    vec![Effect::RepoCommand(
+        RepoCommandEffect::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local,
+            remote,
+            branch,
+            force,
+            auth: None,
+            expected_local,
+            expected_remote,
+        },
+    )]
 }
 
 pub(super) fn delete_remote_branch(
@@ -886,9 +926,11 @@ fn command_may_change_large_file_support(command: &RepoCommandKind) -> bool {
         | RepoCommandKind::PushAfterCommit { .. }
         | RepoCommandKind::ForcePush
         | RepoCommandKind::ForcePushWithLease { .. }
+        | RepoCommandKind::RetryRejectedPush { .. }
         | RepoCommandKind::PushSetUpstream { .. }
         | RepoCommandKind::SetUpstreamBranch { .. }
         | RepoCommandKind::UnsetUpstreamBranch { .. }
+        | RepoCommandKind::DeleteLocalAndRemoteBranch { .. }
         | RepoCommandKind::DeleteRemoteBranch { .. }
         | RepoCommandKind::DeleteRemoteBranches { .. }
         | RepoCommandKind::CreateTag { .. }
@@ -1002,6 +1044,7 @@ fn command_clears_pending_force_push_lease(
             | RepoCommandKind::PushAfterCommit { .. }
             | RepoCommandKind::ForcePush
             | RepoCommandKind::ForcePushWithLease { .. }
+            | RepoCommandKind::RetryRejectedPush { .. }
             | RepoCommandKind::PushSetUpstream { .. }
             | RepoCommandKind::Reset { .. }
             | RepoCommandKind::RewordCommit { .. }
@@ -1089,6 +1132,33 @@ pub(super) fn repo_command_finished(
     result: std::result::Result<CommandOutput, Error>,
     handled_by_prompt: bool,
 ) -> Vec<Effect> {
+    let rejected_push = match (&command, &result) {
+        (
+            RepoCommandKind::Push
+            | RepoCommandKind::PushBranch {
+                set_upstream: false,
+                ..
+            },
+            Err(error),
+        ) => match error.kind() {
+            ErrorKind::Git(failure) => failure.rejected_push().cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let rejected_push = rejected_push.filter(|_| {
+        state.active_repo == Some(repo_id) && state.repos.iter().any(|repo| repo.id == repo_id)
+    });
+    let handled_by_prompt = handled_by_prompt || rejected_push.is_some();
+    if let Some(reviewed) = rejected_push {
+        let generation = state.rejected_push_prompt_generation.wrapping_add(1);
+        state.rejected_push_prompt_generation = generation;
+        state.rejected_push_prompt = Some(crate::model::RejectedPushPrompt {
+            repo_id,
+            reviewed,
+            generation,
+        });
+    }
     let refresh_worktrees = matches!(
         &command,
         RepoCommandKind::AddWorktree { .. }
@@ -1108,7 +1178,8 @@ pub(super) fn repo_command_finished(
     let refresh_remote_branches = fetch_like_command
         || matches!(
             &command,
-            RepoCommandKind::DeleteRemoteBranch { .. }
+            RepoCommandKind::DeleteLocalAndRemoteBranch { .. }
+                | RepoCommandKind::DeleteRemoteBranch { .. }
                 | RepoCommandKind::DeleteRemoteBranches { .. }
                 | RepoCommandKind::RemoveRemote { .. }
         );
@@ -1173,7 +1244,9 @@ pub(super) fn repo_command_finished(
         | RepoCommandKind::PushAfterCommit { .. }
         | RepoCommandKind::ForcePush
         | RepoCommandKind::ForcePushWithLease { .. }
+        | RepoCommandKind::RetryRejectedPush { .. }
         | RepoCommandKind::PushSetUpstream { .. }
+        | RepoCommandKind::DeleteLocalAndRemoteBranch { .. }
         | RepoCommandKind::DeleteRemoteBranch { .. }
         | RepoCommandKind::DeleteRemoteBranches { .. }
         | RepoCommandKind::PushTag { .. }

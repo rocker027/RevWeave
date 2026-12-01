@@ -35,13 +35,13 @@ pub(super) fn panel(
         ),
         components::Button::new("delete_remote_branch_go", text(cx, "Delete", "刪除"))
             .style(components::ButtonStyle::Danger)
-            .on_click(theme, cx, move |this, _e, _w, cx| {
+            .on_click(theme, cx, move |this, _e, window, cx| {
                 this.store.dispatch(Msg::DeleteRemoteBranch {
                     repo_id,
                     remote: remote.clone(),
                     branch: branch.clone(),
                 });
-                this.close_popover(cx);
+                this.close_popover_and_restore_focus(window, cx);
             }),
         cx,
     )

@@ -1896,16 +1896,28 @@ impl GixRepo {
         remote: &str,
         branch: &str,
     ) -> Result<CommandOutput> {
+        self.delete_remote_branch_with_lease_impl(remote, branch, None)
+    }
+
+    pub(super) fn delete_remote_branch_with_lease_impl(
+        &self,
+        remote: &str,
+        branch: &str,
+        expected: Option<&CommitId>,
+    ) -> Result<CommandOutput> {
         validate_ref_like_arg(remote, "remote name")?;
         validate_ref_like_arg(branch, "branch name")?;
 
         let label = format!("git push --delete {remote} {branch}");
         let mut cmd = self.git_workdir_cmd();
-        cmd.arg("push")
-            .arg("--delete")
+        cmd.arg("push");
+        if let Some(expected) = expected {
+            cmd.arg(format!("--force-with-lease=refs/heads/{branch}:{expected}"));
+        }
+        cmd.arg("--delete")
             .arg("--")
             .arg(remote)
-            .arg(branch);
+            .arg(format!("refs/heads/{branch}"));
         let output = run_git_with_output(cmd, &label)?;
 
         let deleted = [branch.to_string()];

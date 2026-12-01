@@ -354,9 +354,12 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::PushAfterCommit { .. }
             | Msg::ForcePush { .. }
             | Msg::ForcePushWithLease { .. }
+            | Msg::RetryRejectedPush { .. }
+            | Msg::ConfirmRejectedPush { .. }
             | Msg::PushSetUpstream { .. }
             | Msg::SetUpstreamBranch { .. }
             | Msg::UnsetUpstreamBranch { .. }
+            | Msg::DeleteLocalAndRemoteBranch { .. }
             | Msg::DeleteRemoteBranch { .. }
             | Msg::DeleteRemoteBranches { .. }
             | Msg::Reset { .. }
@@ -995,6 +998,16 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
                 .worktree_finish_blocks_workdir_mutation(*repo_id)
                 .then_some(*repo_id)
         }
+        Msg::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local,
+            remote,
+            branch,
+            ..
+        } => (state.worktree_finish_protects_branch(*repo_id, local)
+            || state.worktree_finish_protects_branch(*repo_id, &format!("{remote}/{branch}"))
+            || state.worktree_finish_blocks_workdir_mutation(*repo_id))
+        .then_some(*repo_id),
         Msg::DeleteBranch { repo_id, name } | Msg::ForceDeleteBranch { repo_id, name } => {
             if state.worktree_finish_protects_branch(*repo_id, name) {
                 return Some(*repo_id);
@@ -2322,6 +2335,36 @@ fn reduce_inner(
                 None => actions_emit_effects::force_push(repos, state, repo_id),
             }
         }
+        Msg::DismissRejectedPush { prompt } => {
+            if state.rejected_push_prompt.as_ref() == Some(&prompt) {
+                state.rejected_push_prompt = None;
+            }
+            Vec::new()
+        }
+        Msg::ConfirmRejectedPush { prompt } => {
+            if state.active_repo != Some(prompt.repo_id)
+                || state.rejected_push_prompt.as_ref() != Some(&prompt)
+                || !state.repos.iter().any(|repo| repo.id == prompt.repo_id)
+            {
+                return Vec::new();
+            }
+            state.rejected_push_prompt = None;
+            match annex_adjusted_refusal(inputs, state, prompt.repo_id, "Force push") {
+                Some(effects) => effects,
+                None => actions_emit_effects::retry_rejected_push(
+                    repos,
+                    state,
+                    prompt.repo_id,
+                    prompt.reviewed,
+                ),
+            }
+        }
+        Msg::RetryRejectedPush { repo_id, reviewed } => {
+            match annex_adjusted_refusal(inputs, state, repo_id, "Force push") {
+                Some(effects) => effects,
+                None => actions_emit_effects::retry_rejected_push(repos, state, repo_id, reviewed),
+            }
+        }
         Msg::ForcePushWithLease { repo_id, lease } => {
             match annex_adjusted_refusal(inputs, state, repo_id, "Force push") {
                 Some(effects) => effects,
@@ -2355,6 +2398,25 @@ fn reduce_inner(
                 RepoCommandEffect::UnsetUpstreamBranch { repo_id, branch },
             )]
         }
+        Msg::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local,
+            remote,
+            branch,
+            force,
+            expected_local,
+            expected_remote,
+        } => actions_emit_effects::delete_local_and_remote_branch(
+            repos,
+            state,
+            repo_id,
+            local,
+            remote,
+            branch,
+            force,
+            expected_local,
+            expected_remote,
+        ),
         Msg::DeleteRemoteBranch {
             repo_id,
             remote,

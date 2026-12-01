@@ -1662,6 +1662,14 @@ impl GitRepository for GixRepo {
         self.push_after_commit_with_hooks_impl(target, set_upstream, hooks)
     }
 
+    fn retry_rejected_push_with_output(
+        &self,
+        reviewed: &gitcomet_core::services::RejectedPush,
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.retry_rejected_push_with_output_impl(reviewed)
+    }
+
     fn push_force_with_lease_with_output(&self, lease: &ForcePushLease) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
         self.push_force_with_lease_with_output_impl(lease)
@@ -1889,6 +1897,26 @@ impl GitRepository for GixRepo {
     fn unset_upstream_branch_with_output(&self, branch: &str) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
         self.unset_upstream_branch_with_output_impl(branch)
+    }
+
+    fn delete_local_and_remote_branch_with_output(
+        &self,
+        local: &str,
+        remote: &str,
+        branch: &str,
+        force: bool,
+        expected_local: &CommitId,
+        expected_remote: &CommitId,
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.delete_local_and_remote_branch_with_output_impl(
+            local,
+            remote,
+            branch,
+            force,
+            expected_local,
+            expected_remote,
+        )
     }
 
     fn delete_remote_branch_with_output(

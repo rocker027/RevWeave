@@ -1285,6 +1285,24 @@ fn submit_auth_prompt_replays_expected_repo_command_mappings() {
         })] if remote == "origin" && branch == "main"
     ));
 
+    let rejected = gitcomet_core::services::RejectedPush {
+        lease: gitcomet_core::services::ForcePushLease {
+            remote: "fork".into(),
+            branch: "published".into(),
+            expected: CommitId("1111111111111111111111111111111111111111".into()),
+            local_branch: "feature".into(),
+            local_head: CommitId("2222222222222222222222222222222222222222".into()),
+        },
+        destination_fingerprint: "original-destination".into(),
+    };
+    let rejected_effects = replay_case(RepoCommandKind::RetryRejectedPush {
+        reviewed: rejected.clone(),
+    });
+    assert!(matches!(rejected_effects.as_slice(),
+        [Effect::RepoCommand(RepoCommandEffect::RetryRejectedPush { reviewed, .. })]
+        if *reviewed == rejected
+    ));
+
     let force_with_lease_effects = replay_case(RepoCommandKind::ForcePushWithLease {
         lease: gitcomet_core::services::ForcePushLease {
             remote: "origin".to_string(),

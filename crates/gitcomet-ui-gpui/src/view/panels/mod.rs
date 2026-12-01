@@ -78,6 +78,15 @@ impl CommitMenuRefs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::view) enum HistoryActionGroup {
+    Manage,
+    Sync,
+    CopyCompare,
+    History,
+    Delete,
+}
+
 #[derive(Clone)]
 pub(in crate::view) enum ContextMenuAction {
     PreviewDisableBareMode {
@@ -128,6 +137,10 @@ pub(in crate::view) enum ContextMenuAction {
     },
     AddGitattributesRule {
         rule: String,
+    },
+    ToggleHistoryActionGroup {
+        target: Option<HistoryMenuRef>,
+        group: HistoryActionGroup,
     },
     ToggleHistoryRefGroup {
         target: HistoryMenuRef,
@@ -786,6 +799,8 @@ struct ContextMenuSegment {
 #[derive(Clone)]
 struct ContextMenuModel {
     items: Vec<ContextMenuItem>,
+    /// Original graph shortcuts, including disabled entries inside a collapsed group.
+    shortcut_actions: Vec<(SharedString, bool, ContextMenuAction)>,
     /// Render shortcut labels as individual keycaps, matching the Command
     /// Palette. Most context menus use shortcuts as single-key mnemonics, so
     /// this remains opt-in.
@@ -821,6 +836,7 @@ impl ContextMenuModel {
     fn new(items: Vec<ContextMenuItem>) -> Self {
         Self {
             items,
+            shortcut_actions: Vec::new(),
             shortcut_keycaps: false,
             entry_tooltips: FxHashMap::default(),
             entry_debug_selectors: FxHashMap::default(),

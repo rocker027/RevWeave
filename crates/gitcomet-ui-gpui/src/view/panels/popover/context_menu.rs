@@ -34,6 +34,7 @@ mod fixup_commit;
 #[cfg(test)]
 pub(in crate::view) use fixup_commit::fixup_target_blocker as fixup_target_blocker_for_test;
 mod focus;
+mod history_action_groups;
 mod history_branch_filter;
 mod history_refs;
 mod large_file;
@@ -303,6 +304,9 @@ pub(super) fn selection_key(
         return None;
     };
     let identity = match action.as_ref() {
+        ContextMenuAction::ToggleHistoryActionGroup { target, group } => {
+            format!("{target:?}:{group:?}").into()
+        }
         ContextMenuAction::ToggleHistoryRefGroup { target } => format!("{target:?}").into(),
         ContextMenuAction::PushWithTags { mode, .. } => mode.label().into(),
         _ => label.clone(),
@@ -365,6 +369,34 @@ pub(in super::super) fn context_menu_shortcut_entry_ix(
             .unwrap_or(shortcut.as_ref());
         shortcut_key.eq_ignore_ascii_case(key).then_some(ix)
     })
+}
+
+/// Resolve the same action for visible and collapsed graph shortcuts.
+pub(in super::super) fn context_menu_shortcut_action<'a>(
+    model: &'a ContextMenuModel,
+    key: &str,
+) -> Option<&'a ContextMenuAction> {
+    if key.chars().count() != 1 {
+        return None;
+    }
+    model
+        .shortcut_actions
+        .iter()
+        .find_map(|(shortcut, disabled, action)| {
+            (!disabled
+                && shortcut
+                    .as_ref()
+                    .rsplit('+')
+                    .next()
+                    .is_some_and(|shortcut| shortcut.eq_ignore_ascii_case(key)))
+            .then_some(action)
+        })
+        .or_else(|| {
+            context_menu_shortcut_entry_ix(model, key).and_then(|ix| match model.items.get(ix) {
+                Some(ContextMenuItem::Entry { action, .. }) => Some(action.as_ref()),
+                _ => None,
+            })
+        })
 }
 
 impl PopoverHost {
@@ -667,6 +699,25 @@ impl PopoverHost {
         localized_menu(cx, |language| repo_picker_row::model(self, entry, language))
     }
 
+    /// Build an expanded history menu and restore the host's previous expansion.
+    #[cfg(test)]
+    pub(in super::super) fn context_menu_model_with_history_expansion_for_test(
+        &mut self,
+        kind: &PopoverKind,
+        reference: Option<HistoryMenuRef>,
+        group: Option<HistoryActionGroup>,
+        cx: &gpui::Context<Self>,
+    ) -> Option<ContextMenuModel> {
+        let expanded_group = group.map(|group| (reference.clone(), group));
+        let previous_reference = std::mem::replace(&mut self.expanded_history_ref, reference);
+        let previous_group =
+            std::mem::replace(&mut self.expanded_history_action_group, expanded_group);
+        let model = self.context_menu_model(kind, cx);
+        self.expanded_history_ref = previous_reference;
+        self.expanded_history_action_group = previous_group;
+        model
+    }
+
     /// The actions of the entries of the menu `kind` opens, for tests.
     #[cfg(test)]
     pub(in crate::view) fn context_menu_actions_for_test(
@@ -762,7 +813,21 @@ impl PopoverHost {
                 status_file::conflict_model(self, *repo_id, *area, path, cx, language)
             })),
             PopoverKind::BranchMenu { repo_id, target } => Some(localized_menu(cx, |language| {
-                branch::model(self, *repo_id, target, true, language)
+                let graph_actions = self
+                    .active_invoker
+                    .as_ref()
+                    .is_some_and(|id| id.starts_with("history_branch_chip_menu_"));
+                let model = branch::model(self, *repo_id, target, true, graph_actions, language);
+                if graph_actions {
+                    history_action_groups::model(
+                        self,
+                        model,
+                        Some(HistoryMenuRef::Branch(target.clone())),
+                        language,
+                    )
+                } else {
+                    model
+                }
             })),
             PopoverKind::BranchDropMenu {
                 repo_id,
@@ -1592,6 +1657,21 @@ impl PopoverHost {
                         }
                         "right" => {
                             if let Some(ix) = this.context_menu_selected_ix
+                                && let Some(
+                                    action @ ContextMenuAction::ToggleHistoryActionGroup { .. },
+                                ) = context_menu_entry_action_at(&model_for_keys, ix)
+                            {
+                                if let ContextMenuAction::ToggleHistoryActionGroup {
+                                    ref target,
+                                    group,
+                                } = action
+                                    && this.expanded_history_action_group.as_ref()
+                                        != Some(&(target.clone(), group))
+                                {
+                                    cx.stop_propagation();
+                                    this.context_menu_activate_action(action, window, cx);
+                                }
+                            } else if let Some(ix) = this.context_menu_selected_ix
                                 && let Some(ContextMenuAction::ToggleHistoryRefGroup { target }) =
                                     context_menu_entry_action_at(&model_for_keys, ix)
                                 && this.expanded_history_ref.as_ref() != Some(&target)
@@ -1605,7 +1685,16 @@ impl PopoverHost {
                             }
                         }
                         "left" => {
-                            if let Some(target) = this.expanded_history_ref.clone() {
+                            if let Some((target, group)) =
+                                this.expanded_history_action_group.clone()
+                            {
+                                cx.stop_propagation();
+                                this.context_menu_activate_action(
+                                    ContextMenuAction::ToggleHistoryActionGroup { target, group },
+                                    window,
+                                    cx,
+                                );
+                            } else if let Some(target) = this.expanded_history_ref.clone() {
                                 cx.stop_propagation();
                                 this.context_menu_activate_action(
                                     ContextMenuAction::ToggleHistoryRefGroup { target },
@@ -1661,14 +1750,10 @@ impl PopoverHost {
                             this.context_menu_activate_model_entry(&model_for_keys, ix, window, cx);
                         }
                         _ => {
-                            if let Some(ix) = context_menu_shortcut_entry_ix(&model_for_keys, key) {
+                            if let Some(action) = context_menu_shortcut_action(&model_for_keys, key)
+                            {
                                 cx.stop_propagation();
-                                this.context_menu_activate_model_entry(
-                                    &model_for_keys,
-                                    ix,
-                                    window,
-                                    cx,
-                                );
+                                this.context_menu_activate_action(action.clone(), window, cx);
                             }
                         }
                     }

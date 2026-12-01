@@ -7,6 +7,7 @@ impl Msg {
     pub fn repository_requirement(&self) -> Option<(RepoId, RepositoryRequirement)> {
         use RepositoryRequirement::{Repository, WorkingTree};
         match self {
+            Self::ConfirmRejectedPush { prompt } => Some((prompt.repo_id, Repository)),
             Self::AcceptConflictDeletion { repo_id, .. }
             | Self::AddSubmodule { repo_id, .. }
             | Self::AddSubmoduleTrusted { repo_id, .. }
@@ -186,9 +187,11 @@ impl Msg {
             | Self::PushAfterCommit { repo_id, .. }
             | Self::ForcePush { repo_id, .. }
             | Self::ForcePushWithLease { repo_id, .. }
+            | Self::RetryRejectedPush { repo_id, .. }
             | Self::PushSetUpstream { repo_id, .. }
             | Self::SetUpstreamBranch { repo_id, .. }
             | Self::UnsetUpstreamBranch { repo_id, .. }
+            | Self::DeleteLocalAndRemoteBranch { repo_id, .. }
             | Self::DeleteRemoteBranch { repo_id, .. }
             | Self::DeleteRemoteBranches { repo_id, .. }
             | Self::PrepareSquash { repo_id, .. }
@@ -310,6 +313,7 @@ impl Msg {
             | Self::ApplyRepositoryPreferences(..)
             | Self::SetSidebarMode { .. }
             | Self::ShowBranchExistsPrompt { .. }
+            | Self::DismissRejectedPush { .. }
             | Self::DismissForceDeleteBranchPrompt { .. }
             | Self::DismissForceRemoveWorktreePrompt { .. }
             | Self::CloneRepo { .. }

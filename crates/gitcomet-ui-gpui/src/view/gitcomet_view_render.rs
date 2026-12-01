@@ -77,6 +77,18 @@ impl Render for GitCometView {
             );
         }
 
+        if self
+            .pending_rejected_push_prompt
+            .as_ref()
+            .is_some_and(|prompt| {
+                self.active_repo_id() == Some(prompt.repo_id)
+                    && self.state.rejected_push_prompt.as_ref() == Some(prompt)
+            })
+            && let Some(prompt) = self.pending_rejected_push_prompt.take()
+        {
+            self.open_popover_centered(PopoverKind::RejectedPushConfirm(prompt), window, cx);
+        }
+
         if let Some(repo_id) = self.pending_pull_reconcile_prompt.take()
             && self.active_repo_id() == Some(repo_id)
         {

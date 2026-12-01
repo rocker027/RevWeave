@@ -3,11 +3,14 @@ use crate::localization::Language;
 use gitcomet_core::domain::Upstream;
 use gitcomet_extension_api::RefMenuTarget;
 
+mod branch_delete;
+
 pub(super) fn model(
     this: &PopoverHost,
     repo_id: RepoId,
     target: &BranchMenuTarget,
     include_tip_actions: bool,
+    graph_actions: bool,
     language: Language,
 ) -> ContextMenuModel {
     let section = target.section();
@@ -377,6 +380,21 @@ pub(super) fn model(
                 },
             }),
         });
+    }
+    if graph_actions {
+        branch_delete::append_entries(
+            this,
+            repo,
+            repo_id,
+            target,
+            language,
+            &mut items,
+            &mut branch_entry_tooltips,
+            &mut branch_entry_source_labels,
+        );
+    } else if section == BranchSection::Local {
+        let branch_protected =
+            worktree_finish_busy || this.state.worktree_finish_protects_branch(repo_id, &name);
         items.push(ContextMenuItem::Entry {
             label: language.text("Delete branch", "刪除分支").into(),
             icon: Some("icons/trash.svg".into()),

@@ -1305,13 +1305,17 @@ fn history_refs_hover_lists_refs_and_opens_item_menus_in_mode(
         );
     });
 
-    cx.update(|_window, app| {
-        let popover_host = view.read(app).popover_host.clone();
-        popover_host.update(app, |host, cx| host.close_popover(cx));
-    });
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|window, app| {
         let _ = window.draw(app);
+        let main = view.read(app).main_pane.read(app);
+        assert!(
+            main.history_view
+                .read(app)
+                .history_panel_focus_handle
+                .is_focused(window)
+        );
     });
     assert!(cx.debug_bounds("history_refs_hover_panel").is_some());
     cx.update(|_window, app| {

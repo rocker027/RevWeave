@@ -366,6 +366,9 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
             hooks,
         },
         RepoCommandKind::ForcePush => Msg::ForcePush { repo_id },
+        RepoCommandKind::RetryRejectedPush { reviewed } => {
+            Msg::RetryRejectedPush { repo_id, reviewed }
+        }
         RepoCommandKind::ForcePushWithLease { lease } => Msg::ForcePushWithLease { repo_id, lease },
         RepoCommandKind::PushSetUpstream { remote, branch } => Msg::PushSetUpstream {
             repo_id,
@@ -380,6 +383,22 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
         RepoCommandKind::UnsetUpstreamBranch { branch } => {
             Msg::UnsetUpstreamBranch { repo_id, branch }
         }
+        RepoCommandKind::DeleteLocalAndRemoteBranch {
+            local,
+            remote,
+            branch,
+            force,
+            expected_local,
+            expected_remote,
+        } => Msg::DeleteLocalAndRemoteBranch {
+            repo_id,
+            local,
+            remote,
+            branch,
+            force,
+            expected_local,
+            expected_remote,
+        },
         RepoCommandKind::DeleteRemoteBranch { remote, branch } => Msg::DeleteRemoteBranch {
             repo_id,
             remote,

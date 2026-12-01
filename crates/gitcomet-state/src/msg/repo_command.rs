@@ -240,6 +240,11 @@ pub enum RepoCommandEffect {
         repo_id: RepoId,
         auth: Option<StagedGitAuth>,
     },
+    RetryRejectedPush {
+        repo_id: RepoId,
+        reviewed: gitcomet_core::services::RejectedPush,
+        auth: Option<StagedGitAuth>,
+    },
     ForcePushWithLease {
         repo_id: RepoId,
         lease: ForcePushLease,
@@ -259,6 +264,16 @@ pub enum RepoCommandEffect {
     UnsetUpstreamBranch {
         repo_id: RepoId,
         branch: String,
+    },
+    DeleteLocalAndRemoteBranch {
+        repo_id: RepoId,
+        local: String,
+        remote: String,
+        branch: String,
+        auth: Option<StagedGitAuth>,
+        force: bool,
+        expected_local: CommitId,
+        expected_remote: CommitId,
     },
     DeleteRemoteBranch {
         repo_id: RepoId,
@@ -404,7 +419,9 @@ macro_rules! match_git_auth {
             | RepoCommandEffect::PushAfterCommit { auth: $auth, .. }
             | RepoCommandEffect::ForcePush { auth: $auth, .. }
             | RepoCommandEffect::ForcePushWithLease { auth: $auth, .. }
+            | RepoCommandEffect::RetryRejectedPush { auth: $auth, .. }
             | RepoCommandEffect::PushSetUpstream { auth: $auth, .. }
+            | RepoCommandEffect::DeleteLocalAndRemoteBranch { auth: $auth, .. }
             | RepoCommandEffect::DeleteRemoteBranch { auth: $auth, .. }
             | RepoCommandEffect::DeleteRemoteBranches { auth: $auth, .. }
             | RepoCommandEffect::RebaseContinue { auth: $auth, .. }
@@ -771,6 +788,11 @@ impl RepoCommandEffect {
             RepoCommandEffect::ForcePush { repo_id, .. } => {
                 Some(RepoCommandKind::ForcePush.finished(repo_id, Err(error)))
             }
+            RepoCommandEffect::RetryRejectedPush {
+                repo_id, reviewed, ..
+            } => {
+                Some(RepoCommandKind::RetryRejectedPush { reviewed }.finished(repo_id, Err(error)))
+            }
             RepoCommandEffect::ForcePushWithLease { repo_id, lease, .. } => {
                 Some(RepoCommandKind::ForcePushWithLease { lease }.finished(repo_id, Err(error)))
             }
@@ -793,6 +815,26 @@ impl RepoCommandEffect {
             RepoCommandEffect::UnsetUpstreamBranch { repo_id, branch } => {
                 Some(RepoCommandKind::UnsetUpstreamBranch { branch }.finished(repo_id, Err(error)))
             }
+            RepoCommandEffect::DeleteLocalAndRemoteBranch {
+                repo_id,
+                local,
+                remote,
+                branch,
+                force,
+                expected_local,
+                expected_remote,
+                ..
+            } => Some(
+                RepoCommandKind::DeleteLocalAndRemoteBranch {
+                    local,
+                    remote,
+                    branch,
+                    force,
+                    expected_local,
+                    expected_remote,
+                }
+                .finished(repo_id, Err(error)),
+            ),
             RepoCommandEffect::DeleteRemoteBranch {
                 repo_id,
                 remote,

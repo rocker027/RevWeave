@@ -327,6 +327,147 @@ fn inline_graph_branch_double_click_opens_exact_linked_worktree_at_shared_tip(
 }
 
 #[gpui::test]
+fn graph_branch_chip_delete_group_confirms_the_clicked_local_and_its_named_upstream(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_core::domain::{Remote, Upstream};
+    cx.update(|app| {
+        app.set_global(crate::localization::Language::TraditionalChinese);
+        crate::app::bind_text_input_keys_for_test(app);
+    });
+    let Mounted {
+        cx,
+        view,
+        history,
+        store,
+        ..
+    } = mount_with_repo(cx, &[], &[], |repo| {
+        repo.open = Loadable::Ready(());
+        repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+        let mut feature = branch("feature", "base");
+        feature.upstream = Some(Upstream {
+            remote: "fork".into(),
+            branch: "published".into(),
+        });
+        repo.branches = Loadable::Ready(Arc::new(vec![branch("main", "tip"), feature]));
+        repo.remote_branches = Loadable::Ready(Arc::new(vec![
+            remote_branch("fork", "published", "tip"),
+            remote_branch("origin", "feature", "tip"),
+        ]));
+        repo.remotes = Loadable::Ready(Arc::new(
+            ["fork", "origin"]
+                .map(|name| Remote {
+                    name: name.into(),
+                    url: Some(worktree_path(name).display().to_string()),
+                    default_branch: None,
+                })
+                .into(),
+        ));
+    });
+    let state = cx.update(|_, app| history.read(app).state.clone());
+    store.dispatch(Msg::OpenRepo(worktree_path("main")));
+    wait_for_open(cx, &store, "main");
+    store.replace_snapshot_for_test(state.clone());
+    ensure_history_cache_for_tests(cx, &view, state);
+    cx.simulate_resize(size(px(2000.0), px(900.0)));
+    cx.update(|_, app| {
+        history.update(app, |history, cx| {
+            history.history_branch_names = HistoryBranchNamesMode::SeparateColumn;
+            history.history_col_branch = px(320.0);
+            cx.notify();
+        });
+    });
+    crate::view::test_support::redraw(cx);
+    let feature = HistoryView::painted_ref_bounds_for_test(
+        RepoId(1),
+        "base",
+        HistoryBranchNamesMode::SeparateColumn,
+        &HistoryMenuRef::Branch(BranchMenuTarget::local("feature")),
+    )
+    .expect("feature label")
+    .center();
+    let open_branch_menu = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            let focus = view
+                .read(app)
+                .main_pane
+                .read(app)
+                .diff_renderer
+                .read(app)
+                .diff_panel_focus_handle
+                .clone();
+            window.focus(&focus, app);
+            assert!(focus.is_focused(window));
+        });
+        cx.simulate_mouse_down(
+            feature,
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            feature,
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        crate::view::test_support::redraw(cx);
+    };
+    open_branch_menu(cx);
+    let both = "context_menu_delete_local_and_remote_branches";
+    assert!(cx.debug_bounds(both).is_none());
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        crate::view::test_support::redraw(cx);
+    };
+    click(cx, "context_menu_graph_group_delete");
+    assert!(
+        cx.debug_bounds("context_menu_delete_local_branch")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("context_menu_delete_remote_branch")
+            .is_some()
+    );
+    click(cx, both);
+    cx.update(|_, app| {
+        assert_eq!(
+            crate::view::test_support::popover_kind(view.read(app), app),
+            Some(PopoverKind::BranchDeleteConfirm {
+                repo_id: RepoId(1),
+                local: Some("feature".into()),
+                remote: Some(("fork".into(), "published".into())),
+                expected_local: Some(CommitId("base".into())),
+                expected_remote: Some(CommitId("tip".into())),
+            })
+        );
+    });
+    assert!(cx.debug_bounds("branch_delete_go").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let assert_closed_on_graph = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            assert!(crate::view::test_support::popover_kind(view.read(app), app).is_none());
+            assert!(
+                history
+                    .read(app)
+                    .history_panel_focus_handle
+                    .is_focused(window)
+            );
+        });
+    };
+    assert_closed_on_graph(cx);
+    assert_eq!(store.snapshot().repos[0].local_actions_in_flight, 0);
+    open_branch_menu(cx);
+    click(cx, "context_menu_graph_group_delete");
+    click(cx, both);
+    click(cx, "branch_delete_go");
+    assert_closed_on_graph(cx);
+}
+
+#[gpui::test]
 fn graph_linked_branch_menu_opens_exact_worktree_first_without_checkout(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -735,7 +735,8 @@ fn history_table_row(
                             commit_id: commit_id.clone(),
                             refs: CommitMenuRefs::Chooser,
                         }
-                        .invoked_by(invoker),
+                        .invoked_by(invoker)
+                        .returning_focus_to(this.history_panel_focus_handle.clone()),
                         overflow_bounds.bottom_left(),
                         window,
                         cx,

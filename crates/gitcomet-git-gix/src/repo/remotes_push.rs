@@ -10,10 +10,13 @@ use crate::util::{
 use gitcomet_core::domain::{CommitId, Upstream};
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::{
-    CancellationToken, CommandOutput, ForcePushLease, GitHooks, Result, SafePushAfterCommitContext,
-    SafePushAfterCommitDecision, SafePushAfterCommitTarget, UPSTREAM_CONFIG_WRITE_FAILED,
+    CancellationToken, CommandOutput, ForcePushLease, GitHooks, RejectedPush, Result,
+    SafePushAfterCommitContext, SafePushAfterCommitDecision, SafePushAfterCommitTarget,
+    UPSTREAM_CONFIG_WRITE_FAILED,
 };
+use gix::bstr::ByteSlice as _;
 use rustc_hash::FxHashSet;
+use std::process::Command;
 use std::str;
 
 /// Whether `--no-verify` skips an LFS upload: Git would run a `pre-push`
@@ -141,6 +144,103 @@ fn find_push_source<'repo>(
         })
 }
 
+fn push_destination_fingerprint(url: &str) -> Option<String> {
+    let mut hash = gix::hash::hasher(gix::hash::Kind::Sha256);
+    hash.update(url.as_bytes());
+    Some(hash.try_finalize().ok()?.to_string())
+}
+
+fn direct_push_tip(repo: &gix::Repository, name: &str) -> Option<CommitId> {
+    let mut reference = crate::refs::find(repo, name).ok()??;
+    if matches!(reference.target(), gix::refs::TargetRef::Symbolic(_)) {
+        return None;
+    }
+    let commit = reference.peel_to_commit().ok()?;
+    Some(CommitId(commit.id.to_string().into()))
+}
+
+/// Git push also updates local refs matched by the remote's fetch mappings.
+/// Inspect every positive mapping for this published branch, even if its local
+/// destination is absent or a negative fetch spec would exclude a fetch.
+fn rejected_push_tracking_is_safe(repo: &gix::Repository, upstream: &Upstream) -> bool {
+    let Ok(remote) = repo.find_remote(upstream.remote.as_str()) else {
+        return false;
+    };
+    let source = format!("refs/heads/{}", upstream.branch);
+    let null = repo.object_hash().null();
+    let matches = gix::refspec::MatchGroup::from_fetch_specs(
+        remote
+            .refspecs(gix::remote::Direction::Fetch)
+            .iter()
+            .map(|spec| spec.to_ref())
+            .filter(|spec| !spec.to_bstring().starts_with(b"^")),
+    )
+    .match_lhs(
+        Some(gix::refspec::match_group::Item {
+            full_ref_name: source.as_bytes().as_bstr(),
+            target: &null,
+            object: None,
+        })
+        .into_iter(),
+    );
+    matches.mappings.into_iter().all(|mapping| {
+        let Some(destination) = mapping.rhs else {
+            return true;
+        };
+        if !destination.starts_with(b"refs/remotes/") {
+            return false;
+        }
+        let Ok(destination) = destination.to_str() else {
+            return false;
+        };
+        match crate::refs::find(repo, destination) {
+            Ok(Some(reference)) => !matches!(reference.target(), gix::refs::TargetRef::Symbolic(_)),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    })
+}
+
+/// Trace2 rules out a failed pre-push hook before matching the Git client's
+/// exact single-branch porcelain refusal. Hook text alone cannot enable a retry.
+fn rejected_push_matches(error: &Error, source: &str, destination: &str) -> bool {
+    if gitcomet_core::git_operation::current().is_some_and(|context| context.pre_push_rejected()) {
+        return false;
+    }
+    let ErrorKind::Git(failure) = error.kind() else {
+        return false;
+    };
+    if failure.exit_code() != Some(1) {
+        return false;
+    }
+    let expected_refs = format!("{source}:{destination}");
+    let output = String::from_utf8_lossy(failure.stdout());
+    let mut statuses = output.lines().filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let flag = fields.next()?;
+        let refs = fields.next()?;
+        let summary = fields.next()?;
+        Some((flag, refs, summary))
+    });
+    matches!(statuses.next(), Some(("!", refs, "[rejected] (non-fast-forward)" | "[rejected] (fetch first)"))
+        if refs == expected_refs)
+        && statuses.next().is_none()
+}
+
+fn pin_reviewed_push_url(cmd: &mut Command, remote: &str, url: &str) {
+    // An empty pushurl clears Git's accumulated list, including repository
+    // config. The value lives in the child environment to keep credentials
+    // out of process arguments and Trace2 command details.
+    cmd.arg("-c")
+        .arg(format!("remote.{remote}.pushurl="))
+        .arg("-c")
+        .arg(format!("remote.{remote}.mirror=false"))
+        .arg(format!(
+            "--config-env=remote.{remote}.pushurl=GITCOMET_REVIEWED_PUSH_URL"
+        ))
+        .env("GITCOMET_REVIEWED_PUSH_URL", url);
+}
+
 fn report_upstream_config_write_failure(output: &mut CommandOutput, error: Error) {
     if !output.stderr.is_empty() && !output.stderr.ends_with('\n') {
         output.stderr.push('\n');
@@ -151,12 +251,146 @@ fn report_upstream_config_write_failure(output: &mut CommandOutput, error: Error
 }
 
 impl GixRepo {
+    fn single_remote_url(&self, remote: &str, push: bool) -> Result<Option<String>> {
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["remote", "get-url", "--all"]);
+        if push {
+            cmd.arg("--push");
+        }
+        cmd.arg(remote);
+        let output = run_git_raw_output(cmd, "git remote get-url for reviewed push")?;
+        if !output.status.success() {
+            return Err(git_command_failed_error(
+                "git remote get-url for reviewed push",
+                output,
+            ));
+        }
+        let urls = str::from_utf8(&output.stdout).ok().map(str::lines);
+        let Some(mut urls) = urls else {
+            return Ok(None);
+        };
+        let first = urls.next().filter(|url| !url.is_empty());
+        Ok(first.filter(|_| urls.next().is_none()).map(str::to_owned))
+    }
+
+    fn rejected_push_context(&self, local: &str, upstream: &Upstream) -> Option<RejectedPush> {
+        if self
+            .configured_branch_upstream(local)
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(upstream)
+        {
+            return None;
+        }
+        let push_url = self.single_remote_url(&upstream.remote, true).ok()??;
+        // A tracking ref from another fetch endpoint cannot authorize replacing
+        // the destination, even when the branch names happen to match.
+        if self.single_remote_url(&upstream.remote, false).ok()?? != push_url {
+            return None;
+        }
+        let repo = self.reopen_repo().ok()?;
+        if !rejected_push_tracking_is_safe(&repo, upstream) {
+            return None;
+        }
+        let local_head = direct_push_tip(&repo, &format!("refs/heads/{local}"))?;
+        let tracking = self
+            .live_tracking_ref(upstream, "review rejected push")
+            .ok()?;
+        let expected = direct_push_tip(&repo, &tracking)?;
+        Some(RejectedPush {
+            lease: ForcePushLease {
+                remote: upstream.remote.clone(),
+                branch: upstream.branch.clone(),
+                expected,
+                local_branch: local.to_owned(),
+                local_head,
+            },
+            destination_fingerprint: push_destination_fingerprint(&push_url)?,
+        })
+    }
+
+    pub(super) fn retry_rejected_push_with_output_impl(
+        &self,
+        reviewed: &RejectedPush,
+    ) -> Result<CommandOutput> {
+        let lease = &reviewed.lease;
+        validate_ref_like_arg(&lease.remote, "remote name")?;
+        let source = push_branch_ref(&lease.local_branch, "local branch name")?;
+        let destination = push_branch_ref(&lease.branch, "remote branch name")?;
+        validate_hex_commit_id(&lease.local_head)?;
+        validate_hex_commit_id(&lease.expected)?;
+        let stale = || {
+            Error::new(ErrorKind::Backend(
+            "The branch or push destination changed since the rejected push was reviewed. Push again to review the current branch.".into()
+        ))
+        };
+        let upstream = Upstream {
+            remote: lease.remote.clone(),
+            branch: lease.branch.clone(),
+        };
+        if self
+            .configured_branch_upstream(&lease.local_branch)?
+            .as_ref()
+            != Some(&upstream)
+        {
+            return Err(stale());
+        }
+        let repo = self.reopen_repo()?;
+        if !rejected_push_tracking_is_safe(&repo, &upstream)
+            || direct_push_tip(&repo, &source).as_ref() != Some(&lease.local_head)
+        {
+            return Err(stale());
+        }
+        let Some(url) = self.single_remote_url(&lease.remote, true)? else {
+            return Err(stale());
+        };
+        if self.single_remote_url(&lease.remote, false)?.as_ref() != Some(&url)
+            || push_destination_fingerprint(&url).as_ref()
+                != Some(&reviewed.destination_fingerprint)
+        {
+            return Err(stale());
+        }
+        // Check the pinned URL's resolution as well: chained insteadOf rules
+        // must not silently turn a reviewed destination into another endpoint.
+        let mut verify = self.git_workdir_cmd();
+        pin_reviewed_push_url(&mut verify, &lease.remote, &url);
+        verify.args(["remote", "get-url", "--push", "--all", &lease.remote]);
+        let resolved = run_git_raw_output(verify, "git remote verify reviewed push destination")?;
+        if !resolved.status.success()
+            || str::from_utf8(&resolved.stdout).ok().map(str::trim_end) != Some(url.as_str())
+        {
+            return Err(stale());
+        }
+        // Preserve the named remote for hooks and native tracking-ref updates,
+        // while pinning its one destination and the immutable source revision.
+        let mut cmd = self.git_workdir_cmd();
+        pin_reviewed_push_url(&mut cmd, &lease.remote, &url);
+        cmd.args(["push", "--porcelain", "--no-follow-tags", "--no-mirror"])
+            .arg(format!(
+                "--force-with-lease={destination}:{}",
+                lease.expected
+            ))
+            .arg("--")
+            .arg(&lease.remote)
+            .arg(format!("{}:{destination}", lease.local_head));
+        let output = run_git_with_output(cmd, "git push reviewed branch with exact lease")?;
+        self.clear_pending_upstream_if_matches(&lease.local_branch, &upstream);
+        Ok(output)
+    }
+
     pub(super) fn push_branch_with_output_impl(
         &self,
         local_branch: &str,
         upstream: &Upstream,
         set_upstream: bool,
     ) -> Result<CommandOutput> {
+        let fallback_context = gitcomet_core::git_operation::current().is_none().then(|| {
+            gitcomet_core::git_operation::GitOperationContext::new("Push branch", |_, _| {})
+        });
+        let _scope = fallback_context
+            .as_ref()
+            .map(gitcomet_core::git_operation::attach);
         validate_ref_like_arg(&upstream.remote, "remote name")?;
         let source = push_branch_ref(local_branch, "local branch name")?;
         let destination = push_branch_ref(&upstream.branch, "remote branch name")?;
@@ -180,14 +414,24 @@ impl GixRepo {
             branch_upstream_needs_setup(repo.config_snapshot().plumbing(), local_branch, upstream)?;
         }
 
+        let reviewed = (!set_upstream)
+            .then(|| self.rejected_push_context(local_branch, upstream))
+            .flatten();
         // Using the local ref preserves the branch name seen by pre-push hooks.
         let refspec = format!("{source}:{destination}");
         let label = format!("git push --no-follow-tags -- {} {refspec}", upstream.remote);
         let mut cmd = self.git_workdir_cmd();
-        cmd.args(["push", "--no-follow-tags", "--"])
+        cmd.args(["push", "--porcelain", "--no-follow-tags", "--"])
             .arg(&upstream.remote)
             .arg(refspec);
-        let mut output = run_git_with_output(cmd, &label)?;
+        let mut output = run_git_with_output(cmd, &label).map_err(|error| {
+            if rejected_push_matches(&error, &source, &destination)
+                && let Some(reviewed) = reviewed
+            {
+                return error.with_rejected_push(reviewed);
+            }
+            error
+        })?;
         if set_upstream
             && let Err(error) = self.reopen_repo().and_then(|repo| {
                 find_push_source(&repo, &source)?;
@@ -256,10 +500,32 @@ impl GixRepo {
         if force_with_lease {
             cmd.arg("--force-with-lease");
         }
+        let reviewed = (!force_with_lease)
+            .then(|| self.current_branch_name().ok().flatten())
+            .flatten()
+            .and_then(|local| {
+                self.rejected_push_context(
+                    &local,
+                    &Upstream {
+                        remote: remote.to_owned(),
+                        branch: branch.to_owned(),
+                    },
+                )
+            });
+        if !force_with_lease {
+            cmd.arg("--porcelain");
+        }
         cmd.arg("--")
             .arg(remote)
             .arg(format!("HEAD:refs/heads/{branch}"));
-        run_git_with_output(cmd, &command_label)
+        run_git_with_output(cmd, &command_label).map_err(|error| {
+            if rejected_push_matches(&error, "HEAD", &format!("refs/heads/{branch}"))
+                && let Some(reviewed) = reviewed
+            {
+                return error.with_rejected_push(reviewed);
+            }
+            error
+        })
     }
 
     fn push_head_to_branch_with_oid_lease_with_output_impl(
@@ -676,6 +942,12 @@ impl GixRepo {
     }
 
     pub(super) fn push_with_output_impl(&self) -> Result<CommandOutput> {
+        let fallback_context = gitcomet_core::git_operation::current()
+            .is_none()
+            .then(|| gitcomet_core::git_operation::GitOperationContext::new("Push", |_, _| {}));
+        let _scope = fallback_context
+            .as_ref()
+            .map(gitcomet_core::git_operation::attach);
         if let Some(branch) = self.current_branch_name()? {
             if let Some(upstream) = self.configured_branch_upstream(&branch)? {
                 let output = self.push_head_to_branch_with_output_impl(
