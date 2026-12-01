@@ -90,7 +90,7 @@ fn open_popover(
     redraw(cx);
 }
 
-fn sample_run(
+pub(super) fn sample_run(
     repo_id: RepoId,
     run_id: WorktreeFinishRunId,
     phase: RunPhase,

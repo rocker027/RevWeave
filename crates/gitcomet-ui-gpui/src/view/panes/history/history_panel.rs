@@ -427,11 +427,10 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let Some(activation) = self
-            .active_repo()
-            .filter(|repo| repo.id == repo_id)
-            .and_then(|repo| crate::view::rows::history_double_click_branch(repo, target))
-        else {
+        let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id) else {
+            return false;
+        };
+        let Some(activation) = crate::view::rows::history_double_click_branch(repo, target) else {
             return false;
         };
         match activation {
@@ -443,7 +442,7 @@ impl HistoryView {
             }
             crate::view::rows::HistoryBranchActivation::Remote { remote, branch } => {
                 self.store
-                    .dispatch(Msg::activate_graph_remote_branch(repo_id, remote, branch));
+                    .activate_graph_remote_branch(repo, remote, branch, window, cx);
             }
         }
         cx.notify();

@@ -38,7 +38,7 @@ pub(super) fn write_branch_upstream_config(
     upstream: &Upstream,
     upstream_branch: UpstreamBranch,
 ) -> Result<()> {
-    write_branch_upstream_config_inner(repo, branch, upstream, upstream_branch, false)
+    write_branch_upstream_config_inner(repo, branch, upstream, upstream_branch, |_| Ok(true))
 }
 
 pub(super) fn branch_upstream_needs_setup(
@@ -57,10 +57,14 @@ pub(super) fn branch_upstream_needs_setup(
         {
             Ok(false)
         }
-        _ => Err(Error::new(ErrorKind::Backend(format!(
-            "The upstream configuration for {branch} has changed. Reopen the branch menu and try again."
-        )))),
+        _ => Err(upstream_configuration_changed(branch)),
     }
+}
+
+fn upstream_configuration_changed(branch: &str) -> Error {
+    Error::new(ErrorKind::Backend(format!(
+        "The upstream configuration for {branch} has changed. Reopen the branch menu and try again."
+    )))
 }
 
 pub(super) fn write_new_branch_upstream_config(
@@ -68,7 +72,82 @@ pub(super) fn write_new_branch_upstream_config(
     branch: &str,
     upstream: &Upstream,
 ) -> Result<()> {
-    write_branch_upstream_config_inner(repo, branch, upstream, UpstreamBranch::Published, true)
+    write_branch_upstream_config_inner(
+        repo,
+        branch,
+        upstream,
+        UpstreamBranch::Published,
+        |config| branch_upstream_needs_setup(config, branch, upstream),
+    )
+}
+
+/// Let reference-transaction hooks write config during checkout. Both preflight
+/// and the final edit read under the config lock, preserving any intervening edit.
+pub(super) fn with_new_branch_upstream_config(
+    checkout: &GixRepo,
+    branch: &str,
+    tip: &CommitId,
+    upstream: &Upstream,
+    create: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // A branch can have configuration even when it has no ref yet. Preserve
+    // partial and multi-valued tracking settings if they name a different upstream.
+    let needs_setup = |config: &gix::config::File| -> Result<bool> {
+        let section = Some(gix::bstr::BStr::new(branch));
+        let remote = config.raw_value_by("branch", section, "remote").ok();
+        let merges = config
+            .raw_values_by("branch", section, "merge")
+            .unwrap_or_default();
+        let target = format!("refs/heads/{}", upstream.branch);
+        if remote
+            .as_ref()
+            .is_some_and(|r| r.as_bstr() != upstream.remote.as_str())
+            || merges.iter().any(|m| m.as_bstr() != target.as_str())
+        {
+            return Err(upstream_configuration_changed(branch));
+        }
+        Ok(remote.is_none() || merges.is_empty())
+    };
+    let repo = checkout.reopen_repo()?;
+    needs_setup(repo.config_snapshot().plumbing())?;
+    edit_local_config_strict(&repo, |config| {
+        needs_setup(config)?;
+        Ok(false)
+    })?;
+    create()?;
+    checkout
+        .reopen_repo()
+        .and_then(|repo| {
+            needs_setup(repo.config_snapshot().plumbing())?;
+            write_branch_upstream_config_inner(
+                &repo,
+                branch,
+                upstream,
+                UpstreamBranch::Published,
+                |config| {
+                    let current =
+                        crate::refs::view(&repo)?.find_exact(format!("refs/heads/{branch}"))?;
+                    if current
+                        .as_ref()
+                        .and_then(|r| r.target.try_id())
+                        .map(oid_to_arc_str)
+                        .as_deref()
+                        != Some(tip.as_ref())
+                    {
+                        return Err(Error::new(ErrorKind::Backend(format!(
+                            "Branch '{branch}' moved after checkout."
+                        ))));
+                    }
+                    needs_setup(config)
+                },
+            )
+        })
+        .map_err(|error| {
+            Error::new(ErrorKind::Backend(format!(
+                "Checkout of '{branch}' completed, but its upstream could not be saved: {error}"
+            )))
+            .with_source(error)
+        })
 }
 
 fn write_branch_upstream_config_inner(
@@ -76,14 +155,12 @@ fn write_branch_upstream_config_inner(
     branch: &str,
     upstream: &Upstream,
     upstream_branch: UpstreamBranch,
-    only_if_unset: bool,
+    needs_setup: impl FnOnce(&gix::config::File) -> Result<bool>,
 ) -> Result<()> {
     let merge_ref = format!("refs/heads/{}", upstream.branch);
     let rebase = auto_setup_rebase(&repo.config_snapshot());
     edit_local_config_strict(repo, |config| {
-        // The ref may already be published when this lock is acquired. Do not
-        // replace an upstream configured while the push was in progress.
-        if only_if_unset && !branch_upstream_needs_setup(config, branch, upstream)? {
+        if !needs_setup(config)? {
             return Ok(false);
         }
         if let Ok(mut merges) =

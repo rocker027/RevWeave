@@ -622,7 +622,7 @@ fn branch_collision_prompt_choices_emit_exact_follow_up_actions() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [Effect::CheckoutBranch { repo_id: id, name }]
+        [Effect::CheckoutBranch { repo_id: id, name, approved_workdir: None }]
             if *id == repo_id && name == "feature"
     ));
     assert!(state.branch_exists_prompt.is_none());
@@ -957,7 +957,7 @@ fn checkout_branch_clears_stale_force_push_lease_and_recent_messages() {
     assert!(effects.iter().any(|effect| {
         matches!(
             effect,
-            Effect::CheckoutBranch { repo_id: id, name }
+            Effect::CheckoutBranch { repo_id: id, name, approved_workdir: None }
                 if *id == repo_id && name == "feature"
         )
     }));
@@ -983,7 +983,7 @@ fn graph_remote_activation_invalidates_head_caches_before_checkout_but_preserves
         &mut repos,
         &AtomicU64::new(1),
         &mut state,
-        Msg::activate_graph_remote_branch(repo_id, "origin".into(), "topic".into()),
+        Msg::activate_graph_remote_branch(repo_id, "origin".into(), "topic".into(), "/repo".into()),
     );
     assert!(matches!(
         effects.as_slice(),

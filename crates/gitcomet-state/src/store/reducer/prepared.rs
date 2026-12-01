@@ -480,6 +480,10 @@ fn capture_internal_paths(message: &InternalMsg, state: &AppState, paths: &mut P
             result,
             ..
         } if result.is_ok() => paths.repository(worktree_path),
+        InternalMsg::GraphRemoteAlreadyCheckedOut {
+            worktree_path: Some(path),
+            ..
+        } => paths.repository(path),
         // Git ran in the workdir, so a relative path names a folder there.
         InternalMsg::RepoCommandFinished {
             repo_id,
@@ -538,6 +542,10 @@ fn normalize_internal_paths(message: &mut InternalMsg, normalized: &[(PathBuf, P
             result,
             ..
         } if result.is_ok() => replace_path(worktree_path, normalized),
+        InternalMsg::GraphRemoteAlreadyCheckedOut {
+            worktree_path: Some(path),
+            ..
+        } => replace_path(path, normalized),
         InternalMsg::RepoCommandFinished {
             command,
             result: Ok(_),
@@ -592,6 +600,7 @@ fn internal_needs_preparation(message: &InternalMsg) -> bool {
         | InternalMsg::BranchAlreadyExists { .. }
         | InternalMsg::BranchNotFullyMerged { .. }
         | InternalMsg::RepoActionFinishedInWorktree { .. }
+        | InternalMsg::GraphRemoteAlreadyCheckedOut { .. }
         | InternalMsg::RepoCommandFinished { .. }
         | InternalMsg::DiffLoaded { .. }
         | InternalMsg::DiffFileLoaded { .. }
@@ -899,6 +908,23 @@ fn capture_internal(
         } => {
             capture_action(state, repos, inputs, *repo_id, *action, state.active_repo);
         }
+        InternalMsg::GraphRemoteAlreadyCheckedOut {
+            repo_id,
+            worktree_path,
+        } => {
+            let active = match worktree_path {
+                Some(path) => capture_opened_worktree(state, repos, inputs, path),
+                None => state.active_repo,
+            };
+            capture_action(
+                state,
+                repos,
+                inputs,
+                *repo_id,
+                RepoActionKind::CheckoutRemoteBranch,
+                active,
+            );
+        }
         InternalMsg::RepoPathsActionFinished {
             repo_id,
             action,
@@ -1114,6 +1140,9 @@ fn cancelled_selection_refresh(
             repo_id: completed, ..
         }
         | InternalMsg::RepoActionFinishedInWorktree {
+            repo_id: completed, ..
+        }
+        | InternalMsg::GraphRemoteAlreadyCheckedOut {
             repo_id: completed, ..
         } if *completed == repo_id => AlreadyHandled,
         InternalMsg::BranchAlreadyExists { prompt, .. } if prompt.repo_id == repo_id => {

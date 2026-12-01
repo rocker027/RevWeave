@@ -1918,6 +1918,11 @@ pub enum InternalMsg {
         action: RepoActionKind,
         result: Result<(), Error>,
     },
+    /// No references moved. A redirected activation still opens the holding worktree.
+    GraphRemoteAlreadyCheckedOut {
+        repo_id: RepoId,
+        worktree_path: Option<PathBuf>,
+    },
     /// Carries the affected paths so the reducer can retire their status diffs
     /// only after a successful stage, unstage, or discard.
     RepoPathsActionFinished {
@@ -1973,13 +1978,18 @@ pub enum InternalMsg {
 }
 
 impl Msg {
-    pub fn activate_graph_remote_branch(repo_id: RepoId, remote: String, branch: String) -> Self {
+    pub fn activate_graph_remote_branch(
+        repo_id: RepoId,
+        remote: String,
+        branch: String,
+        approved_workdir: PathBuf,
+    ) -> Self {
         Self::CheckoutRemoteBranch {
             repo_id,
             remote,
             local_branch: branch.clone(),
             branch,
-            mode: CheckoutRemoteBranchMode::ActivateGraph,
+            mode: CheckoutRemoteBranchMode::ActivateGraph { approved_workdir },
         }
     }
 }

@@ -99,6 +99,109 @@ fn assert_no_error_diagnostics(store: &AppStore, repo_id: RepoId) {
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
+#[test]
+fn graph_remote_already_checked_out_preserves_undo_and_redo() {
+    use crate::model::GitUndoDirection;
+
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    run_git(&origin, &["remote", "add", "origin", "."]);
+    for name in ["main", "feature", "other"] {
+        let tip = if name == "feature" { "feature" } else { "main" };
+        run_git(
+            &origin,
+            &["update-ref", &format!("refs/remotes/origin/{name}"), tip],
+        );
+    }
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    let repo_id = open_repo_and_wait(&store, &origin);
+    let target = git_output(&origin, &["rev-parse", "main"]);
+    for name in ["kept", "undone"] {
+        store.dispatch(Msg::CreateBranch {
+            repo_id,
+            name: name.into(),
+            target: target.clone(),
+        });
+        let label = format!("Create branch {name}");
+        wait_until("branch creation recorded", || {
+            let state = store.snapshot();
+            let repo = &state.repos[0];
+            repo.git_undo
+                .next_undo()
+                .is_some_and(|entry| entry.label == label)
+                && repo.git_undo_block(GitUndoDirection::Undo).is_none()
+        });
+    }
+    store.dispatch(Msg::UndoGitOperation { repo_id });
+    wait_until("undo and redo both available", || {
+        let state = store.snapshot();
+        let journal = &state.repos[0].git_undo;
+        journal.next_undo().is_some() && journal.next_redo().is_some()
+    });
+    let journal = store.snapshot().repos[0].git_undo.clone();
+    for (branch, workdir) in [("main", &origin), ("feature", &linked)] {
+        let epoch = store.snapshot().repos[0].load_epoch;
+        store.dispatch(Msg::activate_graph_remote_branch(
+            repo_id,
+            "origin".into(),
+            branch.into(),
+            workdir.clone(),
+        ));
+        wait_until("graph activation finished", || {
+            let state = store.snapshot();
+            let repo = &state.repos[0];
+            repo.load_epoch != epoch && repo.local_actions_in_flight == 0
+        });
+        wait_for_active_tab(&store, workdir);
+        assert_eq!(store.snapshot().repos[0].git_undo, journal);
+    }
+
+    store.dispatch(Msg::activate_graph_remote_branch(
+        repo_id,
+        "origin".into(),
+        "other".into(),
+        origin.clone(),
+    ));
+    wait_until("real checkout clears both histories", || {
+        let state = store.snapshot();
+        let repo = &state.repos[0];
+        repo.git_undo.next_undo().is_none()
+            && repo.git_undo.next_redo().is_none()
+            && repo.local_actions_in_flight == 0
+    });
+    assert_eq!(git_output(&origin, &["branch", "--show-current"]), "other");
+    assert_no_error_diagnostics(&store, repo_id);
+}
+
+#[test]
+fn graph_remote_rejects_a_worktree_that_changed_after_entry_approval() {
+    let (_dir, origin, linked) = repo_with_linked_worktree();
+    run_git(&origin, &["remote", "add", "origin", "."]);
+    run_git(
+        &origin,
+        &["update-ref", "refs/remotes/origin/feature", "main"],
+    );
+    let before = git_output(&linked, &["rev-parse", "HEAD"]);
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    let repo_id = open_repo_and_wait(&store, &origin);
+    store.dispatch(Msg::activate_graph_remote_branch(
+        repo_id,
+        "origin".into(),
+        "feature".into(),
+        origin.clone(),
+    ));
+    wait_until("stale entry approval rejected", || {
+        store.snapshot().repos[0]
+            .feedback
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("worktree changed"))
+    });
+    assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), before);
+    assert_eq!(store.snapshot().repos.len(), 1);
+}
+
 /// `feature` in the linked worktree is one commit ahead of the selected remote.
 fn graph_remote_prompt(
     origin: &Path,
@@ -117,6 +220,7 @@ fn graph_remote_prompt(
         repo_id,
         "origin".into(),
         "feature".into(),
+        linked.to_path_buf(),
     ));
     wait_until("graph remote choice", || {
         store.snapshot().branch_exists_prompt.is_some()
@@ -134,11 +238,20 @@ fn graph_remote_prompt(
 }
 
 #[test]
-fn graph_remote_create_alternate_in_the_reviewed_worktree() {
+fn graph_remote_create_alternate_keeps_reviewed_commit_after_fetch_in_linked_worktree() {
     let (_dir, origin, linked) = repo_with_linked_worktree();
     let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
     let prompt = graph_remote_prompt(&origin, &linked, &store);
     let old = git_output(&linked, &["rev-parse", "feature"]);
+    let reviewed = git_output(&origin, &["rev-parse", "origin/feature"]);
+    run_git(
+        &origin,
+        &["update-ref", "refs/remotes/origin/feature", "main"],
+    );
+    assert_ne!(
+        reviewed,
+        git_output(&origin, &["rev-parse", "origin/feature"])
+    );
     store.dispatch(Msg::ResolveBranchExistsPrompt {
         prompt,
         choice: crate::msg::BranchExistsChoice::CreateTracking("inspect".into()),
@@ -148,10 +261,7 @@ fn graph_remote_create_alternate_in_the_reviewed_worktree() {
         git_output(&linked, &["branch", "--show-current"]),
         "inspect"
     );
-    assert_eq!(
-        git_output(&linked, &["rev-parse", "HEAD"]),
-        git_output(&origin, &["rev-parse", "origin/feature"])
-    );
+    assert_eq!(git_output(&linked, &["rev-parse", "HEAD"]), reviewed);
     assert_eq!(
         git_output(&linked, &["rev-parse", "--symbolic-full-name", "@{u}"]),
         "refs/remotes/origin/feature"
@@ -180,6 +290,43 @@ fn graph_remote_reset_moves_only_the_reviewed_worktree_branch() {
         git_output(&origin, &["rev-parse", "origin/feature"])
     );
     assert_eq!(git_output(&origin, &["rev-parse", "HEAD"]), main);
+}
+
+#[test]
+fn graph_remote_retry_checkout_existing_rejects_a_different_worktree() {
+    use crate::model::{BranchExistsPromptOperation, BranchExistsPromptState};
+    let (dir, origin, linked) = repo_with_linked_worktree();
+    let (store, _events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    let prompt = graph_remote_prompt(&origin, &linked, &store);
+    let BranchExistsPromptOperation::GraphRemoteBranch(context) = prompt.operation else {
+        panic!("expected a remote collision");
+    };
+    let retry = BranchExistsPromptState::for_remote_overwrite(prompt.repo_id, context);
+    store.dispatch(Msg::ShowBranchExistsPrompt {
+        prompt: retry.clone(),
+    });
+    wait_until("retry shown", || {
+        store.snapshot().branch_exists_prompt.as_ref() == Some(&retry)
+    });
+    run_git(&linked, &["switch", "-q", "-c", "elsewhere"]);
+    let other = dir.path().join("other");
+    run_git(
+        &origin,
+        &["worktree", "add", "-q", other.to_str().unwrap(), "feature"],
+    );
+    store.dispatch(Msg::ResolveBranchExistsPrompt {
+        prompt: retry,
+        choice: crate::msg::BranchExistsChoice::CheckoutExisting,
+    });
+    wait_until("retry refuses the unapproved worktree", || {
+        store.snapshot().repos[0]
+            .feedback
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("worktree changed"))
+    });
+    assert_eq!(store.snapshot().repos.len(), 1);
+    assert_eq!(git_output(&origin, &["branch", "--show-current"]), "main");
 }
 
 #[test]

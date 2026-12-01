@@ -341,7 +341,7 @@ pub(crate) fn notify_workspace_changed_from_view<T>(
 
 /// Runs the repository-entry gates for an app-level open. A denial is shown
 /// in `window` (else any normal window) and the open stops there.
-pub(super) fn repository_entry_allowed(
+pub(crate) fn repository_entry_allowed(
     cx: &mut App,
     path: &Path,
     origin: gitcomet_extension_api::EntryOrigin,

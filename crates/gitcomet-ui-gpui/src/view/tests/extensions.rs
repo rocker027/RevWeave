@@ -1069,6 +1069,83 @@ fn entry_gates_refuse_marked_repositories_with_a_notice(cx: &mut gpui::TestAppCo
     });
 }
 
+#[gpui::test]
+fn graph_remote_entry_gate_checks_linked_worktree_before_fast_forward(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::git;
+    cx.update(install_example);
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-b", "main"]);
+    git(&origin, &["config", "user.name", "Test"]);
+    git(&origin, &["config", "user.email", "test@example.invalid"]);
+    git(&origin, &["commit", "--allow-empty", "-m", "base"]);
+    git(
+        &origin,
+        &["worktree", "add", "-b", "topic", linked.to_str().unwrap()],
+    );
+    let before = git(&origin, &["rev-parse", "topic"]);
+    git(&origin, &["commit", "--allow-empty", "-m", "next"]);
+    git(&origin, &["remote", "add", "origin", "."]);
+    git(
+        &origin,
+        &["update-ref", "refs/remotes/origin/topic", "HEAD"],
+    );
+    let marker = linked.join(review::DENY_MARKER);
+    std::fs::write(&marker, "").unwrap();
+    let (store, events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    store.disable_repo_monitors_for_test();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    store.dispatch(Msg::OpenRepo(origin));
+    wait_until("graph repository ready", || {
+        store
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|repo| matches!(repo.open, Loadable::Ready(())))
+    });
+    let activate = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            let store = crate::view::pane_store::PaneStore::from(view.read(app).store.clone());
+            let state = store.snapshot().unwrap();
+            store.activate_graph_remote_branch(
+                &state.repos[0],
+                "origin".into(),
+                "topic".into(),
+                window,
+                app,
+            );
+        });
+        cx.run_until_parked();
+    };
+    activate(cx);
+    pump_until(cx, "extension denial shown", |cx| {
+        cx.update(|_, app| {
+            view.read(app)
+                .toast_host
+                .read(app)
+                .toasts_for_tests(app)
+                .iter()
+                .any(|(_, text)| text.contains(review::DENY_MARKER))
+        })
+    });
+    assert_eq!(store.snapshot().repos.len(), 1);
+    assert_eq!(git(&linked, &["rev-parse", "HEAD"]), before);
+    std::fs::remove_file(marker).unwrap();
+    activate(cx);
+    pump_until(cx, "allowed worktree opened", |_| {
+        store.snapshot().repos.len() == 2
+    });
+    assert_eq!(
+        git(&linked, &["rev-parse", "HEAD"]),
+        git(&linked, &["rev-parse", "origin/topic"])
+    );
+}
+
 /// Opening a submodule's diff in its own tab is an entry like any other: a
 /// gate that refuses the submodule stops it before a tab opens.
 #[gpui::test]

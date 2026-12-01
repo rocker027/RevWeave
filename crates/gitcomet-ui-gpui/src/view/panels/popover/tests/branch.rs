@@ -804,6 +804,21 @@ fn wait_for_branch_exists_prompt(
     });
 }
 
+fn assert_resolved_branch_dialog_closed(
+    view: &gpui::Entity<GitCometView>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.update(|_window, app| {
+        view.update(app, |this, cx| {
+            crate::view::test_support::sync_store_snapshot(this, cx)
+        });
+    });
+    crate::view::test_support::redraw(cx);
+    cx.update(|_window, app| {
+        assert!(!view.read(app).popover_host.read(app).is_open());
+    });
+}
+
 pub(super) fn create_tracking_store(
     label: &str,
 ) -> (
@@ -960,8 +975,7 @@ fn checkout_remote_branch_collision_dialog_checks_out_existing_branch(
         repo.actions() == vec!["checkout:main".to_string()]
     });
 
-    let is_open = cx.update(|_window, app| view.read(app).popover_host.read(app).is_open());
-    assert!(!is_open, "expected checkout to close the collision dialog");
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 #[gpui::test]
@@ -973,8 +987,7 @@ fn checkout_remote_branch_collision_dialog_overwrites_from_remote(cx: &mut gpui:
         repo.actions() == vec!["checkout-remote:origin/feature:main:Overwrite".to_string()]
     });
 
-    let is_open = cx.update(|_window, app| view.read(app).popover_host.read(app).is_open());
-    assert!(!is_open, "expected overwrite to close the collision dialog");
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 fn open_graph_remote_collision(
@@ -1066,6 +1079,7 @@ fn graph_remote_collision_enter_only_creates_an_available_branch(cx: &mut gpui::
     }
     let mode = CheckoutRemoteBranchMode::CreateInWorktree {
         workdir: repo.spec().workdir.clone(),
+        remote_tip: CommitId("remote".into()),
     };
     let expected = [format!("checkout-remote:origin/main:main-inspect:{mode:?}")];
     wait_until("create the alternate tracking branch", || {
@@ -1099,6 +1113,54 @@ fn graph_remote_collision_in_other_worktree_escape_preserves_branches(
 }
 
 #[gpui::test]
+fn graph_remote_collision_rechecks_worktree_entry_on_confirmation_and_retry(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_extension_example::review::{DENY_MARKER, ReviewExtension};
+    let (view, cx, repo, store) =
+        open_graph_remote_collision(cx, true, crate::localization::Language::English);
+    let mut prompt = store.snapshot().branch_exists_prompt.clone().unwrap();
+    let BranchExistsPromptOperation::GraphRemoteBranch(context) = prompt.operation.clone() else {
+        panic!("expected graph prompt");
+    };
+    std::fs::create_dir_all(&context.workdir).unwrap();
+    std::fs::write(context.workdir.join(DENY_MARKER), "").unwrap();
+    cx.update(|_, app| {
+        let registry =
+            gitcomet_extension_api::Registry::build(vec![Box::new(ReviewExtension)]).unwrap();
+        crate::view::extension_host::install(registry, app);
+        let host = view.read(app).popover_host.clone();
+        host.update(app, |host, cx| {
+            host.create_branch_input
+                .update(cx, |input, cx| input.set_text("inspect", cx));
+        });
+    });
+    cx.simulate_keystrokes("enter");
+    click_debug_selector(cx, "branch_exists_overwrite");
+    assert_eq!(
+        store.snapshot().branch_exists_prompt.as_ref(),
+        Some(&prompt)
+    );
+
+    prompt.operation = BranchExistsPromptOperation::RetryRemoteOverwrite(context);
+    store.dispatch(Msg::ShowBranchExistsPrompt {
+        prompt: prompt.clone(),
+    });
+    wait_until("retry confirmation", || {
+        store.snapshot().branch_exists_prompt.as_ref() == Some(&prompt)
+    });
+    wait_for_branch_exists_prompt(&store, &view, cx);
+    click_debug_selector(cx, "branch_exists_checkout_existing");
+    click_debug_selector(cx, "branch_exists_overwrite");
+    assert_eq!(
+        store.snapshot().branch_exists_prompt.as_ref(),
+        Some(&prompt)
+    );
+    assert_eq!(store.snapshot().repos.len(), 1);
+    assert!(repo.actions().is_empty());
+}
+
+#[gpui::test]
 fn graph_remote_collision_reset_uses_the_displayed_target(cx: &mut gpui::TestAppContext) {
     let (_view, cx, repo, store) =
         open_graph_remote_collision(cx, false, crate::localization::Language::English);
@@ -1110,6 +1172,73 @@ fn graph_remote_collision_reset_uses_the_displayed_target(cx: &mut gpui::TestApp
         })
     });
     assert!(store.snapshot().branch_exists_prompt.is_none());
+}
+
+#[gpui::test]
+fn graph_remote_collision_keeps_the_name_and_actions_when_worktree_finish_blocks_resolution(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{ItemPhase, RunPhase, WorktreeFinishRunId};
+
+    let (view, cx, repo, store) =
+        open_graph_remote_collision(cx, false, crate::localization::Language::English);
+    let mut state = store.snapshot();
+    let prompt = state.branch_exists_prompt.clone().unwrap();
+    let diagnostics_before = state.repos[0].feedback.diagnostics_seq;
+    Arc::make_mut(&mut state)
+        .worktree_finish_runs
+        .push(super::worktree_finish::sample_run(
+            prompt.repo_id,
+            WorktreeFinishRunId(1),
+            RunPhase::Running { current: 0 },
+            ItemPhase::Queued,
+        ));
+    store.replace_snapshot_for_test(state);
+    cx.update(|window, app| {
+        let host = view.read(app).popover_host.clone();
+        host.read(app)
+            .create_branch_input
+            .clone()
+            .update(app, |input, cx| {
+                input.set_text("inspect", cx);
+            });
+        let _ = window.draw(app);
+    });
+
+    // Use both resolution paths while the store protects the target.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wait_until("worktree protection refuses Enter", || {
+        store.snapshot().repos[0].feedback.diagnostics_seq > diagnostics_before
+    });
+    wait_for_branch_exists_prompt(&store, &view, cx);
+    let diagnostics_before_reset = store.snapshot().repos[0].feedback.diagnostics_seq;
+    click_debug_selector(cx, "branch_exists_overwrite");
+    wait_until("worktree protection refuses Reset", || {
+        store.snapshot().repos[0].feedback.diagnostics_seq > diagnostics_before_reset
+    });
+    wait_for_branch_exists_prompt(&store, &view, cx);
+    assert_eq!(
+        store.snapshot().branch_exists_prompt.as_ref(),
+        Some(&prompt)
+    );
+    assert!(repo.actions().is_empty());
+    cx.update(|_window, app| {
+        let host = view.read(app).popover_host.read(app);
+        assert_eq!(host.create_branch_input.read(app).text(), "inspect");
+    });
+
+    let mut state = store.snapshot();
+    Arc::make_mut(&mut state).worktree_finish_runs.clear();
+    store.replace_snapshot_for_test(state);
+    click_debug_selector(cx, "graph_remote_create");
+    wait_until("retry creates the named branch", || {
+        repo.actions()
+            .iter()
+            .any(|action| action.starts_with("checkout-remote:origin/main:inspect:"))
+    });
+    assert!(store.snapshot().branch_exists_prompt.is_none());
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 #[gpui::test]
@@ -1964,8 +2093,7 @@ fn create_branch_popover_existing_name_offers_overwrite_and_checkout(
     wait_until("force create-and-checkout repo action", || {
         repo.actions() == vec!["force-create-and-checkout:main".to_string()]
     });
-    let is_open = cx.update(|_window, app| view.read(app).popover_host.read(app).is_open());
-    assert!(!is_open, "expected Overwrite to close the popover");
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 /// The other BranchExistsPrompt choice: check out the existing branch as-is
@@ -2008,8 +2136,7 @@ fn create_branch_popover_existing_name_can_checkout_existing_branch(cx: &mut gpu
     wait_until("checkout-existing repo action", || {
         repo.actions() == vec!["checkout:main".to_string()]
     });
-    let is_open = cx.update(|_window, app| view.read(app).popover_host.read(app).is_open());
-    assert!(!is_open, "expected Checkout existing to close the popover");
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 #[gpui::test]

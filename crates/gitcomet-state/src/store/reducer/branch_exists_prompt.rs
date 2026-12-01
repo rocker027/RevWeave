@@ -19,13 +19,14 @@ pub(super) fn resolve(
             return Vec::new();
         }
         BranchExistsChoice::CheckoutExisting => {
-            if matches!(
-                prompt.operation,
-                BranchExistsPromptOperation::GraphRemoteBranch(_)
-            ) {
-                return Vec::new();
-            }
-            actions_emit_effects::checkout_branch(prompt.repo_id, prompt.name)
+            let approved_workdir = match prompt.operation {
+                BranchExistsPromptOperation::GraphRemoteBranch(_) => return Vec::new(),
+                BranchExistsPromptOperation::RetryRemoteOverwrite(context) => {
+                    Some(context.workdir.clone())
+                }
+                _ => None,
+            };
+            actions_emit_effects::checkout_branch(prompt.repo_id, prompt.name, approved_workdir)
         }
         BranchExistsChoice::CreateTracking(name) => {
             let BranchExistsPromptOperation::GraphRemoteBranch(context) = prompt.operation else {
@@ -44,6 +45,7 @@ pub(super) fn resolve(
                 name.to_owned(),
                 CheckoutRemoteBranchMode::CreateInWorktree {
                     workdir: context.workdir.clone(),
+                    remote_tip: context.remote_tip.clone(),
                 },
             )
         }

@@ -2365,6 +2365,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
             Effect::CheckoutBranch {
                 repo_id,
                 name: "main".to_string(),
+                approved_workdir: None,
             },
             1,
         ),

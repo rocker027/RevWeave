@@ -1321,6 +1321,28 @@ pub(super) fn repo_paths_action_finished(
     repo_action_finished(inputs, state, repo_id, action, result)
 }
 
+pub(super) fn graph_remote_already_checked_out(
+    inputs: &ReducerInputs,
+    id_alloc: &AtomicU64,
+    state: &mut AppState,
+    repo_id: crate::model::RepoId,
+    worktree_path: Option<PathBuf>,
+) -> Vec<Effect> {
+    let mut effects = worktree_path
+        .map(|path| repo_management::open_repo(inputs, id_alloc, state, path))
+        .unwrap_or_default();
+    // Refresh the caches invalidated when the gesture started, but keep the
+    // journal: the backend verified that this checkout moved no refs.
+    effects.extend(finish_repo_action(
+        inputs,
+        state,
+        repo_id,
+        RepoActionKind::CheckoutRemoteBranch,
+        RepoActionCompletion::ExpectedNoop,
+    ));
+    effects
+}
+
 pub(super) fn repo_action_finished_in_worktree(
     inputs: &ReducerInputs,
     id_alloc: &AtomicU64,

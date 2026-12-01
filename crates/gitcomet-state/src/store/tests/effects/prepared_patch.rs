@@ -269,6 +269,7 @@ fn reviewed_apply_excludes_repository_mutations_and_editor_saves() {
     schedule(Effect::CheckoutBranch {
         repo_id,
         name: "next".into(),
+        approved_workdir: None,
     });
     schedule(Effect::Filesystem(gitcomet_core::filesystem::Request::new(
         gitcomet_core::filesystem::Operation::Save {

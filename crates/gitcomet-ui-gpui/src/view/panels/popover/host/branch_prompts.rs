@@ -4,10 +4,9 @@
 use super::*;
 
 impl PopoverHost {
-    pub(in crate::view::panels::popover) fn resolve_open_branch_exists_prompt(
+    pub(in crate::view) fn open_branch_exists_prompt_state(
         &self,
-        choice: BranchExistsChoice,
-    ) -> bool {
+    ) -> Option<BranchExistsPromptState> {
         let Some(PopoverKind::BranchExistsPrompt {
             repo_id,
             name,
@@ -15,18 +14,26 @@ impl PopoverHost {
             operation,
         }) = self.popover.as_ref()
         else {
-            return false;
+            return None;
         };
 
-        self.store.dispatch(Msg::ResolveBranchExistsPrompt {
-            prompt: BranchExistsPromptState {
-                repo_id: *repo_id,
-                name: name.clone(),
-                target: target.clone(),
-                operation: operation.clone(),
-            },
-            choice,
-        });
+        Some(BranchExistsPromptState {
+            repo_id: *repo_id,
+            name: name.clone(),
+            target: target.clone(),
+            operation: operation.clone(),
+        })
+    }
+
+    pub(in crate::view::panels::popover) fn resolve_open_branch_exists_prompt(
+        &self,
+        choice: BranchExistsChoice,
+    ) -> bool {
+        let Some(prompt) = self.open_branch_exists_prompt_state() else {
+            return false;
+        };
+        self.store
+            .dispatch(Msg::ResolveBranchExistsPrompt { prompt, choice });
         true
     }
 
@@ -61,13 +68,48 @@ impl PopoverHost {
         (!conflicts).then(|| name.to_owned())
     }
 
+    pub(in crate::view::panels::popover) fn confirm_branch_exists_choice(
+        &self,
+        choice: BranchExistsChoice,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let Some(prompt) = self.open_branch_exists_prompt_state() else {
+            return;
+        };
+        if let BranchExistsPromptOperation::GraphRemoteBranch(context)
+        | BranchExistsPromptOperation::RetryRemoteOverwrite(context) = &prompt.operation
+        {
+            let Some(origin) = self
+                .state
+                .repos
+                .iter()
+                .find(|repo| repo.id == prompt.repo_id)
+            else {
+                return;
+            };
+            if context.workdir != origin.spec.workdir
+                && !crate::app::repository_entry_allowed(
+                    cx,
+                    &context.workdir,
+                    gitcomet_extension_api::EntryOrigin::Chooser,
+                    Some(window.window_handle().window_id()),
+                )
+            {
+                return;
+            }
+        }
+        self.store
+            .dispatch(Msg::ResolveBranchExistsPrompt { prompt, choice });
+    }
+
     pub(in crate::view::panels::popover) fn submit_graph_remote_new_branch(
         &mut self,
+        window: &Window,
         cx: &mut gpui::Context<Self>,
     ) {
         if let Some(name) = self.graph_remote_new_branch_name(cx) {
-            self.resolve_open_branch_exists_prompt(BranchExistsChoice::CreateTracking(name));
-            self.close_popover(cx);
+            self.confirm_branch_exists_choice(BranchExistsChoice::CreateTracking(name), window, cx);
         }
     }
 

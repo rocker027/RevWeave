@@ -72,6 +72,72 @@ fn bound_worktree(state: &AppState, binding: DiffBinding) -> Option<std::path::P
 }
 
 impl PaneStore {
+    /// Resolve the branch's actual worktree before asking extensions to admit it.
+    /// The worker checks the admitted path again before changing any refs.
+    pub(in crate::view) fn activate_graph_remote_branch(
+        &self,
+        repo: &RepoState,
+        remote: String,
+        branch: String,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let repo_id = repo.id;
+        let lifetime = repo.lifetime();
+        let origin = repo.spec.workdir.clone();
+        let store = self.clone();
+        let lookup = store.clone();
+        let lookup_branch = branch.clone();
+        let worktree = cx.background_spawn(async move {
+            let repo = lookup.repository(repo_id, lifetime).ok_or_else(|| {
+                "Repository unavailable. Refresh and double-click the remote branch again."
+                    .to_owned()
+            })?;
+            repo.branch_checked_out_in_other_worktree(&lookup_branch)
+                .map_err(|error| error.to_string())
+        });
+        let window_id = window.window_handle().window_id();
+        cx.spawn(async move |cx| {
+            let result = worktree.await;
+            cx.update(|app| {
+                if !store.snapshot().is_some_and(|state| {
+                    state.active_repo == Some(repo_id)
+                        && state
+                            .repos
+                            .iter()
+                            .any(|repo| repo.id == repo_id && repo.lifetime() == lifetime)
+                }) {
+                    return;
+                }
+                let workdir = match result {
+                    Ok(Some(path)) => {
+                        if !crate::app::repository_entry_allowed(
+                            app,
+                            &path,
+                            gitcomet_extension_api::EntryOrigin::Chooser,
+                            Some(window_id),
+                        ) {
+                            return;
+                        }
+                        path
+                    }
+                    Ok(None) => origin,
+                    Err(message) => {
+                        store.dispatch(Msg::ReportError {
+                            repo_id: Some(repo_id),
+                            message,
+                        });
+                        return;
+                    }
+                };
+                store.dispatch(Msg::activate_graph_remote_branch(
+                    repo_id, remote, branch, workdir,
+                ));
+            });
+        })
+        .detach();
+    }
+
     pub fn repository(
         &self,
         repo_id: RepoId,

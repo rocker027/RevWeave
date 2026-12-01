@@ -1489,7 +1489,8 @@ fn checkout_branch_and_submodule_messages_emit_effects() {
         checkout.as_slice(),
         [Effect::CheckoutBranch {
             repo_id: RepoId(1),
-            name
+            name,
+            approved_workdir: None,
         }] if name == "feature/x"
     ));
     let repo = state

@@ -875,6 +875,15 @@ impl GitCometView {
         }
         if prev_branch_exists_prompt != self.state.branch_exists_prompt {
             self.pending_branch_exists_prompt = self.state.branch_exists_prompt.clone();
+            // A Worktree Finish guard can refuse a choice and leave the same
+            // prompt pending. Keep the dialog and its input until resolution.
+            if let Some(previous_prompt) = prev_branch_exists_prompt.as_ref() {
+                self.popover_host.update(cx, |host, cx| {
+                    if host.open_branch_exists_prompt_state().as_ref() == Some(previous_prompt) {
+                        host.close_resolved_popover(cx);
+                    }
+                });
+            }
         }
         if prev_rejected_push_prompt != self.state.rejected_push_prompt
             || previous.active_repo != self.state.active_repo

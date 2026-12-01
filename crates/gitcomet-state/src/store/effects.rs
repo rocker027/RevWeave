@@ -899,7 +899,11 @@ pub(super) fn schedule_effect(
                 );
             }
         }
-        Effect::CheckoutBranch { repo_id, name } => {
+        Effect::CheckoutBranch {
+            repo_id,
+            name,
+            approved_workdir,
+        } => {
             repo_actions::schedule_checkout_branch(
                 executor,
                 repos,
@@ -907,6 +911,7 @@ pub(super) fn schedule_effect(
                 msg_tx,
                 repo_id,
                 name,
+                approved_workdir,
             );
         }
         Effect::CheckoutRemoteBranch {

@@ -281,6 +281,7 @@ pub enum Effect {
     CheckoutBranch {
         repo_id: RepoId,
         name: String,
+        approved_workdir: Option<PathBuf>,
     },
     CheckoutRemoteBranch {
         repo_id: RepoId,

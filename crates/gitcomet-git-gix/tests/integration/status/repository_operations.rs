@@ -2037,6 +2037,189 @@ fn graph_remote_checkout_fast_forwards_from_other_and_current_branches_and_keeps
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn graph_remote_checkout_rejected_head_switch_preserves_refs_index_and_worktree() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let base = run_git_output(&repo, &["rev-parse", "HEAD"]);
+    run_git(&repo, &["switch", "-c", "incoming"]);
+    write(&repo, "a.txt", "remote change\n");
+    run_git(&repo, &["commit", "-am", "incoming"]);
+    run_git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    run_git(&repo, &["switch", "main"]);
+    gitcomet_core::test_support::script::install_hook(
+        &repo,
+        "reference-transaction",
+        "#!/bin/sh\nif test \"$1\" = prepared && grep -q 'ref:refs/heads/feature HEAD$'; then exit 1; fi\n",
+    );
+    let opened = GixBackend.open(&repo).unwrap();
+    for dirty in [false, true] {
+        if dirty {
+            write(&repo, "mine.txt", "already staged\n");
+            run_git(&repo, &["add", "mine.txt"]);
+            write(&repo, "mine.txt", "my unstaged edit\n");
+        }
+        let index = run_git_output(&repo, &["write-tree"]);
+        let status = run_git_output(&repo, &["status", "--porcelain"]);
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .expect_err("hook must reject the switch");
+        assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), "main");
+        assert_eq!(run_git_output(&repo, &["rev-parse", "feature"]), base);
+        assert_eq!(run_git_output(&repo, &["write-tree"]), index);
+        assert_eq!(run_git_output(&repo, &["status", "--porcelain"]), status);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
+        if dirty {
+            assert_eq!(
+                fs::read_to_string(repo.join("mine.txt")).unwrap(),
+                "my unstaged edit\n"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn graph_remote_checkout_reftable_fast_forward_preserves_dirty_edits_and_logs_real_tip() {
+    test_git_env::ensure_initialized();
+    if !crate::formats::reftable_available() {
+        return;
+    }
+    let dir = reftable_tracking_fixture();
+    let repo = dir.path();
+    run_git(repo, &["branch", "feature"]);
+    let base = run_git_output(repo, &["rev-parse", "feature"]);
+    run_git(repo, &["switch", "-c", "incoming"]);
+    write(repo, "a.txt", "new remote content\n");
+    run_git(repo, &["commit", "-am", "remote update"]);
+    run_git(repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    let target = run_git_output(repo, &["rev-parse", "HEAD"]);
+    run_git(repo, &["switch", "main"]);
+    run_git(repo, &["commit", "--allow-empty", "-m", "main advance"]);
+    let main = run_git_output(repo, &["rev-parse", "main"]);
+    write(repo, "mine", "staged\n");
+    run_git(repo, &["add", "mine"]);
+    write(repo, "mine", "unstaged\n");
+    let index = run_git_output(repo, &["write-tree"]);
+    let opened = GixBackend.open(repo).unwrap();
+
+    for reject_restore in [false, true] {
+        let hook = format!(
+            "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nchanges=$(cat)\ncase \"$changes\" in *'ref:refs/heads/feature HEAD'*) exit 1;; esac\nif {reject_restore}; then case \"$changes\" in *'{target} {base} refs/heads/feature'*) exit 1;; esac; fi\n"
+        );
+        gitcomet_core::test_support::script::install_hook(repo, "reference-transaction", &hook);
+        let error = opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap_err();
+        if reject_restore {
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("The branch is now {target}")),
+                "{error}"
+            );
+            assert_eq!(run_git_output(repo, &["rev-parse", "feature"]), target);
+        } else {
+            assert_eq!(run_git_output(repo, &["rev-parse", "feature"]), base);
+        }
+        assert_eq!(run_git_output(repo, &["branch", "--show-current"]), "main");
+        assert_eq!(run_git_output(repo, &["rev-parse", "HEAD"]), main);
+        assert_eq!(run_git_output(repo, &["write-tree"]), index);
+        assert_eq!(fs::read_to_string(repo.join("mine")).unwrap(), "unstaged\n");
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "remote contents\n"
+        );
+    }
+    gitcomet_core::test_support::script::install_hook(
+        repo,
+        "reference-transaction",
+        "#!/bin/sh\nexit 0\n",
+    );
+    run_git(repo, &["update-ref", "refs/heads/feature", &base, &target]);
+    opened
+        .checkout_graph_remote_branch("origin", "feature")
+        .unwrap();
+    assert_eq!(
+        run_git_output(repo, &["branch", "--show-current"]),
+        "feature"
+    );
+    assert_eq!(
+        run_git_output(repo, &["rev-parse", "--abbrev-ref", "@{-1}"]),
+        "main"
+    );
+    assert_eq!(run_git_output(repo, &["rev-parse", "HEAD@{1}"]), main);
+    let entry = &opened.reflog_head(1).unwrap()[0];
+    assert_eq!(entry.new_id.as_ref(), target);
+    assert_eq!(
+        entry.message.as_ref(),
+        "checkout: moving from main to feature"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "new remote content\n"
+    );
+    assert_eq!(run_git_output(repo, &["show", ":mine"]), "staged");
+    assert_eq!(fs::read_to_string(repo.join("mine")).unwrap(), "unstaged\n");
+}
+
+#[test]
+fn graph_remote_checkout_rejects_symbolic_local_before_activation_and_after_review() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let opened = GixBackend.open(&repo).unwrap();
+    run_git(&repo, &["switch", "feature"]);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "local work"]);
+    let GraphRemoteCheckoutOutcome::NeedsChoice(reviewed) = opened
+        .checkout_graph_remote_branch("origin", "feature")
+        .unwrap()
+    else {
+        panic!("local work must require review");
+    };
+    // Both names still resolve to the exact reviewed commit, but resetting
+    // feature through HEAD would now also reset main.
+    run_git(&repo, &["branch", "-f", "main", "HEAD"]);
+    run_git(
+        &repo,
+        &["symbolic-ref", "refs/heads/feature", "refs/heads/main"],
+    );
+    let old_main = run_git_output(&repo, &["rev-parse", "main"]);
+    opened
+        .checkout_remote_branch(
+            "origin",
+            "feature",
+            "feature",
+            CheckoutRemoteBranchMode::OverwriteIfUnchanged(reviewed),
+        )
+        .expect_err("reviewed branch became symbolic");
+    assert_eq!(run_git_output(&repo, &["rev-parse", "main"]), old_main);
+
+    run_git(&repo, &["switch", "-c", "incoming"]);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "incoming"]);
+    run_git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    run_git(&repo, &["switch", "feature"]);
+    let err = opened
+        .checkout_graph_remote_branch("origin", "feature")
+        .unwrap_err();
+    assert!(err.to_string().contains("symbolic reference"), "{err}");
+    assert_eq!(run_git_output(&repo, &["rev-parse", "main"]), old_main);
+    assert_eq!(
+        run_git_output(&repo, &["symbolic-ref", "refs/heads/feature"]),
+        "refs/heads/main"
+    );
+}
+
 #[test]
 fn graph_remote_checkout_reset_requires_the_same_reviewed_tips() {
     use gitcomet_core::services::GraphRemoteCheckoutOutcome;
@@ -2114,6 +2297,7 @@ fn graph_remote_checkout_does_not_switch_an_aligned_branch_during_rebase() {
             "inspect",
             CheckoutRemoteBranchMode::CreateInWorktree {
                 workdir: opened.spec().workdir.clone(),
+                remote_tip: CommitId(before.clone().into()),
             },
         )
         .unwrap_err();
@@ -2123,6 +2307,275 @@ fn graph_remote_checkout_does_not_switch_an_aligned_branch_during_rebase() {
     assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), "");
     assert_eq!(run_git_output(&repo, &["rev-parse", "HEAD"]), before);
     assert_eq!(run_git_output(&repo, &["ls-files", "-u"]), conflicts);
+}
+
+#[test]
+fn graph_remote_checkout_create_refuses_conflicting_orphan_upstream_before_checkout() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let tip = CommitId(run_git_output(&repo, &["rev-parse", "origin/feature"]).into());
+    run_git(&repo, &["config", "branch.inspect.remote", "other"]);
+    run_git(
+        &repo,
+        &["config", "branch.inspect.merge", "refs/heads/other"],
+    );
+    run_git(&repo, &["config", "branch.partial.remote", "other"]);
+    run_git(&repo, &["config", "branch.multi.remote", "origin"]);
+    run_git(
+        &repo,
+        &["config", "branch.multi.merge", "refs/heads/feature"],
+    );
+    run_git(
+        &repo,
+        &["config", "--add", "branch.multi.merge", "refs/heads/other"],
+    );
+    let config = fs::read(repo.join(".git/config")).unwrap();
+    let opened = GixBackend.open(&repo).unwrap();
+    for name in ["inspect", "partial", "multi"] {
+        let error = opened
+            .checkout_remote_branch(
+                "origin",
+                "feature",
+                name,
+                CheckoutRemoteBranchMode::CreateInWorktree {
+                    workdir: opened.spec().workdir.clone(),
+                    remote_tip: tip.clone(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("upstream configuration"),
+            "{error}"
+        );
+        assert_eq!(run_git_output(&repo, &["branch", "--show-current"]), "main");
+        run_git_expect_failure(
+            &repo,
+            &["show-ref", "--verify", &format!("refs/heads/{name}")],
+        );
+        assert_eq!(fs::read(repo.join(".git/config")).unwrap(), config);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_remote_checkout_create_rejected_head_switch_preserves_refs_config_and_files() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    assert_rejected_reviewed_branch_creation(&repo);
+}
+
+fn reftable_tracking_fixture() -> tempfile::TempDir {
+    let dir = crate::formats::fixture("sha1", "reftable");
+    let repo = dir.path();
+    write(repo, "a.txt", "remote contents\n");
+    run_git(repo, &["add", "a.txt"]);
+    run_git(repo, &["commit", "-m", "remote tip"]);
+    run_git(repo, &["remote", "add", "origin", "."]);
+    run_git(repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    dir
+}
+
+#[test]
+fn graph_remote_checkout_create_reftable_records_selected_commit_and_previous_branch() {
+    test_git_env::ensure_initialized();
+    if !crate::formats::reftable_available() {
+        return;
+    }
+    let dir = reftable_tracking_fixture();
+    let repo = dir.path();
+    let selected = run_git_output(repo, &["rev-parse", "origin/feature"]);
+    write(repo, "a.txt", "current branch contents\n");
+    run_git(repo, &["commit", "-am", "main tip"]);
+    let previous = run_git_output(repo, &["rev-parse", "main"]);
+    run_git(repo, &["update-ref", "refs/remotes/origin/feature", "main"]);
+    let opened = GixBackend.open(repo).unwrap();
+    opened
+        .checkout_remote_branch(
+            "origin",
+            "feature",
+            "inspect",
+            CheckoutRemoteBranchMode::CreateInWorktree {
+                workdir: opened.spec().workdir.clone(),
+                remote_tip: CommitId(selected.clone().into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        run_git_output(repo, &["branch", "--show-current"]),
+        "inspect"
+    );
+    assert_eq!(run_git_output(repo, &["rev-parse", "HEAD@{0}"]), selected);
+    assert_eq!(run_git_output(repo, &["rev-parse", "HEAD@{1}"]), previous);
+    let entry = &opened.reflog_head(1).unwrap()[0];
+    assert_eq!(entry.new_id.as_ref(), selected);
+    assert_eq!(
+        entry.message.as_ref(),
+        "checkout: moving from main to inspect"
+    );
+    assert_eq!(
+        run_git_output(repo, &["rev-parse", "--abbrev-ref", "@{-1}"]),
+        "main"
+    );
+    assert_eq!(
+        run_git_output(repo, &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/feature"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "remote contents\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_remote_checkout_create_reftable_rejected_head_restores_branch_and_config() {
+    test_git_env::ensure_initialized();
+    if !crate::formats::reftable_available() {
+        return;
+    }
+    let dir = reftable_tracking_fixture();
+    assert_rejected_reviewed_branch_creation(dir.path());
+}
+
+#[cfg(unix)]
+fn assert_rejected_reviewed_branch_creation(repo: &Path) {
+    let tip = CommitId(run_git_output(repo, &["rev-parse", "origin/feature"]).into());
+    write(repo, "a.txt", "current branch contents\n");
+    run_git(repo, &["commit", "-am", "main change"]);
+    write(repo, "mine.txt", "staged\n");
+    run_git(repo, &["add", "mine.txt"]);
+    write(repo, "mine.txt", "unstaged\n");
+    let index = run_git_output(repo, &["write-tree"]);
+    gitcomet_core::test_support::script::install_hook(
+        repo,
+        "reference-transaction",
+        "#!/bin/sh\nif test \"$1\" = prepared && grep -q 'ref:refs/heads/inspect HEAD$'; then exit 1; fi\n",
+    );
+    let opened = GixBackend.open(repo).unwrap();
+    opened
+        .checkout_remote_branch(
+            "origin",
+            "feature",
+            "inspect",
+            CheckoutRemoteBranchMode::CreateInWorktree {
+                workdir: opened.spec().workdir.clone(),
+                remote_tip: tip,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(run_git_output(repo, &["branch", "--show-current"]), "main");
+    run_git_expect_failure(repo, &["show-ref", "--verify", "refs/heads/inspect"]);
+    run_git_expect_failure(repo, &["config", "--get", "branch.inspect.remote"]);
+    assert_eq!(run_git_output(repo, &["write-tree"]), index);
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "current branch contents\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("mine.txt")).unwrap(),
+        "unstaged\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_remote_checkout_create_preserves_config_written_by_reference_hooks() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let tip = CommitId(run_git_output(&repo, &["rev-parse", "origin/feature"]).into());
+    let opened = GixBackend.open(&repo).unwrap();
+    let create = |name| {
+        opened.checkout_remote_branch(
+            "origin",
+            "feature",
+            name,
+            CheckoutRemoteBranchMode::CreateInWorktree {
+                workdir: opened.spec().workdir.clone(),
+                remote_tip: tip.clone(),
+            },
+        )
+    };
+    gitcomet_core::test_support::script::install_hook(
+        &repo,
+        "reference-transaction",
+        "#!/bin/sh\nif test \"$1\" = prepared; then git config audit.checkout recorded || exit 1; fi\n",
+    );
+    create("inspect").unwrap();
+    assert_eq!(
+        run_git_output(&repo, &["config", "audit.checkout"]),
+        "recorded"
+    );
+    assert_eq!(
+        run_git_output(&repo, &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/feature"
+    );
+    gitcomet_core::test_support::script::install_hook(
+        &repo,
+        "reference-transaction",
+        "#!/bin/sh\nif test \"$1\" = prepared; then git config branch.second.remote competing || exit 1; fi\n",
+    );
+    let err = create("second").unwrap_err();
+    assert!(
+        err.to_string().contains("upstream could not be saved"),
+        "{err}"
+    );
+    assert_eq!(
+        run_git_output(&repo, &["branch", "--show-current"]),
+        "second"
+    );
+    assert_eq!(
+        run_git_output(&repo, &["config", "branch.second.remote"]),
+        "competing"
+    );
+    run_git_expect_failure(&repo, &["config", "--get", "branch.second.merge"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_remote_checkout_create_tracking_hook_sees_upstream_and_selected_tip_after_fetch() {
+    test_git_env::ensure_initialized();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_feature_tracking_another_remote(dir.path());
+    let tip = run_git_output(&repo, &["rev-parse", "origin/feature"]);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "advance"]);
+    run_git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    gitcomet_core::test_support::script::install_hook(
+        &repo,
+        "post-checkout",
+        "#!/bin/sh\ngit rev-parse --symbolic-full-name '@{u}' > hook-upstream\nexit 1\n",
+    );
+    let opened = GixBackend.open(&repo).unwrap();
+    let result = opened.checkout_remote_branch(
+        "origin",
+        "feature",
+        "my=inspect",
+        CheckoutRemoteBranchMode::CreateInWorktree {
+            workdir: opened.spec().workdir.clone(),
+            remote_tip: CommitId(tip.clone().into()),
+        },
+    );
+    assert!(result.is_err(), "the hook returned a failure");
+    assert_eq!(
+        run_git_output(&repo, &["branch", "--show-current"]),
+        "my=inspect"
+    );
+    assert_eq!(run_git_output(&repo, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        fs::read_to_string(repo.join("hook-upstream"))
+            .unwrap()
+            .trim(),
+        "refs/remotes/origin/feature"
+    );
+    assert_eq!(
+        run_git_output(&repo, &["rev-parse", "--symbolic-full-name", "@{u}"]),
+        "refs/remotes/origin/feature"
+    );
 }
 
 #[test]

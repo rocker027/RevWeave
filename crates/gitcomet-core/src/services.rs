@@ -353,10 +353,13 @@ pub enum CheckoutRemoteBranchMode {
     Create,
     Overwrite,
     /// Resolve the graph gesture against the same-named local branch in its worktree.
-    ActivateGraph,
+    ActivateGraph {
+        approved_workdir: PathBuf,
+    },
     /// Create the alternate name in the worktree shown in the graph collision prompt.
     CreateInWorktree {
         workdir: PathBuf,
+        remote_tip: CommitId,
     },
     /// Overwrite only the branch tips and worktree HEAD that the user reviewed.
     OverwriteIfUnchanged(Arc<RemoteOverwriteContext>),
@@ -366,6 +369,8 @@ pub enum CheckoutRemoteBranchMode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GraphRemoteCheckoutOutcome {
     CheckedOut,
+    /// This worktree already has the selected branch and commit checked out.
+    AlreadyCheckedOut,
     /// The local branch has commits absent from the selected remote branch.
     NeedsChoice(Arc<RemoteOverwriteContext>),
 }

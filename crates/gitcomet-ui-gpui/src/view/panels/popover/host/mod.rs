@@ -681,7 +681,7 @@ impl PopoverHost {
                 ) {
                     this.submit_checkout_remote_branch(cx);
                 } else {
-                    this.submit_graph_remote_new_branch(cx);
+                    this.submit_graph_remote_new_branch(window, cx);
                 }
             },
         ));

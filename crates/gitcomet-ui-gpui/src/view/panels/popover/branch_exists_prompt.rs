@@ -67,9 +67,8 @@ fn overwrite_action(
     components::Button::new("branch_exists_overwrite", label)
         .style(components::ButtonStyle::Danger)
         .truncate_label()
-        .on_click(theme, cx, |this, _event, _window, cx| {
-            this.resolve_open_branch_exists_prompt(BranchExistsChoice::OverwriteAndCheckout);
-            this.close_popover(cx);
+        .on_click(theme, cx, |this, _event, window, cx| {
+            this.confirm_branch_exists_choice(BranchExistsChoice::OverwriteAndCheckout, window, cx);
         })
         .debug_selector(|| "branch_exists_overwrite".to_string())
 }
@@ -216,9 +215,12 @@ pub(super) fn panel(
                     language.text("Checkout existing", "切換到現有分支"),
                 )
                 .style(components::ButtonStyle::Outlined)
-                .on_click(theme, cx, |this, _e, _w, cx| {
-                    this.resolve_open_branch_exists_prompt(BranchExistsChoice::CheckoutExisting);
-                    this.close_popover(cx);
+                .on_click(theme, cx, |this, _e, window, cx| {
+                    this.confirm_branch_exists_choice(
+                        BranchExistsChoice::CheckoutExisting,
+                        window,
+                        cx,
+                    );
                 })
                 .debug_selector(|| "branch_exists_checkout_existing".to_string()),
             )
@@ -311,8 +313,8 @@ fn graph_remote_panel(
                     components::Button::new("graph_remote_create", create_label)
                         .disabled(!can_create)
                         .style(components::ButtonStyle::Filled)
-                        .on_click(theme, cx, |this, _event, _window, cx| {
-                            this.submit_graph_remote_new_branch(cx);
+                        .on_click(theme, cx, |this, _event, window, cx| {
+                            this.submit_graph_remote_new_branch(window, cx);
                         })
                         .debug_selector(|| "graph_remote_create".to_string()),
                 ),

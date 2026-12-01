@@ -150,9 +150,11 @@ impl PopoverHost {
                 ContextMenuAction::CheckoutBranch { repo_id, name }
             }
             HistoryBranchActivation::Remote { remote, branch } => {
-                if !self.state.worktree_finish_protects_branch(repo_id, &branch) {
+                if !self.state.worktree_finish_protects_branch(repo_id, &branch)
+                    && let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id)
+                {
                     self.store
-                        .dispatch(Msg::activate_graph_remote_branch(repo_id, remote, branch));
+                        .activate_graph_remote_branch(repo, remote, branch, window, cx);
                     self.close_popover_and_restore_focus(window, cx);
                 }
                 return;

@@ -24,8 +24,16 @@ use gitcomet_core::services::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(super) fn checkout_branch(repo_id: RepoId, name: String) -> Vec<Effect> {
-    vec![Effect::CheckoutBranch { repo_id, name }]
+pub(super) fn checkout_branch(
+    repo_id: RepoId,
+    name: String,
+    approved_workdir: Option<PathBuf>,
+) -> Vec<Effect> {
+    vec![Effect::CheckoutBranch {
+        repo_id,
+        name,
+        approved_workdir,
+    }]
 }
 
 pub(super) fn checkout_remote_branch(

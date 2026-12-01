@@ -3259,6 +3259,7 @@ fn checkout_branch_effect_defers_worktree_refresh_until_completion() {
         Effect::CheckoutBranch {
             repo_id,
             name: "feature".to_string(),
+            approved_workdir: None,
         },
     );
 
@@ -3539,6 +3540,7 @@ fn checkout_branch_effect_reports_other_worktree_without_running_checkout() {
         Effect::CheckoutBranch {
             repo_id,
             name: "feature".to_string(),
+            approved_workdir: None,
         },
     );
 
@@ -4004,6 +4006,7 @@ fn active_ai_repair_rejects_abort_checkout_and_commit_through_their_normal_worke
         Effect::CheckoutBranch {
             repo_id,
             name: "feature".into(),
+            approved_workdir: None,
         },
         Effect::Commit {
             repo_id,

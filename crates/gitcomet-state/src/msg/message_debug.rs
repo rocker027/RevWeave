@@ -668,6 +668,14 @@ impl std::fmt::Debug for InternalMsg {
                 .field("paths", paths)
                 .field("result", result)
                 .finish(),
+            InternalMsg::GraphRemoteAlreadyCheckedOut {
+                repo_id,
+                worktree_path,
+            } => f
+                .debug_struct("GraphRemoteAlreadyCheckedOut")
+                .field("repo_id", repo_id)
+                .field("worktree_path", worktree_path)
+                .finish(),
             InternalMsg::BranchAlreadyExists { action, prompt } => f
                 .debug_struct("BranchAlreadyExists")
                 .field("action", action)
