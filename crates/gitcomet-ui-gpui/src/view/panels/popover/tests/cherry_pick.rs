@@ -255,7 +255,6 @@ fn cherry_pick_colours(
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
-                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,

@@ -595,7 +595,7 @@ fn model_with_header(
                 icon: Some("icons/copy.svg".into()),
                 shortcut: None,
                 disabled: false,
-                action: Box::new(ContextMenuAction::CopyText { text: name }),
+                action: Box::new(ContextMenuAction::CopyBranchName { text: name }),
             });
         }
         let commit_ids = this

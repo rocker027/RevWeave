@@ -1443,7 +1443,7 @@ impl PopoverHost {
                     });
                 }
             }
-            ContextMenuAction::CopyText { text } => {
+            ContextMenuAction::CopyBranchName { text } | ContextMenuAction::CopyText { text } => {
                 window.activate();
                 crate::clipboard::write_text(cx, text, crate::clipboard::CopySource::ContextMenu);
             }

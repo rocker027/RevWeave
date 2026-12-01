@@ -1343,6 +1343,11 @@ fn branch_menu_groups_actions_in_sidebar_and_history(cx: &mut gpui::TestAppConte
                 };
                 let history = host.context_menu_model(&kind, cx).expect("history branch menu");
                 assert!(history.items.iter().any(|item| matches!(item,
+                    ContextMenuItem::Entry { action, .. } if matches!(
+                        action.as_ref(), ContextMenuAction::MergeRef { reference, .. }
+                            if reference == tip.as_ref()
+                    ))), "the merge action immediately targets the selected remote tip");
+                assert!(history.items.iter().any(|item| matches!(item,
                     ContextMenuItem::Entry { label, action, .. }
                         if label == "Create and manage" && matches!(action.as_ref(),
                             ContextMenuAction::ToggleHistoryActionGroup { group: HistoryActionGroup::Manage, .. }))));
@@ -2068,41 +2073,84 @@ fn branch_menu_interactive_rebase_uses_the_local_tip_and_respects_head_and_busy_
                 push_test_state(this, app_state_with_repo(repo, repo_id), cx);
             });
         });
-        cx.update(|_window, app| {
+        cx.update(|window, app| {
             let host = view.read(app).popover_host.clone();
             host.update(app, |host, cx| {
-                let menu = host
-                    .context_menu_model(
-                        &PopoverKind::BranchMenu {
-                            repo_id,
-                            target: target.clone(),
-                        },
+                let branch_menu = PopoverKind::BranchMenu {
+                    repo_id,
+                    target: target.clone(),
+                };
+                let commit_menu = PopoverKind::CommitMenu {
+                    repo_id,
+                    commit_id: tip.clone(),
+                    refs: CommitMenuRefs::All,
+                };
+                let interactive_disabled = |menu: &ContextMenuModel| {
+                    menu.items.iter().find_map(|item| {
+                        let ContextMenuItem::Entry {
+                            label,
+                            disabled,
+                            action,
+                            ..
+                        } = item
+                        else {
+                            return None;
+                        };
+                        let ContextMenuAction::LoadInteractiveRebaseSetup {
+                            repo_id: actual_repo,
+                            base,
+                        } = action.as_ref()
+                        else {
+                            return None;
+                        };
+                        assert_eq!(label.as_ref(), "Interactive rebase main onto origin/topic");
+                        assert_eq!(*actual_repo, repo_id);
+                        assert_eq!(base, tip.as_ref());
+                        Some(*disabled)
+                    })
+                };
+                for (kind, invoker) in [
+                    (&branch_menu, "history_branch_chip_menu_topic"),
+                    (&commit_menu, "history_commit_topic"),
+                ] {
+                    host.open_popover_at(
+                        kind.clone().invoked_by(invoker.into()),
+                        point(px(20.0), px(20.0)),
+                        window,
                         cx,
-                    )
-                    .expect("branch menu");
-                let action = menu.items.iter().find_map(|item| {
-                    let ContextMenuItem::Entry {
-                        label,
-                        disabled,
-                        action,
-                        ..
-                    } = item
-                    else {
-                        return None;
+                    );
+                    let menu = host.context_menu_model(kind, cx).expect("graph menu");
+                    assert_eq!(interactive_disabled(&menu), expected_disabled);
+                    let ordinary_rebase = |menu: &ContextMenuModel| {
+                        menu.items.iter().any(|item| {
+                            matches!(item, ContextMenuItem::Entry { action, .. } if matches!(
+                                action.as_ref(), ContextMenuAction::OpenPopover {
+                                    kind: PopoverKind::RebaseOntoConfirm { .. }
+                                }
+                            ))
+                        })
                     };
-                    let ContextMenuAction::LoadInteractiveRebaseSetup {
-                        repo_id: actual_repo,
-                        base,
-                    } = action.as_ref()
-                    else {
-                        return None;
-                    };
-                    assert_eq!(label.as_ref(), "Interactive rebase main onto origin/topic");
-                    assert_eq!(*actual_repo, repo_id);
-                    assert_eq!(base, tip.as_ref());
-                    Some(*disabled)
-                });
-                assert_eq!(action, expected_disabled);
+                    assert!(!ordinary_rebase(&menu));
+                    if tip != &head {
+                        let group_target = matches!(kind, PopoverKind::BranchMenu { .. })
+                            .then(|| HistoryMenuRef::Branch(target.clone()));
+                        host.expanded_history_action_group =
+                            Some((group_target, HistoryActionGroup::History));
+                        assert!(ordinary_rebase(&host.context_menu_model(kind, cx).unwrap()));
+                    }
+                }
+                host.open_popover_at(
+                    branch_menu
+                        .clone()
+                        .invoked_by("sidebar_branch_topic".into()),
+                    point(px(20.0), px(20.0)),
+                    window,
+                    cx,
+                );
+                let sidebar = host
+                    .context_menu_model(&branch_menu, cx)
+                    .expect("sidebar menu");
+                assert_eq!(interactive_disabled(&sidebar), expected_disabled);
             });
         });
     }

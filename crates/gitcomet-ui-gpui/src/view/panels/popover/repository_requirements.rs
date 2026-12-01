@@ -406,6 +406,7 @@ impl PopoverHost {
             | ContextMenuAction::SetMergetoolOutputScrollSync { .. }
             | ContextMenuAction::SetMergetoolShowLineNumbers { .. }
             | ContextMenuAction::SetMergetoolThreeWayView { .. }
+            | ContextMenuAction::CopyBranchName { .. }
             | ContextMenuAction::CopyText { .. }
             | ContextMenuAction::CopyLinkAddress { .. }
             | ContextMenuAction::CopyCommitSha { .. }

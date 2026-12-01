@@ -669,8 +669,6 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
             .update(|_window, app| {
                 view.update(app, |this, cx| {
                     this.popover_host.update(cx, |host, cx| {
-                        host.expanded_history_action_group =
-                            Some((None, HistoryActionGroup::CopyCompare));
                         host.context_menu_model(
                             &PopoverKind::CommitMenu {
                                 repo_id,
@@ -688,7 +686,7 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
             .into_iter()
             .map(str::to_string)
             .collect();
-        // The copy entries sit directly under "Copy commit SHA".
+        // Branch names follow the SHA directly in the collapsed commit menu.
         if let Some(first) = labels
             .iter()
             .position(|l| l.starts_with("Copy branch name"))
@@ -705,7 +703,7 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
                     if label.starts_with("Copy branch name") =>
                 {
                     match action.as_ref() {
-                        ContextMenuAction::CopyText { text } => {
+                        ContextMenuAction::CopyBranchName { text } => {
                             Some((label.to_string(), text.clone()))
                         }
                         _ => panic!("{label} must copy text"),
@@ -733,12 +731,15 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
     assert_eq!(
         copy_entries(
             cx,
-            vec![local("feat/a", &commit_id), local("feat/b", &commit_id)],
+            ["feat/a", "feat/b", "feat/c"]
+                .map(|name| local(name, &commit_id))
+                .to_vec(),
             Vec::new(),
         ),
         vec![
             ("Copy branch name feat/a".into(), "feat/a".into()),
             ("Copy branch name feat/b".into(), "feat/b".into()),
+            ("Copy branch name feat/c".into(), "feat/c".into()),
         ]
     );
 
@@ -803,16 +804,12 @@ fn commit_menu_lists_the_checked_out_branch_first(cx: &mut gpui::TestAppContext)
             cx.notify();
         });
     });
-    let menu_labels = |cx: &mut gpui::VisualTestContext, expanded: Option<&str>| {
+    let menu = |cx: &mut gpui::VisualTestContext, expanded: Option<&str>| {
         cx.update(|_window, app| {
             view.update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
                     host.expanded_history_ref =
                         expanded.map(|name| HistoryMenuRef::Branch(BranchMenuTarget::local(name)));
-                    host.expanded_history_action_group = host
-                        .expanded_history_ref
-                        .clone()
-                        .map(|target| (Some(target), HistoryActionGroup::CopyCompare));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -825,15 +822,13 @@ fn commit_menu_lists_the_checked_out_branch_first(cx: &mut gpui::TestAppContext)
             })
         })
         .expect("expected a commit context menu model")
-        .entry_labels()
-        .into_iter()
-        .map(str::to_string)
-        .collect::<Vec<_>>()
     };
-    let labels = menu_labels(cx, None);
+    let collapsed = menu(cx, None);
+    let labels = collapsed.entry_labels();
     assert_eq!(
         labels
             .iter()
+            .copied()
             .filter(|label| label.starts_with("Local branch"))
             .collect::<Vec<_>>(),
         [
@@ -849,9 +844,27 @@ fn commit_menu_lists_the_checked_out_branch_first(cx: &mut gpui::TestAppContext)
             .iter()
             .any(|label| label.starts_with("Copy branch name"))
     );
-    let expanded = menu_labels(cx, Some("menu-a"));
-    assert!(
-        expanded.iter().any(|label| label == "Copy branch name"),
-        "the expanded group still copies its branch: {expanded:?}"
+    let expanded = menu(cx, Some("menu-a"));
+    let mut copies = expanded.items.iter().filter_map(|item| match item {
+        ContextMenuItem::Entry {
+            label,
+            action,
+            disabled: false,
+            ..
+        } if label == "Copy branch name" => Some(action.as_ref().clone()),
+        _ => None,
+    });
+    let copy = copies.next().expect("the expanded branch offers its name");
+    assert!(copies.next().is_none());
+    cx.update(|window, app| {
+        view.read(app).popover_host.clone().update(app, |host, cx| {
+            host.context_menu_activate_action(copy, window, cx);
+        });
+    });
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("menu-a")
     );
 }

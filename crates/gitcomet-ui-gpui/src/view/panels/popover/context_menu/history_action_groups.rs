@@ -127,9 +127,14 @@ fn action_group(action: &ContextMenuAction) -> Option<HistoryActionGroup> {
         ContextMenuAction::BrowseRepositoryAtCommit { .. }
         | ContextMenuAction::OpenRepo { .. }
         | ContextMenuAction::CheckoutBranch { .. }
-        | ContextMenuAction::CheckoutCommit { .. } => None,
-        ContextMenuAction::CopyText { .. }
+        | ContextMenuAction::CheckoutCommit { .. }
+        | ContextMenuAction::CopyBranchName { .. }
         | ContextMenuAction::CopyCommitSha { .. }
+        | ContextMenuAction::CherryPickCommit { .. }
+        | ContextMenuAction::OpenInteractiveCherryPickSetup { .. }
+        | ContextMenuAction::LoadInteractiveRebaseSetup { .. }
+        | ContextMenuAction::MergeRef { .. } => None,
+        ContextMenuAction::CopyText { .. }
         | ContextMenuAction::CopyCommitTitles { .. }
         | ContextMenuAction::MarkForComparison { .. }
         | ContextMenuAction::CompareWithMarked { .. }
@@ -159,22 +164,19 @@ fn action_group(action: &ContextMenuAction) -> Option<HistoryActionGroup> {
             PopoverKind::ResetPrompt { .. }
             | PopoverKind::RebaseOntoConfirm { .. }
             | PopoverKind::MergeCommitConfirm { .. } => Some(History),
-            PopoverKind::CheckoutRemoteBranchPrompt { .. } => None,
+            PopoverKind::CheckoutRemoteBranchPrompt { .. }
+            | PopoverKind::CreateBranchFromRefPrompt { .. } => None,
             PopoverKind::PushSetUpstreamPrompt { .. } | PopoverKind::ForcePushConfirm { .. } => {
                 Some(Sync)
             }
             _ => Some(Manage),
         },
-        ContextMenuAction::CherryPickCommit { .. }
-        | ContextMenuAction::RevertCommit { .. }
-        | ContextMenuAction::MergeRef { .. }
+        ContextMenuAction::RevertCommit { .. }
         | ContextMenuAction::SquashRef { .. }
         | ContextMenuAction::SquashSelectedCommits { .. }
         | ContextMenuAction::EditCommitMessage { .. }
         | ContextMenuAction::CreateFixupCommit { .. }
-        | ContextMenuAction::Bisect { .. }
-        | ContextMenuAction::LoadInteractiveRebaseSetup { .. }
-        | ContextMenuAction::OpenInteractiveCherryPickSetup { .. } => Some(History),
+        | ContextMenuAction::Bisect { .. } => Some(History),
         _ => Some(Manage),
     }
 }

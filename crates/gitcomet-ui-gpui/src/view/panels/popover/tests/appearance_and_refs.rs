@@ -400,7 +400,7 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
     struct OpenedMenu {
         /// Ref group headers, plus the tags loading/error label.
         groups: Vec<String>,
-        /// What the commit section's "Copy branch name" entries copy.
+        /// Branch names offered across the entire visible menu.
         copied_branch_names: Vec<String>,
         expanded: Option<HistoryMenuRef>,
     }
@@ -433,10 +433,6 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
                         window,
                         cx,
                     );
-                    host.expanded_history_action_group = Some((
-                        host.expanded_history_ref.clone(),
-                        HistoryActionGroup::CopyCompare,
-                    ));
                     let model = host
                         .context_menu_model(host.popover.as_ref().unwrap(), cx)
                         .unwrap();
@@ -460,21 +456,17 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
                             _ => None,
                         })
                         .collect();
-                    // A picked branch exposes Copy inside that branch's category.
-                    // The general commit menu exposes its own Copy category below refs.
-                    let copy_start = if host.expanded_history_ref.is_some() {
-                        0
-                    } else {
-                        model.groups.last().map_or(0, |group| group.end)
-                    };
-                    let copied_branch_names = model.items[copy_start..]
+                    let copied_branch_names = model
+                        .items
                         .iter()
                         .filter_map(|item| match item {
                             ContextMenuItem::Entry { label, action, .. }
                                 if label.starts_with("Copy branch name") =>
                             {
                                 match action.as_ref() {
-                                    ContextMenuAction::CopyText { text } => Some(text.clone()),
+                                    ContextMenuAction::CopyBranchName { text } => {
+                                        Some(text.clone())
+                                    }
                                     _ => None,
                                 }
                             }
@@ -1048,7 +1040,12 @@ fn pull_controls_on_adjusted_branches_follow_annex_support_and_settings(
 #[gpui::test]
 fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
-    let repo = ref_repo();
+    let mut repo = ref_repo();
+    repo.remotes = Loadable::Ready(Arc::new(vec![Remote {
+        name: "origin".into(),
+        url: Some("https://github.com/example/project".into()),
+        default_branch: None,
+    }]));
     let repo_id = repo.id;
     let commit_id = repo.branches.ready().unwrap()[0].target.clone();
     let state = Arc::new(AppState {
@@ -1061,15 +1058,21 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
         cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
     let kind = PopoverKind::CommitMenu {
         repo_id,
-        commit_id,
+        commit_id: commit_id.clone(),
         refs: CommitMenuRefs::All,
     };
     cx.update(|window, app| {
         view.read(app).popover_host.clone().update(app, |host, cx| {
             host.open_popover_at(kind.clone(), point(px(20.0), px(20.0)), window, cx);
             let model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
-            assert!(!model.items.iter().any(|item| matches!(item,
-                ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(), ContextMenuAction::CopyCommitSha { .. }))));
+            assert!(!model.entry_labels().contains(&"Copy commit permalink"));
+            assert!(model.items.iter().any(|item| matches!(item,
+                ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+                    ContextMenuAction::CopyCommitSha { commit_id: target } if target == &commit_id))));
+            assert!(model.items.iter().any(|item| matches!(item,
+                ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+                    ContextMenuAction::OpenPopover { kind: PopoverKind::CreateBranchFromRefPrompt { target, .. } }
+                        if target == commit_id.as_ref()))));
             let copy = model.items.iter().position(|item| matches!(item,
                 ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryActionGroup {
                     target: None, group: HistoryActionGroup::CopyCompare }))).unwrap();
@@ -1079,21 +1082,37 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
     });
     simulate_key_press(cx, "right");
     cx.update(|window, app| {
-        let host = view.read(app).popover_host.read(app);
-        assert_eq!(
-            host.expanded_history_action_group,
-            Some((None, HistoryActionGroup::CopyCompare))
-        );
+        view.read(app).popover_host.clone().update(app, |host, cx| {
+            assert_eq!(
+                host.expanded_history_action_group,
+                Some((None, HistoryActionGroup::CopyCompare))
+            );
+            let model = host.context_menu_model(&kind, cx).unwrap();
+            let expected_link = format!("https://github.com/example/project/commit/{}", commit_id.as_ref());
+            assert!(model.items.iter().any(|item| matches!(item,
+                ContextMenuItem::Entry { label, action, .. } if label == "Copy commit permalink"
+                    && matches!(action.as_ref(), ContextMenuAction::CopyText { text } if text == &expected_link)
+            )));
+            assert_eq!(
+                model
+                    .entry_labels()
+                    .into_iter()
+                    .filter(|label| *label == "Copy commit SHA")
+                    .count(),
+                1,
+                "expanding the copy group must not duplicate the primary action"
+            );
+        });
         let _ = window.draw(app);
     });
     let group_icon = cx
         .debug_bounds("context_menu_entry_icon_Copy and compare")
         .unwrap();
     let child_icon = cx
-        .debug_bounds("context_menu_entry_icon_Copy commit SHA")
+        .debug_bounds("context_menu_entry_icon_Copy commit title")
         .unwrap();
     let sibling_icon = cx
-        .debug_bounds("context_menu_entry_icon_Create and manage")
+        .debug_bounds("context_menu_entry_icon_Copy commit SHA")
         .unwrap();
     assert!(child_icon.origin.x > group_icon.origin.x);
     assert_eq!(sibling_icon.origin.x, group_icon.origin.x);

@@ -87,7 +87,6 @@ fn commit_menu_has_add_tag_entry(cx: &mut gpui::TestAppContext) {
                         .context_menu_model(&kind, cx)
                         .expect("collapsed commit menu");
                     assert!(!context_menu_has_entry(&collapsed, "Add tag…"));
-                    assert!(!context_menu_has_entry(&collapsed, "Cherry-pick"));
                     host.expanded_history_action_group = Some((None, HistoryActionGroup::Manage));
                     host.context_menu_model(&kind, cx)
                 })
@@ -206,14 +205,18 @@ fn commit_menu_cherry_pick_action_opens_confirm_popover(cx: &mut gpui::TestAppCo
         view.update(app, |this, cx| {
             this.popover_host.update(cx, |host, cx| {
                 host.commit_mainline = Some(2);
-                host.context_menu_activate_action(
-                    ContextMenuAction::CherryPickCommit {
-                        repo_id,
-                        commit_id: commit_id.clone(),
-                    },
-                    window,
-                    cx,
-                );
+                let menu = host
+                    .context_menu_model(
+                        &PopoverKind::CommitMenu {
+                            repo_id,
+                            commit_id: commit_id.clone(),
+                            refs: CommitMenuRefs::All,
+                        },
+                        cx,
+                    )
+                    .expect("commit context menu");
+                let action = context_menu_action_for(&menu, "Cherry-pick");
+                host.context_menu_activate_action(action, window, cx);
                 assert_eq!(
                     host.popover_kind_for_tests(),
                     Some(PopoverKind::CherryPickCommitConfirm {
@@ -348,7 +351,6 @@ fn commit_menu_hides_cherry_pick_for_current_head(cx: &mut gpui::TestAppContext)
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
-                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,
@@ -388,7 +390,6 @@ fn commit_menu_disables_cherry_pick_when_local_operation_in_progress(
         let model = view
             .update(app, |this, cx| {
                 this.popover_host.update(cx, |host, cx| {
-                    host.expanded_history_action_group = Some((None, HistoryActionGroup::History));
                     host.context_menu_model(
                         &PopoverKind::CommitMenu {
                             repo_id,

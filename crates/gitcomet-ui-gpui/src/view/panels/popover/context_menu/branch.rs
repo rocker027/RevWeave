@@ -520,7 +520,7 @@ pub(super) fn model(
         icon: Some("icons/copy.svg".into()),
         shortcut: None,
         disabled: false,
-        action: Box::new(ContextMenuAction::CopyText { text: name.clone() }),
+        action: Box::new(ContextMenuAction::CopyBranchName { text: name.clone() }),
     });
     if include_tip_actions && let Some(tip) = branch_commit_id {
         items.push(ContextMenuItem::Entry {

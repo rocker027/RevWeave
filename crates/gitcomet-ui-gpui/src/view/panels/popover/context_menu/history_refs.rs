@@ -377,7 +377,7 @@ pub(super) fn model(
             } else {
                 super::history_action_groups::model(this, actions, Some(target.clone()), language)
             };
-            append_actions(&mut model, actions, true);
+            append_actions(&mut model, actions, true, commit.as_ref());
         }
         model.groups.push(index..model.items.len());
         if expanded {
@@ -439,7 +439,7 @@ pub(super) fn model(
     }
     if let Some(commit) = commit {
         let commit = super::history_action_groups::model(this, commit, None, language);
-        append_actions(&mut model, commit, false);
+        append_actions(&mut model, commit, false, None);
     }
     model
 }
@@ -465,7 +465,12 @@ fn append_chooser_load_state<T>(
 }
 
 /// Keep presentation metadata attached to its action while composing menus.
-fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, inside_ref: bool) {
+fn append_actions(
+    model: &mut ContextMenuModel,
+    source: ContextMenuModel,
+    inside_ref: bool,
+    commit_menu: Option<&ContextMenuModel>,
+) {
     if !inside_ref {
         model
             .shortcut_actions
@@ -478,7 +483,22 @@ fn append_actions(model: &mut ContextMenuModel, source: ContextMenuModel, inside
         .unwrap_or(source.items.len());
     for (old_index, mut item) in source.items.into_iter().enumerate().skip(first) {
         let index = model.items.len();
-        if let ContextMenuItem::Entry { shortcut, .. } = &mut item {
+        if let ContextMenuItem::Entry {
+            shortcut, action, ..
+        } = &mut item
+        {
+            // An expanded branch and the commit can both offer the same name.
+            // Keep the commit-level entry when it is already available there.
+            if let ContextMenuAction::CopyBranchName { text } = action.as_ref()
+                && let Some(commit) = commit_menu
+                && commit.items.iter().any(|item| {
+                    matches!(item,
+                    ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+                        ContextMenuAction::CopyBranchName { text: name } if name == text))
+                })
+            {
+                continue;
+            }
             let depth =
                 source.entry_depths.get(&old_index).copied().unwrap_or(0) + u8::from(inside_ref);
             if depth > 0 {

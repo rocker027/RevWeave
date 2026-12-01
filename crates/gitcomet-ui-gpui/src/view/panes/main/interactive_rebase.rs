@@ -2,6 +2,7 @@ use super::super::super::*;
 use super::{ICommitEditorMode, IRebaseDragState, IRebaseViewState, MainPaneView};
 use crate::kit::click::PointerClickExt as _;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
+use crate::localization::Language;
 use gitcomet_core::services::{InteractiveRebaseAction, InteractiveRebaseEntry};
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -391,11 +392,16 @@ fn move_rebase_entry(st: &mut IRebaseViewState, ix: usize, toward_top: bool) -> 
     true
 }
 
-/// Option/Alt-Up and Option/Alt-Down, with no other modifier: `Some(true)`
+/// Option/Alt arrows, or Command arrows on macOS: `Some(true)`
 /// moves the selected row up, `Some(false)` down.
 fn rebase_move_direction(keystroke: &gpui::Keystroke) -> Option<bool> {
     let mods = keystroke.modifiers;
-    if !mods.alt || mods.control || mods.platform || mods.shift || mods.function {
+    let move_modifier = match (mods.alt, mods.platform) {
+        (true, false) => true,
+        (false, true) => cfg!(target_os = "macos"),
+        _ => false,
+    };
+    if !move_modifier || mods.control || mods.shift || mods.function {
         return None;
     }
     match keystroke.key.as_str() {
@@ -1254,6 +1260,7 @@ impl MainPaneView {
         let theme = self.theme;
         let ui_scale_percent = ui_scale::current(cx).percent;
         let scaled_px = ui_scale::scaler(ui_scale_percent);
+        let language = Language::current(cx);
         self.sync_interactive_commit_editor_states();
 
         // Sync the variable-height virtualized list state before borrowing the
@@ -1307,12 +1314,20 @@ impl MainPaneView {
             } else {
                 &base
             };
-            let header_detail = SharedString::from(format!("onto {base_display}"));
+            let header_detail = match (language, setup.entries.ready().map(Vec::len)) {
+                (Language::English, Some(1)) => format!("1 commit onto {base_display}"),
+                (Language::English, Some(count)) => format!("{count} commits onto {base_display}"),
+                (Language::English, None) => format!("onto {base_display}"),
+                (Language::TraditionalChinese, Some(count)) => {
+                    format!("{count} 筆提交變基至 {base_display}")
+                }
+                (Language::TraditionalChinese, None) => format!("變基至 {base_display}"),
+            };
             (
                 ICommitEditorMode::Rebase,
                 Some(base),
-                SharedString::from("Interactive Rebase"),
-                header_detail,
+                SharedString::from(language.text("Interactive Rebase", "互動式變基")),
+                SharedString::from(header_detail),
                 setup.entries.clone(),
             )
         } else if let Some(setup) = repo.interactive_cherry_pick_setup.as_ref() {
@@ -1376,7 +1391,9 @@ impl MainPaneView {
                     .text_size(theme.ui_text(14.0))
                     .text_color(theme.colors.foreground.secondary)
                     .child(match editor_mode {
-                        ICommitEditorMode::Rebase => "No commits to rebase.".to_string(),
+                        ICommitEditorMode::Rebase => language
+                            .text("No commits to rebase.", "沒有可變基的提交。")
+                            .to_string(),
                         ICommitEditorMode::CherryPick => "No commits to cherry-pick.".to_string(),
                     })
                     .into_any_element()
@@ -1502,7 +1519,8 @@ impl MainPaneView {
                     .py_1()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
                     .child(
                         div()
                             .text_size(theme.ui_text(14.0))
@@ -1519,6 +1537,15 @@ impl MainPaneView {
             .child(div().border_t_1().border_color(theme.colors.stroke.default))
             .child(entry_content)
             .child(div().border_t_1().border_color(theme.colors.stroke.default))
+            .when(!entries_empty && editor_mode == ICommitEditorMode::Rebase, |editor| {
+                let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Alt" };
+                let shortcuts = match language {
+                    Language::English => format!("P Pick · S Squash · R Reword · D Drop · {modifier}↑ Move up · {modifier}↓ Move down"),
+                    Language::TraditionalChinese => format!("P 保留 · S 合併 · R 改寫訊息 · D 捨棄 · {modifier}↑ 上移 · {modifier}↓ 下移"),
+                };
+                editor.child(div().px_2().pt_1().text_size(theme.ui_text(12.0))
+                    .text_color(theme.colors.foreground.secondary).child(shortcuts))
+            })
             .child(
                 div()
                     .px_2()
@@ -1535,15 +1562,9 @@ impl MainPaneView {
                                 !entries_empty && editor_mode == ICommitEditorMode::Rebase,
                                 |left| {
                                     left.child(
-                                        div()
-                                            .text_size(theme.ui_text(12.0))
-                                            .text_color(theme.colors.foreground.secondary)
-                                            .child("Auto Squash"),
-                                    )
-                                    .child(
                                         components::Button::new(
                                             "irebase_autosquash",
-                                            "Auto Squash",
+                                            language.text("Auto Squash", "自動合併"),
                                         )
                                         .style(components::ButtonStyle::Outlined)
                                         .end_slot(crate::view::icons::svg_icon(
@@ -1580,7 +1601,7 @@ impl MainPaneView {
                             .flex()
                             .gap_1()
                             .when(!entries_empty, |row| row.child(
-                                components::Button::new("irebase_reset", "Reset All")
+                                components::Button::new("irebase_reset", language.text("Reset All", "全部重設"))
                                     .style(components::ButtonStyle::Outlined)
                                     .disabled(!is_modified)
                                     .on_click_handler(theme, ui_scale_percent, cx.listener(
@@ -1598,7 +1619,10 @@ impl MainPaneView {
                                     )),
                             ))
                             .child(
-                                components::Button::new("irebase_cancel", "Cancel")
+                                components::Button::new("irebase_cancel", match editor_mode {
+                                    ICommitEditorMode::Rebase => language.text("Cancel Rebase", "取消變基"),
+                                    ICommitEditorMode::CherryPick => language.text("Cancel", "取消"),
+                                })
                                     .style(components::ButtonStyle::Outlined)
                                     .on_click_handler(theme, ui_scale_percent, cx.listener(
                                         move |this, _e: &gpui::ClickEvent, _w, cx| {
@@ -1621,7 +1645,7 @@ impl MainPaneView {
                                 components::Button::new(
                                     "irebase_start",
                                     match editor_mode {
-                                        ICommitEditorMode::Rebase => "Start Rebase",
+                                        ICommitEditorMode::Rebase => language.text("Start Rebase", "開始變基"),
                                         ICommitEditorMode::CherryPick => "Start Cherry-pick",
                                     },
                                 )
@@ -1789,10 +1813,19 @@ mod tests {
     }
 
     #[test]
-    fn only_bare_option_arrows_move_rows() {
+    fn only_supported_modifier_arrows_move_rows() {
         let parse = |text: &str| gpui::Keystroke::parse(text).expect("valid keystroke");
         assert_eq!(rebase_move_direction(&parse("alt-up")), Some(true));
         assert_eq!(rebase_move_direction(&parse("alt-down")), Some(false));
+        assert_eq!(
+            rebase_move_direction(&parse("cmd-up")),
+            cfg!(target_os = "macos").then_some(true)
+        );
+        assert_eq!(
+            rebase_move_direction(&parse("cmd-down")),
+            cfg!(target_os = "macos").then_some(false)
+        );
+        assert_eq!(rebase_move_direction(&parse("cmd-shift-down")), None);
         assert_eq!(rebase_move_direction(&parse("up")), None);
         assert_eq!(rebase_move_direction(&parse("alt-shift-up")), None);
         assert_eq!(rebase_move_direction(&parse("cmd-alt-up")), None);

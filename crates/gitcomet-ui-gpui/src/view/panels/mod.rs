@@ -684,6 +684,9 @@ pub(in crate::view) enum ContextMenuAction {
         text: String,
     },
     ConflictResolverOutputPaste,
+    CopyBranchName {
+        text: String,
+    },
     CopyText {
         text: String,
     },

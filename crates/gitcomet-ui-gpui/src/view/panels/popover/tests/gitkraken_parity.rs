@@ -162,6 +162,84 @@ fn interactive_rebase_row_menu_declares_gitkraken_keys(cx: &mut gpui::TestAppCon
     );
 }
 
+#[gpui::test]
+fn interactive_rebase_reorders_the_clicked_commit_and_resets_the_plan(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::view::test_support::{drain_store_worker, redraw};
+    use gitcomet_core::services::{InteractiveRebaseAction, InteractiveRebaseEntry};
+    use gitcomet_state::model::InteractiveRebaseSetup;
+
+    let older = "1111111111111111111111111111111111111111";
+    let newer = "2222222222222222222222222222222222222222";
+    let mut repo = repo_with_remotes(vec![]);
+    let repo_id = repo.id;
+    repo.interactive_rebase_setup = Some(InteractiveRebaseSetup {
+        base: "0000000000000000000000000000000000000001".into(),
+        entries: Loadable::Ready(
+            [older, newer]
+                .into_iter()
+                .map(|sha| InteractiveRebaseEntry {
+                    action: InteractiveRebaseAction::Pick,
+                    commit_id: sha.into(),
+                    summary: sha.into(),
+                    message: sha.into(),
+                    new_message: None,
+                })
+                .collect(),
+        ),
+    });
+    repo.history_state.selected_commit = Some(CommitId(newer.into()));
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    store.replace_snapshot_for_test(crate::view::panels::tests::app_state_with_repo(
+        repo, repo_id,
+    ));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        redraw(cx);
+        let point = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let order = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            view.read(app)
+                .main_pane
+                .read(app)
+                .active_irebase()
+                .unwrap()
+                .entries
+                .iter()
+                .map(|entry| entry.commit_id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // The list shows newest first. The oldest entry (data index 0) starts at the bottom.
+    click(cx, "irebase_row_0");
+    drain_store_worker(&view, cx);
+    assert_eq!(
+        store.snapshot().repos[0].history_state.selected_commit,
+        Some(CommitId(older.into()))
+    );
+    let (up, down) = if cfg!(target_os = "macos") {
+        ("cmd-up", "cmd-down")
+    } else {
+        ("alt-up", "alt-down")
+    };
+    for (key, expected) in [
+        (up, [newer, older]),
+        (down, [older, newer]),
+        (up, [newer, older]),
+    ] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(order(cx), expected);
+    }
+    click(cx, "irebase_reset");
+    assert_eq!(order(cx), [older, newer]);
+}
+
 #[test]
 fn gitkraken_palette_commands_resolve_by_id() {
     for id in ["merge", "search-commits", "edit-remote-url"] {
