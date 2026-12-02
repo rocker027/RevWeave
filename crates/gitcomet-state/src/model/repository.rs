@@ -3,10 +3,10 @@
 use super::GitUndoJournal;
 use super::LargeFileSettings;
 use super::{
-    BranchStatusState, CommandLogEntry, ConflictState, DiffState, FileBrowserState,
-    GitHookOperation, HistoryState, InteractiveCherryPickSetup, InteractiveRebaseSetup, LoadKind,
-    Loadable, RepoLoadsInFlight, RepoNavigationState, RepoPendingState, Shared,
-    SubmoduleAddProgressState, TagPushPreviewState,
+    BranchCommitsState, BranchStatusState, CommandLogEntry, ConflictState, DiffState,
+    FileBrowserState, GitHookOperation, HistoryState, InteractiveCherryPickSetup,
+    InteractiveRebaseSetup, LoadKind, Loadable, RepoLoadsInFlight, RepoNavigationState,
+    RepoPendingState, Shared, SubmoduleAddProgressState, TagPushPreviewState,
 };
 use crate::session;
 use gitcomet_core::domain::*;
@@ -189,6 +189,8 @@ pub struct RepoState {
     pub tag_push_previews: [Option<TagPushPreviewState>; 2],
     /// The branch status view's latest measurement.
     pub branch_status: Option<BranchStatusState>,
+    /// The selected branch's own commits in the branch status view.
+    pub branch_commits: Option<BranchCommitsState>,
     pub hover_commit_message: Option<(CommitId, Loadable<Arc<str>>)>,
     pub interactive_rebase_setup: Option<InteractiveRebaseSetup>,
     pub interactive_cherry_pick_setup: Option<InteractiveCherryPickSetup>,
@@ -473,6 +475,7 @@ impl RepoState {
             merge_commit_message: Loadable::NotLoaded,
             tag_push_previews: [None, None],
             branch_status: None,
+            branch_commits: None,
             hover_commit_message: None,
             interactive_rebase_setup: None,
             interactive_cherry_pick_setup: None,

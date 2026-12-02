@@ -159,7 +159,25 @@ fn locks_cover_base_head_worktree_and_trunk_names() {
         detached: false,
     }]));
     let state = AppState::test_default();
-    let lock = |name| row_lock(&state, &repo, "refs/heads/release", name);
+    let tips = [
+        ("main", 'a'),
+        ("work", 'b'),
+        ("held", 'c'),
+        ("topic", 'd'),
+        ("release", 'e'),
+    ];
+    let lock = |name: &str| {
+        let fill = tips
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or('z', |(_, f)| *f);
+        row_lock(
+            &state,
+            &repo,
+            "refs/heads/release",
+            &status(name, fill, 0, 1),
+        )
+    };
 
     assert_eq!(lock("release"), Some(RowLock::Base));
     assert_eq!(lock("work"), Some(RowLock::Head));
@@ -190,14 +208,122 @@ fn only_unlocked_contained_branches_enter_the_deletion_batch() {
         "refs/remotes/origin/main",
         &statuses,
         &checked,
+        false,
     );
 
     assert_eq!(
         batch,
         [
-            ("same".to_owned(), commit('a')),
-            ("old".to_owned(), commit('c'))
+            deletion("same", 'a', false, None),
+            deletion("old", 'c', false, None)
         ]
+    );
+}
+
+fn deletion(
+    name: &str,
+    fill: char,
+    allow_unmerged: bool,
+    worktree: Option<&str>,
+) -> MeasuredBranchDeletion {
+    MeasuredBranchDeletion {
+        name: name.into(),
+        tip: commit(fill),
+        allow_unmerged,
+        worktree: worktree.map(std::path::PathBuf::from),
+    }
+}
+
+#[test]
+fn the_unmerged_switch_adds_only_unmerged_branches_without_the_containment_guard() {
+    let repo = repo(vec![branch("work", 'b')], &[]);
+    let state = AppState::test_default();
+    let mut squashed = status("squashed", 'f', 2, 3);
+    squashed.likely_squashed = true;
+    let statuses = vec![
+        status("old", 'c', 0, 4),
+        status("ahead", 'd', 2, 0),
+        status("diverged", 'e', 1, 5),
+        squashed,
+        status("master", 'g', 3, 3),
+    ];
+    let checked = ["old", "ahead", "diverged", "squashed", "master"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let base = "refs/remotes/origin/main";
+
+    let off = deletion_batch(&state, &repo, base, &statuses, &checked, false);
+    let on = deletion_batch(&state, &repo, base, &statuses, &checked, true);
+
+    assert_eq!(off, [deletion("old", 'c', false, None)]);
+    assert_eq!(
+        on,
+        [
+            deletion("old", 'c', false, None),
+            deletion("ahead", 'd', true, None),
+            deletion("diverged", 'e', true, None),
+            deletion("squashed", 'f', true, None),
+        ]
+    );
+    assert_eq!(deletable_names(&state, &repo, base, &statuses), ["old"]);
+}
+
+fn worktree(path: &str, name: &str, fill: char) -> Worktree {
+    Worktree {
+        path: path.into(),
+        bare: false,
+        head: Some(commit(fill)),
+        branch: Some(name.into()),
+        detached: false,
+    }
+}
+
+#[test]
+fn only_a_linked_worktree_at_the_measured_tip_and_closed_is_removed_with_its_branch() {
+    let mut repo = repo(vec![branch("work", 'b')], &[]);
+    repo.worktrees = Loadable::Ready(Arc::new(vec![
+        worktree("/tmp/primary", "primary", 'a'),
+        worktree("/tmp/branch-status", "work", 'b'),
+        worktree("/tmp/linked", "linked", 'c'),
+        worktree("/tmp/moved", "moved", 'd'),
+        worktree("/tmp/open", "open", 'e'),
+    ]));
+    let mut state = AppState::test_default();
+    let mut open_tab = RepoState::new_opening(
+        RepoId(2),
+        RepoSpec {
+            workdir: "/tmp/open".into(),
+        },
+    );
+    open_tab.head_branch = Loadable::Ready("open".into());
+    state.repos.push(open_tab);
+    let base = "refs/heads/main";
+    let check = |name: &str, fill: char| {
+        let status = status(name, fill, 0, 1);
+        (
+            row_lock(&state, &repo, base, &status),
+            removable_worktree(&state, &repo, &status).map(|path| path.to_path_buf()),
+        )
+    };
+
+    assert_eq!(check("linked", 'c'), (None, Some("/tmp/linked".into())));
+    // Git lists the primary worktree first; it is never removed from here.
+    assert_eq!(check("primary", 'a'), (Some(RowLock::Worktree), None));
+    // The worktree moved past the measured tip.
+    assert_eq!(check("moved", 'f'), (Some(RowLock::Worktree), None));
+    assert_eq!(check("open", 'e'), (Some(RowLock::Worktree), None));
+    let checked = ["linked"].into_iter().map(str::to_owned).collect();
+    assert_eq!(
+        deletion_batch(
+            &state,
+            &repo,
+            base,
+            &[status("linked", 'c', 0, 1)],
+            &checked,
+            false
+        ),
+        [deletion("linked", 'c', false, Some("/tmp/linked"))]
     );
 }
 
@@ -212,4 +338,110 @@ fn unpushed_counts_come_from_the_upstream_divergence() {
 
     assert_eq!(unpushed(&repo, "topic"), 2);
     assert_eq!(unpushed(&repo, "plain"), 0);
+}
+
+#[test]
+fn group_check_state_distinguishes_none_partial_and_all() {
+    let checkable = vec!["a".to_owned(), "b".to_owned()];
+    assert_eq!(
+        group_check_state(&checkable, &BTreeSet::new()),
+        GroupCheckState::Unchecked
+    );
+    assert_eq!(
+        group_check_state(&checkable, &["a".to_owned()].into()),
+        GroupCheckState::Partial
+    );
+    assert_eq!(
+        group_check_state(&checkable, &["a".to_owned(), "b".to_owned()].into()),
+        GroupCheckState::Checked
+    );
+    assert_eq!(
+        group_check_state(&[], &["a".to_owned()].into()),
+        GroupCheckState::Unchecked
+    );
+}
+
+#[test]
+fn matches_query_handles_case_and_cjk_branch_names() {
+    assert!(matches_query("国际化", ""));
+    assert!(matches_query("国际化", "  国际  "));
+    assert!(matches_query("coorsray/coo-47-注入检测方案", "注入检测"));
+    assert!(matches_query("Rune/Fix_Crash", "fix_crash"));
+    assert!(!matches_query("develop", "master"));
+}
+
+#[test]
+fn visible_names_follow_display_order_and_collapsed_groups() {
+    let statuses = vec![
+        status("diverged-b", 'b', 2, 3),
+        status("contained-a", 'a', 0, 5),
+        status("国际化", 'c', 0, 2),
+    ];
+    let collapsed: BTreeSet<BranchBaseState> = [BranchBaseState::Diverged].into();
+
+    assert_eq!(
+        visible_names(&statuses, None, "", &collapsed),
+        ["contained-a", "国际化"]
+    );
+    assert_eq!(
+        visible_names(
+            &statuses,
+            Some(BranchBaseState::Contained),
+            "国际",
+            &BTreeSet::new()
+        ),
+        ["国际化"]
+    );
+}
+
+#[test]
+fn step_selection_clamps_within_visible_rows() {
+    let visible = ["first", "second", "third"];
+    assert_eq!(step_selection(&visible, None, true), Some("first".into()));
+    assert_eq!(step_selection(&visible, None, false), Some("third".into()));
+    assert_eq!(
+        step_selection(&visible, Some("first"), false),
+        Some("first".into())
+    );
+    assert_eq!(
+        step_selection(&visible, Some("first"), true),
+        Some("second".into())
+    );
+    assert_eq!(
+        step_selection(&visible, Some("third"), true),
+        Some("third".into())
+    );
+    assert_eq!(step_selection(&[], Some("first"), true), None);
+}
+
+#[test]
+fn finishable_worktree_allows_ahead_or_diverged_worktree_unless_base_or_finishing() {
+    let mut repo = repo(
+        vec![
+            branch("ahead-wt", 'a'),
+            branch("contained-wt", 'b'),
+            branch("base-wt", 'c'),
+        ],
+        &[],
+    );
+    repo.worktrees = Loadable::Ready(Arc::new(vec![
+        worktree("/tmp/ahead-wt", "ahead-wt", 'a'),
+        worktree("/tmp/contained-wt", "contained-wt", 'b'),
+        worktree("/tmp/base-wt", "base-wt", 'c'),
+    ]));
+    let state = AppState::test_default();
+    let base = "refs/heads/base-wt";
+
+    assert_eq!(
+        finishable_worktree(&state, &repo, base, &status("ahead-wt", 'a', 2, 0)),
+        Some("/tmp/ahead-wt".into())
+    );
+    assert_eq!(
+        finishable_worktree(&state, &repo, base, &status("contained-wt", 'b', 0, 3)),
+        None
+    );
+    assert_eq!(
+        finishable_worktree(&state, &repo, base, &status("base-wt", 'c', 1, 0)),
+        None
+    );
 }

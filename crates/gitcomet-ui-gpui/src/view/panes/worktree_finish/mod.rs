@@ -19,13 +19,16 @@ pub(in crate::view) struct WorktreeFinishView {
     pub(in crate::view) branch_status: Option<branch_status::BranchStatusDraft>,
     worktree_finish_squash_input: Entity<components::TextInput>,
     pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
+    pub(in crate::view) branch_status_filter_input: Entity<components::TextInput>,
+    pub(in crate::view) branch_status_list_scroll: ScrollHandle,
+    pub(in crate::view) branch_status_detail_scroll: ScrollHandle,
     pub(in crate::view) selected_path: Option<PathBuf>,
     agent_poll: Option<queue::AgentPoll>,
     pub(in crate::view) focus: FocusHandle,
     target_picker_focus: FocusHandle,
     focus_return: Option<FocusHandle>,
     window: gpui::AnyWindowHandle,
-    _subscriptions: [gpui::Subscription; 2],
+    _subscriptions: [gpui::Subscription; 3],
 }
 
 impl gpui::EventEmitter<VisibilityChanged> for WorktreeFinishView {}
@@ -63,6 +66,11 @@ impl WorktreeFinishView {
             window,
             cx,
         );
+        let branch_status_filter_input = make_input(
+            language.text("Filter branches… (/)", "篩選分支名稱… (/)"),
+            window,
+            cx,
+        );
         let subscriptions = [
             cx.observe(&model, |this, model, cx| {
                 this.state = model.read(cx).state.clone();
@@ -78,12 +86,18 @@ impl WorktreeFinishView {
                 }
                 setup::sync_pending_setup(this, cx);
                 if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
-                    branch_status::sync(this, repo_id);
+                    branch_status::sync(this, repo_id, cx);
                 }
                 cx.notify();
             }),
             cx.observe(&filter_input, |this, _, cx| {
                 if this.worktree_finish_setup.is_some() || this.branch_status.is_some() {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&branch_status_filter_input, |this, _, cx| {
+                if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
+                    branch_status::reconcile_selected_branch(this, repo_id, cx);
                     cx.notify();
                 }
             }),
@@ -97,6 +111,9 @@ impl WorktreeFinishView {
             branch_status: None,
             worktree_finish_squash_input: squash_input,
             worktree_finish_target_filter_input: filter_input,
+            branch_status_filter_input,
+            branch_status_list_scroll: ScrollHandle::new(),
+            branch_status_detail_scroll: ScrollHandle::new(),
             selected_path: None,
             agent_poll: None,
             focus: cx.focus_handle(),
@@ -137,8 +154,12 @@ impl WorktreeFinishView {
         self.selected_path = None;
         self.agent_poll = None;
         if kind == WorktreePopoverKind::BranchStatus {
+            self.branch_status_filter_input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            self.branch_status_list_scroll = ScrollHandle::new();
+            self.branch_status_detail_scroll = ScrollHandle::new();
             self.branch_status = Some(branch_status::BranchStatusDraft::default());
-            branch_status::sync(self, repo_id);
+            branch_status::sync(self, repo_id, cx);
         }
         if let WorktreePopoverKind::FinishSetup {
             preselected,
@@ -205,6 +226,10 @@ impl Render for WorktreeFinishView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if setup::handle_reorder_key(this, event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if branch_status::handle_key_down(this, event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

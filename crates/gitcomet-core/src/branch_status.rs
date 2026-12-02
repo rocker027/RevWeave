@@ -1,12 +1,39 @@
 //! How each local branch relates to a chosen base branch.
 
 use crate::domain::CommitId;
+use std::path::PathBuf;
 
 /// A successful ref deletion can still leave its branch configuration behind.
 #[derive(Debug, Eq, PartialEq)]
 pub enum BranchDeletionOutcome {
     Deleted,
     ConfigurationCleanupFailed(String),
+}
+
+/// One branch a user confirmed for deletion from a measurement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MeasuredBranchDeletion {
+    pub name: String,
+    /// The tip that was measured; the branch is kept if it moved since.
+    pub tip: CommitId,
+    /// Skip the containment re-check: the user accepted losing the commits
+    /// the base lacks. The tip, symbolic-ref and worktree checks still apply.
+    pub allow_unmerged: bool,
+    /// A linked worktree holding the branch, removed first without `--force`.
+    pub worktree: Option<PathBuf>,
+}
+
+/// How many of a branch's own commits the branch status view lists.
+pub const BRANCH_UNIQUE_COMMITS_LIMIT: usize = 50;
+
+/// The commits a branch has that the base lacks, newest first, and where the
+/// branch left the base.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BranchUniqueCommits {
+    /// `None` for unrelated histories.
+    pub merge_base: Option<CommitId>,
+    /// At most the requested limit; the measured `ahead` count is the total.
+    pub commits: Vec<crate::domain::Commit>,
 }
 
 /// A local branch measured against the base commit.

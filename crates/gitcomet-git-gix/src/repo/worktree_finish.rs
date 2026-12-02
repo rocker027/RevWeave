@@ -539,6 +539,20 @@ impl GixRepo {
         expected_branch: &str,
         expected_ignored: &IgnoredFilesFingerprint,
     ) -> Result<CommandOutput> {
+        self.remove_worktree_verified(path, expected_head, expected_branch, Some(expected_ignored))
+    }
+
+    /// Every check of [`Self::remove_worktree_checked_impl`]. Without
+    /// `expected_ignored`, Git-ignored files are not compared and are deleted
+    /// with the worktree, as a plain `git worktree remove` does; the caller
+    /// must have told the user so.
+    pub(super) fn remove_worktree_verified(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: Option<&IgnoredFilesFingerprint>,
+    ) -> Result<CommandOutput> {
         validate_hex_commit_id(expected_head)?;
         let target_repo = crate::GixBackend.open(path)?;
         if target_repo.common_dir().map(canonicalize_or_original)
@@ -597,8 +611,9 @@ impl GixRepo {
             )));
         }
         refuse_hidden_index_paths(path)?;
-        if !matches!(expected_ignored, IgnoredFilesFingerprint::Verified { .. })
-            || snapshot.ignored_fingerprint.as_ref() != Some(expected_ignored)
+        if let Some(expected_ignored) = expected_ignored
+            && (!matches!(expected_ignored, IgnoredFilesFingerprint::Verified { .. })
+                || snapshot.ignored_fingerprint.as_ref() != Some(expected_ignored))
         {
             return Err(Error::new(ErrorKind::Backend(
                 "Git-ignored files changed or could not be verified before removal.".into(),

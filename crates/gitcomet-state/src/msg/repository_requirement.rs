@@ -171,6 +171,7 @@ impl Msg {
             | Self::DeleteBranches { repo_id, .. }
             | Self::DeleteBranchesContainedIn { repo_id, .. }
             | Self::LoadBranchStatus { repo_id, .. }
+            | Self::LoadBranchCommits { repo_id, .. }
             | Self::ExportPatch { repo_id, .. }
             | Self::AddWorktree { repo_id, .. }
             | Self::CleanupBranchWorktree { repo_id, .. }

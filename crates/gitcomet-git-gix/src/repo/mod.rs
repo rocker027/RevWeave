@@ -1351,6 +1351,37 @@ impl GitRepository for GixRepo {
         self.delete_branch_contained_in_impl(name, expected_tip, base_ref)
     }
 
+    fn delete_branch_at_tip(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_at_tip_impl(name, expected_tip)
+    }
+
+    fn delete_branch_with_worktree(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+        base_ref: Option<&str>,
+        worktree: &Path,
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_with_worktree_impl(name, expected_tip, base_ref, worktree)
+    }
+
+    fn branch_unique_commits(
+        &self,
+        base: &CommitId,
+        tip: &CommitId,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<gitcomet_core::branch_status::BranchUniqueCommits> {
+        let _operation = self.operation_lease()?;
+        self.branch_unique_commits_impl(base, tip, limit, cancellation)
+    }
+
     fn branch_base_statuses(
         &self,
         base: &CommitId,

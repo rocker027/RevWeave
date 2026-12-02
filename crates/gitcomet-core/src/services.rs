@@ -1460,6 +1460,47 @@ pub trait GitRepository: Send + Sync {
             "base-checked branch deletion is not implemented for this backend",
         )))
     }
+    /// Deletes local branch `name` only while its tip is still `expected_tip`,
+    /// whether or not any other branch contains it. Refuses symbolic refs and
+    /// branches a worktree has checked out.
+    fn delete_branch_at_tip(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "tip-checked branch deletion is not implemented for this backend",
+        )))
+    }
+    /// Removes the clean linked `worktree` that has `name` at `expected_tip`
+    /// checked out, then deletes the branch as [`Self::delete_branch_contained_in`]
+    /// (with `base_ref`) or [`Self::delete_branch_at_tip`] (without) would.
+    /// Git-ignored files in the worktree are deleted with it.
+    fn delete_branch_with_worktree(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+        _base_ref: Option<&str>,
+        _worktree: &Path,
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "branch deletion with its worktree is not implemented for this backend",
+        )))
+    }
+    /// Lists up to `limit` commits reachable from `tip` but not from `base`,
+    /// newest first, with the merge base of the two.
+    fn branch_unique_commits(
+        &self,
+        _base: &CommitId,
+        _tip: &CommitId,
+        _limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::branch_status::BranchUniqueCommits> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "listing a branch's own commits is not implemented for this backend",
+        )))
+    }
     /// Measures each `(name, tip)` against `base`. Order follows `branches`.
     fn branch_base_statuses(
         &self,

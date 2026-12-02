@@ -415,3 +415,238 @@ fn statuses_stop_when_cancelled() {
 
     assert!(outcome.is_err());
 }
+
+fn repo_with_unmerged_topic(root: &Path) -> (std::path::PathBuf, CommitId) {
+    let repo = init_repo(root);
+    run_git(&repo, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&repo, "topic.txt", "topic\n", "topic work");
+    run_git(&repo, &["checkout", "-q", "main"]);
+    let expected = tip(&repo, "topic");
+    (repo, expected)
+}
+
+#[test]
+fn at_tip_deletion_removes_an_unmerged_branch_and_its_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, expected) = repo_with_unmerged_topic(dir.path());
+    run_git(&repo, &["config", "branch.topic.remote", "origin"]);
+
+    let outcome = open(&repo)
+        .delete_branch_at_tip("topic", &expected)
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        gitcomet_core::branch_status::BranchDeletionOutcome::Deleted
+    );
+    assert!(!branch_exists(&repo, "topic"));
+    assert!(
+        !git_output(&repo, &["config", "--get", "branch.topic.remote"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn at_tip_deletion_refuses_a_branch_that_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, measured) = repo_with_unmerged_topic(dir.path());
+    run_git(&repo, &["checkout", "-q", "topic"]);
+    commit_file(&repo, "more.txt", "more\n", "more work");
+    run_git(&repo, &["checkout", "-q", "main"]);
+
+    let error = open(&repo)
+        .delete_branch_at_tip("topic", &measured)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("changed"), "{error}");
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn at_tip_deletion_refuses_a_branch_held_by_a_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, expected) = repo_with_unmerged_topic(dir.path());
+    let linked = dir.path().join("linked");
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"],
+    );
+
+    let error = open(&repo)
+        .delete_branch_at_tip("topic", &expected)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("worktree"), "{error}");
+    assert!(branch_exists(&repo, "topic"));
+}
+
+/// `topic` with its own commit, checked out in a linked worktree.
+fn repo_with_held_topic(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, CommitId) {
+    let (repo, expected) = repo_with_unmerged_topic(root);
+    let linked = root.join("linked");
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"],
+    );
+    let linked = fs::canonicalize(&linked).unwrap();
+    (repo, linked, expected)
+}
+
+fn delete_with_worktree(
+    repo: &Path,
+    expected: &CommitId,
+    base: Option<&str>,
+    linked: &Path,
+) -> Result<(), String> {
+    open(repo)
+        .delete_branch_with_worktree("topic", expected, base, linked)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_clean_worktree_is_removed_with_its_unmerged_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+
+    delete_with_worktree(&repo, &expected, None, &linked).expect("delete with worktree");
+
+    assert!(!linked.exists());
+    assert!(!branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_worktree_with_untracked_files_is_kept_with_its_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    fs::write(linked.join("notes.txt"), "keep me\n").unwrap();
+
+    let error = delete_with_worktree(&repo, &expected, None, &linked).unwrap_err();
+
+    assert!(error.contains("untracked"), "{error}");
+    assert!(linked.join("notes.txt").exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn untracked_files_hidden_by_config_still_keep_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    run_git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(linked.join("notes.txt"), "keep me\n").unwrap();
+
+    assert!(delete_with_worktree(&repo, &expected, None, &linked).is_err());
+    assert!(linked.join("notes.txt").exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_skip_worktree_edit_keeps_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    run_git(&linked, &["update-index", "--skip-worktree", "topic.txt"]);
+    fs::write(linked.join("topic.txt"), "edited\n").unwrap();
+
+    assert!(delete_with_worktree(&repo, &expected, None, &linked).is_err());
+    assert_eq!(
+        fs::read_to_string(linked.join("topic.txt")).unwrap(),
+        "edited\n"
+    );
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_worktree_switched_to_another_branch_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    run_git(&linked, &["switch", "-q", "-c", "other"]);
+
+    assert!(delete_with_worktree(&repo, &expected, None, &linked).is_err());
+    assert!(linked.exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_detached_worktree_with_new_commits_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    run_git(&linked, &["switch", "-q", "--detach"]);
+    commit_file(&linked, "detached.txt", "x\n", "detached work");
+
+    assert!(delete_with_worktree(&repo, &expected, None, &linked).is_err());
+    assert!(linked.join("detached.txt").exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_moved_branch_keeps_its_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, measured) = repo_with_held_topic(dir.path());
+    commit_file(&linked, "more.txt", "more\n", "more work");
+
+    let error = delete_with_worktree(&repo, &measured, None, &linked).unwrap_err();
+
+    assert!(error.contains("changed"), "{error}");
+    assert!(linked.exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn a_contained_check_failure_keeps_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+
+    let error =
+        delete_with_worktree(&repo, &expected, Some("refs/heads/main"), &linked).unwrap_err();
+
+    assert!(error.contains("not contained"), "{error}");
+    assert!(linked.exists());
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn git_ignored_files_are_removed_with_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    let exclude = git_stdout(&linked, &["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = linked.join(exclude);
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, "build/\n").unwrap();
+    fs::create_dir_all(linked.join("build")).unwrap();
+    fs::write(linked.join("build/out.bin"), "x").unwrap();
+
+    delete_with_worktree(&repo, &expected, None, &linked).expect("delete with worktree");
+
+    assert!(!linked.exists());
+    assert!(!branch_exists(&repo, "topic"));
+}
+
+#[test]
+fn unique_commits_list_only_what_the_base_lacks_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_repo(dir.path());
+    let fork = tip(&repo, "main");
+    run_git(&repo, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&repo, "one.txt", "1\n", "topic one");
+    commit_file(&repo, "two.txt", "2\n", "topic two \u{1e} odd byte");
+    run_git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "main.txt", "m\n", "main moves on");
+    let cancel = CancellationToken::new();
+
+    let listed = open(&repo)
+        .branch_unique_commits(&tip(&repo, "main"), &tip(&repo, "topic"), 50, &cancel)
+        .unwrap();
+
+    assert_eq!(listed.merge_base, Some(fork));
+    let summaries: Vec<&str> = listed.commits.iter().map(|c| c.summary.as_ref()).collect();
+    assert_eq!(summaries, ["topic two \u{1e} odd byte", "topic one"]);
+    assert_eq!(listed.commits[0].id, tip(&repo, "topic"));
+
+    let limited = open(&repo)
+        .branch_unique_commits(&tip(&repo, "main"), &tip(&repo, "topic"), 1, &cancel)
+        .unwrap();
+    assert_eq!(limited.commits.len(), 1);
+}

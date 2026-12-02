@@ -95,6 +95,59 @@ pub(super) fn load_branch_status(
     }]
 }
 
+/// Starts listing one branch's own commits, cancelling the listing it replaces.
+pub(super) fn load_branch_commits(
+    state: &mut AppState,
+    repo_id: RepoId,
+    base_tip: gitcomet_core::domain::CommitId,
+    tip: gitcomet_core::domain::CommitId,
+    cancellation: CancellationToken,
+) -> Vec<Effect> {
+    let Some(repo) = state.repos.iter_mut().find(|repo| repo.id == repo_id) else {
+        return vec![];
+    };
+    let generation = repo.branch_commits.as_ref().map_or(1, |previous| {
+        previous.cancellation.cancel();
+        previous.generation.wrapping_add(1)
+    });
+    repo.branch_commits = Some(crate::model::BranchCommitsState {
+        base_tip: base_tip.clone(),
+        tip: tip.clone(),
+        generation,
+        cancellation: cancellation.clone(),
+        result: Loadable::Loading,
+    });
+    vec![Effect::LoadBranchCommits {
+        repo_id,
+        base_tip,
+        tip,
+        generation,
+        cancellation,
+    }]
+}
+
+pub(super) fn branch_commits_loaded(
+    state: &mut AppState,
+    repo_id: RepoId,
+    generation: u64,
+    result: gitcomet_core::services::Result<gitcomet_core::branch_status::BranchUniqueCommits>,
+) -> Vec<Effect> {
+    if let Some(slot) = state
+        .repos
+        .iter_mut()
+        .find(|repo| repo.id == repo_id)
+        .and_then(|repo| repo.branch_commits.as_mut())
+        && slot.generation == generation
+        && !slot.cancellation.is_cancelled()
+    {
+        slot.result = match result {
+            Ok(commits) => Loadable::Ready(Arc::new(commits)),
+            Err(error) => Loadable::Error(error.to_string()),
+        };
+    }
+    vec![]
+}
+
 pub(super) fn branch_status_loaded(
     state: &mut AppState,
     repo_id: RepoId,

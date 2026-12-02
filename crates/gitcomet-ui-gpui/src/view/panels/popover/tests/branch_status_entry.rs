@@ -88,3 +88,176 @@ fn open_branch_status_follows_shared_base_after_a_local_pick(cx: &mut gpui::Test
         });
     }
 }
+
+fn measured_branch_status_state(repo_id: RepoId) -> Arc<AppState> {
+    use gitcomet_core::branch_status::BranchBaseStatus;
+    use gitcomet_core::domain::{Branch, CommitId, RefMetadata, RemoteBranch};
+    use gitcomet_state::model::{BranchStatusState, Loadable};
+    use rustc_hash::FxHashMap;
+
+    let commit = |fill: char| CommitId(Arc::from(fill.to_string().repeat(40)));
+    let mut repo = repo_with_worktrees(repo_id);
+    repo.branches = Loadable::Ready(Arc::new(vec![
+        Branch {
+            name: "main".into(),
+            target: commit('a'),
+            upstream: None,
+            divergence: None,
+        },
+        Branch {
+            name: "contained-topic".into(),
+            target: commit('b'),
+            upstream: None,
+            divergence: None,
+        },
+        Branch {
+            name: "diverged-topic".into(),
+            target: commit('c'),
+            upstream: None,
+            divergence: None,
+        },
+    ]));
+    repo.remote_branches = Loadable::Ready(Arc::new(vec![RemoteBranch {
+        remote: "origin".into(),
+        name: "main".into(),
+        target: commit('a'),
+    }]));
+    repo.branch_status = Some(BranchStatusState {
+        base_ref: "refs/remotes/origin/main".into(),
+        base_tip: commit('a'),
+        generation: 1,
+        cancellation: Default::default(),
+        result: Loadable::Ready(Arc::new(vec![
+            BranchBaseStatus {
+                name: "contained-topic".into(),
+                tip: commit('b'),
+                ahead: 0,
+                behind: 3,
+                likely_squashed: false,
+            },
+            BranchBaseStatus {
+                name: "diverged-topic".into(),
+                tip: commit('c'),
+                ahead: 2,
+                behind: 4,
+                likely_squashed: false,
+            },
+            BranchBaseStatus {
+                name: "main".into(),
+                tip: commit('a'),
+                ahead: 0,
+                behind: 0,
+                likely_squashed: false,
+            },
+        ])),
+    });
+    let mut metadata = FxHashMap::default();
+    metadata.insert(
+        "contained-topic".to_owned(),
+        RefMetadata {
+            author: "Rune".to_owned(),
+            committed_at: 1_700_000_000,
+            summary: "fix: contained topic summary".to_owned(),
+        },
+    );
+    repo.ref_metadata = Loadable::Ready(Arc::new(metadata));
+    app_state_with_repo(repo, repo_id)
+}
+
+#[gpui::test]
+fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_confirm(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(cx, measured_branch_status_state(repo_id));
+
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx);
+        });
+    });
+    redraw(cx);
+
+    assert!(cx.debug_bounds("branch_status_search").is_some());
+    assert!(cx.debug_bounds("branch_status_list").is_some());
+    assert!(cx.debug_bounds("branch_status_detail").is_some());
+    assert!(cx.debug_bounds("branch_status_allow_unmerged").is_some());
+    assert!(cx.debug_bounds("branch_status_delete_all").is_some());
+    assert!(
+        cx.debug_bounds("branch_status_row_contained-topic")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("branch_status_row_diverged-topic")
+            .is_some()
+    );
+
+    // Default selection chooses the first visible branch ("main"), and Down/Space moves to
+    // "contained-topic" and checks it.
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert_eq!(draft.selected.as_deref(), Some("main"));
+        assert!(draft.checked.is_empty());
+    });
+    cx.simulate_keystrokes("down");
+    redraw(cx);
+    cx.simulate_keystrokes("space");
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert_eq!(draft.selected.as_deref(), Some("contained-topic"));
+        assert!(draft.checked.contains("contained-topic"));
+    });
+
+    // Keyword filter narrows visible rows.
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.clone();
+        workspace.update(app, |this, cx| {
+            this.branch_status_filter_input
+                .update(cx, |input, cx| input.set_text("diverged", cx));
+        });
+    });
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("branch_status_row_diverged-topic")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("branch_status_row_contained-topic")
+            .is_none()
+    );
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        assert_eq!(
+            workspace
+                .branch_status
+                .as_ref()
+                .unwrap()
+                .selected
+                .as_deref(),
+            Some("diverged-topic")
+        );
+    });
+
+    // Footer switch toggles allow_unmerged, and "Clean all contained" opens confirmation directly.
+    let switch_center = cx
+        .debug_bounds("branch_status_allow_unmerged")
+        .unwrap()
+        .center();
+    cx.simulate_click(switch_center, gpui::Modifiers::default());
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        assert!(workspace.branch_status.as_ref().unwrap().allow_unmerged);
+    });
+
+    let clean_center = cx
+        .debug_bounds("branch_status_delete_all")
+        .unwrap()
+        .center();
+    cx.simulate_click(clean_center, gpui::Modifiers::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_confirm").is_some());
+}

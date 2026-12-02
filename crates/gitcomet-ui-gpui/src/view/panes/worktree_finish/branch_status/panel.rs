@@ -1,9 +1,10 @@
-//! The branch status workspace: header with the base picker, state filter,
-//! list and details, and the deletion footer.
+//! The branch status workspace: header with the base picker, search & state
+//! filter bar, list + inspector split, and the deletion footer.
 
 use super::WorktreeFinishView;
 use super::model::{self, BaseChoice};
 use super::rows::{self, Measured};
+use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
 use crate::view::*;
 use gitcomet_core::branch_status::BranchBaseState;
@@ -15,24 +16,7 @@ pub(in crate::view) fn panel(
 ) -> gpui::Div {
     let measured = rows::measured(this, repo_id);
     let body = match &measured {
-        Some(measured) => div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .border_t_1()
-            .border_b_1()
-            .border_color(this.theme.colors.stroke.default)
-            .child(
-                div()
-                    .w(relative(0.45))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .border_r_1()
-                    .border_color(this.theme.colors.stroke.default)
-                    .child(rows::list(this, repo_id, measured, cx)),
-            )
-            .child(rows::detail(this, repo_id, measured, cx)),
+        Some(measured) => split_body(this, repo_id, measured, cx),
         None => placeholder(this, repo_id, cx),
     };
     let picker = this
@@ -40,6 +24,9 @@ pub(in crate::view) fn panel(
         .as_ref()
         .and_then(|draft| draft.base_picker_anchor)
         .map(|anchor| base_menu(this, repo_id, anchor, cx));
+    let row_menu = measured
+        .as_ref()
+        .and_then(|measured| super::row_menu::menu(this, repo_id, measured, cx));
     div()
         .size_full()
         .min_h_0()
@@ -47,10 +34,67 @@ pub(in crate::view) fn panel(
         .flex_col()
         .relative()
         .child(header(this, repo_id, cx))
-        .children(measured.as_ref().map(|measured| chips(this, measured, cx)))
+        .children(
+            measured
+                .as_ref()
+                .map(|measured| toolbar(this, repo_id, measured, cx)),
+        )
         .child(body)
         .child(footer(this, repo_id, measured.as_ref(), cx))
         .children(picker)
+        .children(row_menu)
+}
+
+fn split_body(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    measured: &Measured,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Div {
+    let theme = this.theme;
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .relative()
+                .bg(theme.colors.surface.canvas)
+                .child(crate::kit::restrict_scroll_to_vertical_axis(rows::list(
+                    this, repo_id, measured, cx,
+                )))
+                .child(
+                    components::Scrollbar::new(
+                        "branch_status_list_scrollbar",
+                        this.branch_status_list_scroll.clone(),
+                    )
+                    .render(theme),
+                ),
+        )
+        .child(
+            div()
+                .w(scaled_px(368.0))
+                .flex_shrink_0()
+                .min_h_0()
+                .relative()
+                .bg(theme.colors.surface.panel)
+                .border_l_1()
+                .border_color(theme.colors.stroke.default)
+                .child(crate::kit::restrict_scroll_to_vertical_axis(
+                    super::inspector::detail(this, repo_id, measured, cx),
+                ))
+                .child(
+                    components::Scrollbar::new(
+                        "branch_status_detail_scrollbar",
+                        this.branch_status_detail_scroll.clone(),
+                    )
+                    .render(theme),
+                ),
+        )
 }
 
 fn header(
@@ -60,18 +104,33 @@ fn header(
 ) -> gpui::Div {
     let theme = this.theme;
     let language = Language::current(cx);
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1()
+        .px_3()
+        .py_1p5()
+        .bg(theme.colors.surface.raised)
+        .border_b_1()
+        .border_color(theme.colors.stroke.default)
         .child(
             div()
-                .text_size(theme.ui_text(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(language.text("Branch status", "分支狀況")),
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(icons::svg_icon(
+                    "icons/branch_status.svg",
+                    theme.colors.accent.foreground,
+                    scaled_px(15.0),
+                ))
+                .child(
+                    div()
+                        .text_size(theme.ui_text(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(language.text("Branch status", "分支狀況")),
+                ),
         )
         .child(
             div()
@@ -82,30 +141,46 @@ fn header(
         .child(base_button(this, repo_id, cx))
         .children(base_warning(this, repo_id, language, cx))
         .child(div().flex_1())
-        .child(
-            components::Button::new(
-                "branch_status_refresh",
-                language.text("Refresh", "重新整理"),
-            )
-            .style(components::ButtonStyle::Outlined)
-            .on_click(theme, cx, move |this, _, _, cx| {
-                if let Some(draft) = this.branch_status.as_mut() {
-                    draft.requested_key = None;
-                }
-                this.store.dispatch(Msg::RefreshBranches { repo_id });
-                this.store.dispatch(Msg::RefreshRemoteBranches { repo_id });
-                this.store.dispatch(Msg::LoadWorktrees { repo_id });
-                super::sync(this, repo_id);
-                cx.notify();
-            })
-            .debug_selector(|| "branch_status_refresh".to_string()),
-        )
+        .child(refresh_button(this, repo_id, language, cx))
         .child(
             components::Button::new("branch_status_close", language.text("Close", "關閉"))
                 .style(components::ButtonStyle::Outlined)
                 .on_click(theme, cx, |this, _, _, cx| this.close(cx))
                 .debug_selector(|| "branch_status_close".to_string()),
         )
+}
+
+fn refresh_button(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    language: Language,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> impl IntoElement {
+    let theme = this.theme;
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    components::Button::new(
+        "branch_status_refresh",
+        language.text("Refresh", "重新整理"),
+    )
+    .style(components::ButtonStyle::Outlined)
+    .start_slot(icons::svg_icon(
+        "icons/refresh.svg",
+        theme.colors.foreground.secondary,
+        scaled_px(12.0),
+    ))
+    .on_click(theme, cx, move |this, _, _, cx| {
+        if let Some(draft) = this.branch_status.as_mut() {
+            draft.requested_key = None;
+            draft.requested_commits = None;
+        }
+        this.store.dispatch(Msg::RefreshBranches { repo_id });
+        this.store.dispatch(Msg::RefreshRemoteBranches { repo_id });
+        this.store.dispatch(Msg::LoadWorktrees { repo_id });
+        this.store.dispatch(Msg::LoadRefMetadata { repo_id });
+        super::sync(this, repo_id, cx);
+        cx.notify();
+    })
+    .debug_selector(|| "branch_status_refresh".to_string())
 }
 
 fn base_button(
@@ -197,10 +272,16 @@ fn base_warning(
     };
     Some(
         div()
-            .text_size(theme.ui_text(12.0))
             .flex()
             .items_center()
             .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(theme.colors.status.warning.background)
+            .border_1()
+            .border_color(theme.colors.status.warning.border)
+            .text_size(theme.ui_text(11.0))
             .text_color(theme.colors.status.warning.foreground)
             .child(icons::svg_icon(
                 "icons/warning.svg",
@@ -211,12 +292,83 @@ fn base_warning(
     )
 }
 
-fn chips(
+fn toolbar(
     this: &WorktreeFinishView,
+    repo_id: RepoId,
     measured: &Measured,
     cx: &mut gpui::Context<WorktreeFinishView>,
 ) -> gpui::Div {
     let theme = this.theme;
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_1p5()
+        .bg(theme.colors.surface.canvas)
+        .border_b_1()
+        .border_color(theme.colors.stroke.default)
+        .child(search_field(this, repo_id, cx))
+        .child(chips_row(this, repo_id, measured, cx))
+}
+
+fn search_field(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = this.theme;
+    let language = Language::current(cx);
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    let has_query = !this
+        .branch_status_filter_input
+        .read(cx)
+        .text()
+        .trim()
+        .is_empty();
+    div()
+        .id("branch_status_search")
+        .debug_selector(|| "branch_status_search".to_string())
+        .flex()
+        .items_center()
+        .gap_1()
+        .w(scaled_px(220.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(this.branch_status_filter_input.clone()),
+        )
+        .when(has_query, |box_div| {
+            box_div.child(
+                components::Button::new("branch_status_search_clear", "")
+                    .style(components::ButtonStyle::Subtle)
+                    .start_slot(icons::svg_icon(
+                        "icons/repo_tab_close.svg",
+                        theme.colors.foreground.secondary,
+                        scaled_px(12.0),
+                    ))
+                    .on_click(theme, cx, move |this, _, window, cx| {
+                        this.branch_status_filter_input
+                            .update(cx, |input, cx| input.set_text(String::new(), cx));
+                        super::reconcile_selected_branch(this, repo_id, cx);
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    })
+                    .gitcomet_tooltip(theme, language.text("Clear filter", "清除搜尋").into())
+                    .debug_selector(|| "branch_status_search_clear".to_string()),
+            )
+        })
+}
+
+fn chips_row(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    measured: &Measured,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Div {
     let language = Language::current(cx);
     let current = this.branch_status.as_ref().and_then(|draft| draft.filter);
     let all = std::iter::once((None, language.text("All", "全部"), measured.statuses.len()));
@@ -227,23 +379,105 @@ fn chips(
             model::count_by_state(&measured.statuses, state),
         )
     });
-    let mut row = div().flex().flex_wrap().gap_1().px_2().pb_1();
+    let mut row = div().flex().flex_wrap().items_center().gap_1().flex_1();
     for (filter, label, count) in all.chain(states) {
-        let id = format!("branch_status_filter_{filter:?}");
-        row = row.child(
-            components::Button::new(SharedString::from(id.clone()), format!("{label} {count}"))
-                .style(components::ButtonStyle::Subtle)
-                .selected(current == filter)
-                .on_click(theme, cx, move |this, _, _, cx| {
-                    if let Some(draft) = this.branch_status.as_mut() {
-                        draft.filter = filter;
-                    }
-                    cx.notify();
-                })
-                .debug_selector(move || id.clone()),
-        );
+        row = row.child(filter_chip(
+            this,
+            repo_id,
+            filter,
+            label,
+            count,
+            current == filter,
+            cx,
+        ));
     }
     row
+}
+
+fn filter_chip(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    filter: Option<BranchBaseState>,
+    label: &'static str,
+    count: usize,
+    selected: bool,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = this.theme;
+    let id = format!("branch_status_filter_{filter:?}");
+    let debug_id = id.clone();
+    let count_bg = crate::theme::with_alpha(
+        theme.colors.foreground.secondary,
+        if theme.is_dark { 0.16 } else { 0.12 },
+    );
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || debug_id.clone())
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .border_1()
+        .border_color(if selected {
+            theme.colors.interaction.selected_indicator
+        } else {
+            theme.colors.stroke.subtle
+        })
+        .when(count == 0 && !selected, |d| d.opacity(0.5))
+        .control_interaction(
+            controls::InteractionStyle::new(theme).resting_background(theme.colors.surface.panel),
+            controls::InteractionState::default()
+                .selected(selected, theme.colors.interaction.selected_background),
+        )
+        .on_activate(
+            false,
+            controls::ControlActivation::Composite,
+            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                if let Some(draft) = this.branch_status.as_mut() {
+                    draft.filter = filter;
+                }
+                super::reconcile_selected_branch(this, repo_id, cx);
+                cx.notify();
+            }),
+        )
+        .when_some(filter, |d, state| {
+            d.child(
+                div()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(rows::state_color(theme, state)),
+            )
+        })
+        .child(
+            div()
+                .text_size(theme.ui_text(11.5))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    theme.colors.interaction.selected_foreground
+                } else {
+                    theme.colors.foreground.secondary
+                })
+                .child(label),
+        )
+        .child(
+            div()
+                .px_1p5()
+                .rounded_full()
+                .bg(count_bg)
+                .text_size(theme.ui_text(10.5))
+                .text_color(if selected {
+                    theme.colors.interaction.selected_foreground
+                } else {
+                    theme.colors.foreground.secondary
+                })
+                .child(count.to_string()),
+        )
 }
 
 fn placeholder(
@@ -271,13 +505,12 @@ fn placeholder(
     };
     div()
         .flex_1()
-        .p_2()
-        .border_t_1()
-        .border_color(theme.colors.stroke.default)
-        .text_size(theme.ui_text(12.0))
-        .text_color(theme.colors.foreground.secondary)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
         .debug_selector(|| "branch_status_placeholder".to_string())
-        .child(text)
+        .child(components::empty_state_message(theme, text))
 }
 
 fn footer(
@@ -294,38 +527,42 @@ fn footer(
         .branch_status
         .as_ref()
         .is_some_and(|draft| draft.confirm_open);
-    if confirm_open && count > 0 {
-        let names: Vec<String> = batch
-            .map(|batch| batch.branches.into_iter().map(|(name, _)| name).collect())
-            .unwrap_or_default();
-        return confirmation(this, repo_id, &names, cx);
+    if confirm_open
+        && count > 0
+        && let Some(batch) = batch.as_ref()
+    {
+        return super::confirm::confirmation(this, repo_id, batch, cx);
     }
-    let info = if count == 0 {
-        language
-            .text(
-                "Only branches the base fully contains can be checked.",
-                "只有「與基準相同」「已完全併入」的分支可以勾選。",
+    let deletable: Vec<String> = measured
+        .zip(model::repo_by_id(&this.state, repo_id))
+        .map(|(measured, repo)| {
+            model::deletable_names(
+                &this.state,
+                repo,
+                &measured.base.refname,
+                &measured.statuses,
             )
-            .to_owned()
-    } else {
-        match language {
-            Language::English => format!("{count} branch(es) checked"),
-            Language::TraditionalChinese => format!("已勾選 {count} 個分支"),
-        }
-    };
+        })
+        .unwrap_or_default();
+    let deletable_count = deletable.len();
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1()
-        .child(
-            div()
-                .flex_1()
-                .text_size(theme.ui_text(12.0))
-                .text_color(theme.colors.foreground.secondary)
-                .child(info),
-        )
+        .px_3()
+        .py_2()
+        .bg(theme.colors.surface.raised)
+        .border_t_1()
+        .border_color(theme.colors.stroke.default)
+        .child(unmerged_switch(this, repo_id, language, cx))
+        .child(footer_summary(
+            theme,
+            language,
+            count,
+            rows::allow_unmerged(this),
+        ))
+        .child(div().flex_1())
         .child(
             components::Button::new("branch_status_clear", language.text("Clear", "取消勾選"))
                 .style(components::ButtonStyle::Outlined)
@@ -337,88 +574,181 @@ fn footer(
                     cx.notify();
                 }),
         )
-        .child(
-            components::Button::new(
-                "branch_status_delete",
-                language.text("Delete checked…", "刪除已勾選…"),
-            )
-            .style(components::ButtonStyle::Danger)
-            .disabled(count == 0)
-            .on_click(theme, cx, |this, _, _, cx| {
-                if let Some(draft) = this.branch_status.as_mut() {
-                    draft.confirm_open = true;
-                }
-                cx.notify();
-            })
-            .debug_selector(|| "branch_status_delete".to_string()),
+        .child(clean_contained_button(
+            theme,
+            language,
+            deletable,
+            deletable_count,
+            cx,
+        ))
+        .child(delete_checked_button(theme, language, count, cx))
+}
+
+/// Off by default: only then does every checkable branch lose nothing.
+fn unmerged_switch(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    language: Language,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> impl IntoElement {
+    let theme = this.theme;
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    let on = rows::allow_unmerged(this);
+    let knob = div()
+        .size(scaled_px(13.0))
+        .rounded_full()
+        .bg(theme.colors.foreground.emphasis);
+    let track = div()
+        .w(scaled_px(30.0))
+        .h(scaled_px(17.0))
+        .p(px(2.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .when(on, |d| {
+            d.justify_end().bg(theme.colors.status.warning.foreground)
+        })
+        .when(!on, |d| d.justify_start().bg(theme.colors.stroke.default))
+        .child(knob);
+    div()
+        .id("branch_status_allow_unmerged")
+        .debug_selector(|| "branch_status_allow_unmerged".to_string())
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .cursor_pointer()
+        .text_size(theme.ui_text(12.0))
+        .text_color(if on {
+            theme.colors.status.warning.foreground
+        } else {
+            theme.colors.foreground.secondary
+        })
+        .child(track)
+        .child(language.text("Allow unmerged", "允許勾選未併入分支"))
+        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            super::set_allow_unmerged(this, repo_id, !on);
+            cx.notify();
+        }))
+        .gitcomet_tooltip(
+            theme,
+            language
+                .text(
+                    "Also lets likely squash-merged, ahead-only and diverged branches be checked. Their commits missing from the base are deleted with them.",
+                    "也可勾選「疑似 squash 併入」「只領先」「分歧」的分支。這些分支上基準沒有的提交會一起刪除。",
+                )
+                .into(),
         )
 }
 
-fn confirmation(
-    this: &WorktreeFinishView,
-    repo_id: RepoId,
-    names: &[String],
-    cx: &mut gpui::Context<WorktreeFinishView>,
+fn footer_summary(
+    theme: AppTheme,
+    language: Language,
+    checked_count: usize,
+    allow_unmerged: bool,
 ) -> gpui::Div {
-    let theme = this.theme;
-    let language = Language::current(cx);
-    let count = names.len();
-    let list = gitcomet_state::name_summary::elide_names(names, ", ");
-    let base = match super::current_base(this, repo_id) {
-        Some(BaseChoice::Ready(base)) => base.label,
-        _ => String::new(),
-    };
-    let question = match language {
-        Language::English => {
-            format!("Delete {count} local branch(es) contained in {base}: {list}?")
+    let text = if checked_count > 0 {
+        match language {
+            Language::English => format!("{checked_count} selected"),
+            Language::TraditionalChinese => format!("已勾選 {checked_count} 個分支"),
         }
-        Language::TraditionalChinese => {
-            format!("要刪除 {count} 個已在 {base} 內的本機分支嗎？{list}")
-        }
+    } else if allow_unmerged {
+        language
+            .text(
+                "Unmerged branches can be checked.",
+                "未併入分支已開放勾選。",
+            )
+            .to_owned()
+    } else {
+        language
+            .text(
+                "Only contained branches can be checked.",
+                "僅「與基準相同」「已完全併入」可勾選。",
+            )
+            .to_owned()
     };
     div()
-        .debug_selector(|| "branch_status_confirm".to_string())
+        .text_size(theme.ui_text(11.5))
+        .text_color(if checked_count > 0 {
+            theme.colors.foreground.primary
+        } else {
+            theme.colors.foreground.secondary
+        })
+        .child(text)
+}
+
+fn clean_contained_button(
+    theme: AppTheme,
+    language: Language,
+    deletable: Vec<String>,
+    deletable_count: usize,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Stateful<gpui::Div> {
+    let disabled = deletable_count == 0;
+    let label = match language {
+        Language::English => format!("Clean all contained ({deletable_count})…"),
+        Language::TraditionalChinese => format!("清理全部已併入（{deletable_count}）…"),
+    };
+    div()
+        .id("branch_status_delete_all")
+        .debug_selector(|| "branch_status_delete_all".to_string())
+        .h(components::control_height(ui_scale::UiScale::current(cx)))
+        .px_2p5()
         .flex()
-        .flex_col()
-        .gap_1()
-        .px_2()
-        .py_2()
-        .bg(theme.colors.surface.raised)
-        .child(div().text_size(theme.ui_text(12.0)).child(question))
-        .child(
-            div()
-                .text_size(theme.ui_text(11.0))
-                .text_color(theme.colors.foreground.secondary)
-                .child(language.text(
-                    "Each branch is checked again first: it must still be at the measured commit and contained in the base. Branches that changed are skipped. Remote branches are not touched.",
-                    "刪除前會逐筆重新核對：分支仍在檢視時的提交，且仍在基準內。有變動的分支會跳過。遠端分支不受影響。",
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    components::Button::new("branch_status_confirm_cancel", language.text("Cancel", "取消"))
-                        .style(components::ButtonStyle::Outlined)
-                        .on_click(theme, cx, |this, _, _, cx| {
-                            if let Some(draft) = this.branch_status.as_mut() {
-                                draft.confirm_open = false;
-                            }
-                            cx.notify();
-                        }),
+        .items_center()
+        .justify_center()
+        .rounded(px(theme.radii.control))
+        .border_1()
+        .border_color(theme.colors.status.danger.border)
+        .bg(theme.colors.status.danger.background)
+        .text_size(theme.ui_text(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.colors.status.danger.foreground)
+        .when(disabled, |d| d.opacity(0.42))
+        .when(!disabled, |d| {
+            d.cursor_pointer().on_click(cx.listener(
+                move |this, _: &gpui::ClickEvent, _, cx| {
+                    if let Some(draft) = this.branch_status.as_mut() {
+                        draft.checked = deletable.iter().cloned().collect();
+                        draft.confirm_open = true;
+                    }
+                    cx.notify();
+                },
+            ))
+        })
+        .gitcomet_tooltip(
+            theme,
+            language
+                .text(
+                    "Check every branch that is the same as or fully contained in the base, then open the confirmation card.",
+                    "勾選所有「與基準相同」「已完全併入」且可刪除的分支，並直接開啟確認卡。",
                 )
-                .child(
-                    components::Button::new("branch_status_confirm_go", language.text("Delete", "確認刪除"))
-                        .style(components::ButtonStyle::Danger)
-                        .on_click(theme, cx, move |this, _, _, cx| {
-                            super::delete_checked(this, repo_id);
-                            cx.notify();
-                        })
-                        .debug_selector(|| "branch_status_confirm_go".to_string()),
-                ),
+                .into(),
         )
+        .child(label)
+}
+
+fn delete_checked_button(
+    theme: AppTheme,
+    language: Language,
+    count: usize,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Stateful<gpui::Div> {
+    let label = match (language, count) {
+        (Language::English, 0) => "Delete checked…".to_owned(),
+        (Language::English, _) => format!("Delete checked ({count})…"),
+        (Language::TraditionalChinese, 0) => "刪除已勾選…".to_owned(),
+        (Language::TraditionalChinese, _) => format!("刪除已勾選（{count}）…"),
+    };
+    components::Button::new("branch_status_delete", label)
+        .style(components::ButtonStyle::Danger)
+        .disabled(count == 0)
+        .on_click(theme, cx, |this, _, _, cx| {
+            if let Some(draft) = this.branch_status.as_mut() {
+                draft.confirm_open = true;
+            }
+            cx.notify();
+        })
+        .debug_selector(|| "branch_status_delete".to_string())
 }
 
 fn base_menu(

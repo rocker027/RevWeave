@@ -998,6 +998,21 @@ pub(super) fn schedule_effect(
         } => repo_actions::schedule_delete_branches_contained_in(
             executor, repos, msg_tx, repo_id, base_ref, branches,
         ),
+        Effect::LoadBranchCommits {
+            repo_id,
+            base_tip,
+            tip,
+            generation,
+            cancellation,
+        } => repo_actions::schedule_load_branch_commits(
+            executor,
+            repos,
+            msg_tx,
+            repo_id,
+            (base_tip, tip),
+            generation,
+            cancellation,
+        ),
         Effect::LoadBranchStatus {
             repo_id,
             base_tip,

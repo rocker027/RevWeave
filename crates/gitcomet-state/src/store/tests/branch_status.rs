@@ -148,9 +148,17 @@ fn an_empty_delete_request_does_nothing() {
 fn deletion_forwards_the_measured_tips_and_base_unchanged() {
     let repo_id = RepoId(1);
     let (mut repos, mut state) = open_repo(repo_id);
+    let measured = |name: &str, tip, allow_unmerged, worktree: Option<&str>| {
+        gitcomet_core::branch_status::MeasuredBranchDeletion {
+            name: name.to_owned(),
+            tip,
+            allow_unmerged,
+            worktree: worktree.map(std::path::PathBuf::from),
+        }
+    };
     let branches = vec![
-        ("topic".to_owned(), commit('b')),
-        ("old".to_owned(), commit('d')),
+        measured("topic", commit('b'), false, None),
+        measured("old", commit('d'), true, Some("/w/old")),
     ];
 
     let effects = reduce(
@@ -197,4 +205,59 @@ fn refresh_retries_failed_remote_tracking_refs_without_fetching() {
         )]
     ));
     assert!(state.repos[0].remote_branches.is_loading());
+}
+
+fn load_commits(repo_id: RepoId, tip: CommitId, cancellation: CancellationToken) -> Msg {
+    Msg::LoadBranchCommits {
+        repo_id,
+        base_tip: commit('a'),
+        tip,
+        cancellation,
+    }
+}
+
+fn commits_loaded(repo_id: RepoId, generation: u64) -> Msg {
+    Msg::Internal(crate::msg::InternalMsg::BranchCommitsLoaded {
+        repo_id,
+        generation,
+        result: Ok(gitcomet_core::branch_status::BranchUniqueCommits {
+            merge_base: Some(commit('a')),
+            commits: Vec::new(),
+        }),
+    })
+}
+
+#[test]
+fn selecting_another_branch_cancels_the_previous_commit_listing() {
+    let repo_id = RepoId(1);
+    let (mut repos, mut state) = open_repo(repo_id);
+    let ids = AtomicU64::new(1);
+    let old_token = CancellationToken::new();
+
+    let first = reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        load_commits(repo_id, commit('b'), old_token.clone()),
+    );
+    reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        load_commits(repo_id, commit('c'), CancellationToken::new()),
+    );
+
+    assert!(matches!(
+        first.as_slice(),
+        [Effect::LoadBranchCommits { generation: 1, .. }]
+    ));
+    assert!(old_token.is_cancelled());
+    reduce(&mut repos, &ids, &mut state, commits_loaded(repo_id, 1));
+    let slot = state.repos[0].branch_commits.as_ref().unwrap();
+    assert_eq!(slot.tip, commit('c'));
+    assert!(slot.result.is_loading());
+
+    reduce(&mut repos, &ids, &mut state, commits_loaded(repo_id, 2));
+    let slot = state.repos[0].branch_commits.as_ref().unwrap();
+    assert!(slot.result.ready().is_some());
 }

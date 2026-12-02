@@ -1,10 +1,12 @@
 //! What the branch status view shows, derived from repository state alone so
 //! every rule can be tested without a window.
 
-use gitcomet_core::branch_status::{BranchBaseState, BranchBaseStatus};
-use gitcomet_core::domain::CommitId;
+use gitcomet_core::branch_status::{BranchBaseState, BranchBaseStatus, MeasuredBranchDeletion};
+use gitcomet_core::domain::{CommitId, UpstreamDivergence};
 use gitcomet_state::model::{AppState, RepoId, RepoState};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 
 /// Tried in order when the repository has no saved base.
 const DEFAULT_BASES: [&str; 5] = [
@@ -128,17 +130,22 @@ pub(in crate::view) enum RowLock {
 }
 
 /// Why a branch cannot be checked for deletion, regardless of its state.
+/// A branch held by a worktree this view can remove stays checkable; the
+/// confirmation asks whether to remove that worktree too.
 pub(in crate::view) fn row_lock(
     state: &AppState,
     repo: &RepoState,
     base_refname: &str,
-    name: &str,
+    status: &BranchBaseStatus,
 ) -> Option<RowLock> {
+    let name = status.name.as_str();
     if base_refname.strip_prefix("refs/heads/") == Some(name) {
         Some(RowLock::Base)
     } else if repo.head_branch.ready().is_none_or(|head| head == name) {
         Some(RowLock::Head)
-    } else if holding_worktree(repo, name).is_some() {
+    } else if holding_worktree(repo, name).is_some()
+        && removable_worktree(state, repo, status).is_none()
+    {
         Some(RowLock::Worktree)
     } else if PROTECTED_BRANCHES.contains(&name) {
         Some(RowLock::Protected)
@@ -162,13 +169,43 @@ pub(in crate::view) fn holding_worktree<'a>(
         .map(|tree| tree.path.as_path())
 }
 
+/// The one linked worktree holding the branch, when it may be removed with
+/// it: Git lists the primary worktree first, and this checkout, a detached
+/// or moved worktree, or one open in a tab is never removed from here.
+pub(in crate::view) fn removable_worktree<'a>(
+    state: &AppState,
+    repo: &'a RepoState,
+    status: &BranchBaseStatus,
+) -> Option<&'a std::path::Path> {
+    let worktrees = repo.worktrees.ready()?;
+    let mut holding = worktrees
+        .iter()
+        .enumerate()
+        .filter(|(_, tree)| !tree.bare && tree.branch.as_deref() == Some(status.name.as_str()));
+    let (index, tree) = holding.next()?;
+    let open_in_tab = state
+        .repos
+        .iter()
+        .any(|open| open.spec.workdir == tree.path);
+    (holding.next().is_none()
+        && index != 0
+        && !tree.detached
+        && !open_in_tab
+        && tree.head.as_ref() == Some(&status.tip))
+    .then_some(tree.path.as_path())
+}
+
+/// Contained branches are always offered; the others only while the user
+/// has turned on deleting unmerged branches.
 pub(in crate::view) fn can_check(
     state: &AppState,
     repo: &RepoState,
     base_refname: &str,
     status: &BranchBaseStatus,
+    allow_unmerged: bool,
 ) -> bool {
-    status.state().is_contained() && row_lock(state, repo, base_refname, &status.name).is_none()
+    (allow_unmerged || status.state().is_contained())
+        && row_lock(state, repo, base_refname, status).is_none()
 }
 
 /// Commits on the branch that its upstream does not have yet.
@@ -191,19 +228,149 @@ pub(in crate::view) fn count_by_state(
 }
 
 /// The checked branches that are still deletable, with the tips measured.
+/// Only a branch not contained in the base skips the containment re-check.
 pub(in crate::view) fn deletion_batch(
     app: &AppState,
     repo: &RepoState,
     base_refname: &str,
     statuses: &[BranchBaseStatus],
     checked: &std::collections::BTreeSet<String>,
-) -> Vec<(String, CommitId)> {
+    allow_unmerged: bool,
+) -> Vec<MeasuredBranchDeletion> {
     statuses
         .iter()
         .filter(|status| checked.contains(&status.name))
-        .filter(|status| can_check(app, repo, base_refname, status))
-        .map(|status| (status.name.clone(), status.tip.clone()))
+        .filter(|status| can_check(app, repo, base_refname, status, allow_unmerged))
+        .map(|status| MeasuredBranchDeletion {
+            name: status.name.clone(),
+            tip: status.tip.clone(),
+            allow_unmerged: !status.state().is_contained(),
+            worktree: removable_worktree(app, repo, status).map(std::path::Path::to_path_buf),
+        })
         .collect()
+}
+
+/// Every contained branch that may be checked for deletion.
+pub(in crate::view) fn deletable_names(
+    app: &AppState,
+    repo: &RepoState,
+    base_refname: &str,
+    statuses: &[BranchBaseStatus],
+) -> Vec<String> {
+    statuses
+        .iter()
+        .filter(|status| can_check(app, repo, base_refname, status, false))
+        .map(|status| status.name.clone())
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::view) enum GroupCheckState {
+    Unchecked,
+    Partial,
+    Checked,
+}
+
+pub(in crate::view) fn group_check_state(
+    checkable: &[String],
+    checked: &BTreeSet<String>,
+) -> GroupCheckState {
+    if checkable.is_empty() {
+        return GroupCheckState::Unchecked;
+    }
+    let count = checkable
+        .iter()
+        .filter(|name| checked.contains(*name))
+        .count();
+    if count == 0 {
+        GroupCheckState::Unchecked
+    } else if count == checkable.len() {
+        GroupCheckState::Checked
+    } else {
+        GroupCheckState::Partial
+    }
+}
+
+pub(in crate::view) fn matches_query(name: &str, query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    name.to_lowercase().contains(&trimmed.to_lowercase())
+}
+
+pub(in crate::view) fn visible_names<'a>(
+    statuses: &'a [BranchBaseStatus],
+    filter: Option<BranchBaseState>,
+    query: &str,
+    collapsed: &BTreeSet<BranchBaseState>,
+) -> Vec<&'a str> {
+    let mut visible = Vec::new();
+    for state in BranchBaseState::ALL {
+        if filter.is_some_and(|active| active != state) || collapsed.contains(&state) {
+            continue;
+        }
+        for status in statuses {
+            if status.state() == state && matches_query(&status.name, query) {
+                visible.push(status.name.as_str());
+            }
+        }
+    }
+    visible
+}
+
+pub(in crate::view) fn step_selection(
+    visible: &[&str],
+    current: Option<&str>,
+    forward: bool,
+) -> Option<String> {
+    if visible.is_empty() {
+        return None;
+    }
+    let next_index = match current.and_then(|name| visible.iter().position(|item| *item == name)) {
+        Some(index) if forward => (index + 1).min(visible.len() - 1),
+        Some(index) => index.saturating_sub(1),
+        None if forward => 0,
+        None => visible.len() - 1,
+    };
+    Some(visible[next_index].to_owned())
+}
+
+pub(in crate::view) fn upstream_info(
+    repo: &RepoState,
+    name: &str,
+) -> Option<(String, Option<UpstreamDivergence>)> {
+    let branch = repo
+        .branches
+        .ready()?
+        .iter()
+        .find(|branch| branch.name == name)?;
+    let upstream = branch.upstream.as_ref()?;
+    Some((
+        format!("{}/{}", upstream.remote, upstream.branch),
+        branch.divergence,
+    ))
+}
+
+pub(in crate::view) fn finishable_worktree(
+    state: &AppState,
+    repo: &RepoState,
+    base_refname: &str,
+    status: &BranchBaseStatus,
+) -> Option<PathBuf> {
+    if !matches!(
+        status.state(),
+        BranchBaseState::Ahead | BranchBaseState::Diverged
+    ) {
+        return None;
+    }
+    if matches!(
+        row_lock(state, repo, base_refname, status),
+        Some(RowLock::Base | RowLock::Finishing)
+    ) {
+        return None;
+    }
+    holding_worktree(repo, &status.name).map(std::path::Path::to_path_buf)
 }
 
 #[cfg(test)]

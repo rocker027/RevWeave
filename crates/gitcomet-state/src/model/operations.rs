@@ -292,6 +292,17 @@ pub struct BranchStatusRequest {
     pub branches: Vec<(String, gitcomet_core::domain::CommitId)>,
 }
 
+/// The commits one branch has that the base lacks. A newer request cancels
+/// the older one; a result is kept only for its own generation.
+#[derive(Clone, Debug)]
+pub struct BranchCommitsState {
+    pub base_tip: gitcomet_core::domain::CommitId,
+    pub tip: gitcomet_core::domain::CommitId,
+    pub generation: u64,
+    pub cancellation: gitcomet_core::services::CancellationToken,
+    pub result: Loadable<Arc<gitcomet_core::branch_status::BranchUniqueCommits>>,
+}
+
 /// One measurement of the local branches against a base. A newer request
 /// cancels the older one; a result is kept only for its own generation.
 #[derive(Clone, Debug)]

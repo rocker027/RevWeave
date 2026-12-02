@@ -334,7 +334,7 @@ pub enum Effect {
     DeleteBranchesContainedIn {
         repo_id: RepoId,
         base_ref: String,
-        branches: Vec<(String, CommitId)>,
+        branches: Vec<gitcomet_core::branch_status::MeasuredBranchDeletion>,
     },
     CloneRepo {
         url: String,
@@ -379,6 +379,13 @@ pub enum Effect {
         request: gitcomet_core::tag_push::TagPushRequest,
         cancellation: gitcomet_core::services::CancellationToken,
         generation: u64,
+    },
+    LoadBranchCommits {
+        repo_id: RepoId,
+        base_tip: CommitId,
+        tip: CommitId,
+        generation: u64,
+        cancellation: gitcomet_core::services::CancellationToken,
     },
     LoadBranchStatus {
         repo_id: RepoId,
@@ -503,6 +510,7 @@ impl Effect {
             | Self::Commit { .. }
             | Self::PreviewTagPush { .. }
             | Self::LoadBranchStatus { .. }
+            | Self::LoadBranchCommits { .. }
             | Self::LoadInteractiveRebaseSetup { .. }
             | Self::LoadInteractiveCherryPickMessages { .. }
             | Self::Stash { .. }

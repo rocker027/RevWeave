@@ -659,6 +659,17 @@ pub(super) fn send_unavailable_git_effect_result(
         | Effect::DeleteBranchesContainedIn { repo_id, .. } => {
             send_repo_action_unavailable(repo_id, RepoActionKind::DeleteBranches, runtime, &send)
         }
+        Effect::LoadBranchCommits {
+            repo_id,
+            generation,
+            ..
+        } => send(Msg::Internal(
+            crate::msg::InternalMsg::BranchCommitsLoaded {
+                repo_id,
+                generation,
+                result: Err(git_unavailable_error(runtime)),
+            },
+        )),
         Effect::LoadBranchStatus {
             repo_id,
             generation,

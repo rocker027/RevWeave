@@ -135,6 +135,11 @@ pub(super) fn reduce(
             generation,
             result,
         } => loads::tag_push_preview_loaded(state, repo_id, mode, generation, result),
+        InternalMsg::BranchCommitsLoaded {
+            repo_id,
+            generation,
+            result,
+        } => loads::branch_commits_loaded(state, repo_id, generation, result),
         InternalMsg::BranchStatusLoaded {
             repo_id,
             generation,

@@ -273,6 +273,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::LoadRecentCommitMessages { .. }
             | Msg::PreviewTagPush { .. }
             | Msg::LoadBranchStatus { .. }
+            | Msg::LoadBranchCommits { .. }
             | Msg::LoadHoverCommitMessage { .. }
             | Msg::ResolveCommitLookup { .. }
             | Msg::RetryFileHistory { .. }
@@ -1037,10 +1038,13 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
         Msg::DeleteBranchesContainedIn {
             repo_id, branches, ..
         } => {
-            if branches
-                .iter()
-                .any(|(name, _)| state.worktree_finish_protects_branch(*repo_id, name))
-            {
+            if branches.iter().any(|branch| {
+                state.worktree_finish_protects_branch(*repo_id, &branch.name)
+                    || branch
+                        .worktree
+                        .as_deref()
+                        .is_some_and(|path| state.worktree_finish_protects_worktree(*repo_id, path))
+            }) {
                 return Some(*repo_id);
             }
             state
@@ -2365,6 +2369,12 @@ fn reduce_inner(
             request,
             cancellation,
         } => loads::preview_tag_push(state, repo_id, request, cancellation),
+        Msg::LoadBranchCommits {
+            repo_id,
+            base_tip,
+            tip,
+            cancellation,
+        } => loads::load_branch_commits(state, repo_id, base_tip, tip, cancellation),
         Msg::LoadBranchStatus {
             repo_id,
             base_ref,

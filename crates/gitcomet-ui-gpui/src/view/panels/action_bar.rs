@@ -1631,6 +1631,38 @@ impl BarItemOwner for ActionBarView {
                 language.text("Finish worktrees…", "收尾工作樹…").into(),
             );
 
+            let branch_status_caption = language.text("Branches", "分支狀況");
+            let branch_status_button = git_button(
+                "toolbar_branch_status",
+                branch_status_caption,
+                action_label(branch_status_caption),
+            )
+            .start_slot(icon("icons/branch_status.svg", icon_primary))
+            .style(components::ButtonStyle::Subtle)
+            .disabled(repo_id.is_none())
+            .on_click(theme, cx, move |this, _e, window, cx| {
+                if let Some(repo_id) = this.active_repo_id() {
+                    this.open_popover_centered(
+                        PopoverKind::worktree(
+                            repo_id,
+                            crate::view::WorktreePopoverKind::BranchStatus,
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .debug_selector(|| "toolbar_branch_status".to_string())
+            .gitcomet_tooltip(
+                theme,
+                language
+                    .text(
+                        "Branch status: compare local branches with a base",
+                        "分支狀況：比較本機分支與基準",
+                    )
+                    .into(),
+            );
+
             div()
                 .flex()
                 .items_center()
@@ -1638,6 +1670,7 @@ impl BarItemOwner for ActionBarView {
                 .child(stash_button)
                 .child(restore_buttons)
                 .child(finish_button)
+                .child(branch_status_button)
         }
         .flex_none()
         .debug_selector(|| "stash".to_string());

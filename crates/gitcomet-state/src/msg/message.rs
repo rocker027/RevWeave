@@ -971,12 +971,21 @@ pub enum Msg {
         names: Vec<String>,
         force: bool,
     },
-    /// Deletes each `(name, tip)` from a branch status measurement only while
-    /// the branch is unchanged and still contained in `base_ref`.
+    /// Deletes each branch from a branch status measurement only while it is
+    /// unchanged and, unless it allows unmerged commits, still contained in
+    /// `base_ref`. A listed worktree is removed (never forced) first.
     DeleteBranchesContainedIn {
         repo_id: RepoId,
         base_ref: String,
-        branches: Vec<(String, CommitId)>,
+        branches: Vec<gitcomet_core::branch_status::MeasuredBranchDeletion>,
+    },
+    /// Lists the commits `tip` has that `base_tip` lacks, superseding any
+    /// earlier request.
+    LoadBranchCommits {
+        repo_id: RepoId,
+        base_tip: CommitId,
+        tip: CommitId,
+        cancellation: gitcomet_core::services::CancellationToken,
     },
     /// Measures `branches` against `base_tip`, superseding any earlier request.
     LoadBranchStatus {
@@ -1571,6 +1580,11 @@ pub enum InternalMsg {
         mode: gitcomet_core::tag_push::TagPushMode,
         generation: u64,
         result: gitcomet_core::services::Result<gitcomet_core::tag_push::TagPushPreview>,
+    },
+    BranchCommitsLoaded {
+        repo_id: RepoId,
+        generation: u64,
+        result: gitcomet_core::services::Result<gitcomet_core::branch_status::BranchUniqueCommits>,
     },
     BranchStatusLoaded {
         repo_id: RepoId,

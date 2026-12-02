@@ -3714,16 +3714,17 @@ fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and
         Msg::DeleteBranchesContainedIn {
             repo_id: view_id,
             base_ref: "refs/heads/view".to_string(),
-            branches: vec![
-                (
-                    "unrelated".to_string(),
-                    cid(&git_stdout(&main, &["rev-parse", "HEAD"])),
-                ),
-                (
-                    "feat".to_string(),
-                    cid(&git_stdout(&main, &["rev-parse", "HEAD"])),
-                ),
-            ],
+            branches: ["unrelated", "feat"]
+                .into_iter()
+                .map(
+                    |name| gitcomet_core::branch_status::MeasuredBranchDeletion {
+                        name: name.to_string(),
+                        tip: cid(&git_stdout(&main, &["rev-parse", "HEAD"])),
+                        allow_unmerged: false,
+                        worktree: None,
+                    },
+                )
+                .collect(),
         },
         Msg::PruneMergedBranches { repo_id: view_id },
         Msg::CheckoutBranch {

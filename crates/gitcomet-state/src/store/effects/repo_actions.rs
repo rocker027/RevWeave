@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 mod branch_status;
 pub(super) use branch_status::{
-    schedule_delete_branches_contained_in, schedule_load_branch_status,
+    schedule_delete_branches_contained_in, schedule_load_branch_commits,
+    schedule_load_branch_status,
 };
 
 use super::super::{RepoId, executor::TaskExecutor, worker_channel::StoreWorkerSender};
