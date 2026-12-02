@@ -2028,7 +2028,7 @@ fn tracking_changed_between_automatic_fetches_reloads_the_count() {
     };
     fetch_when_due();
     assert_eq!(take(), lifetimes);
-    // A fetch run outside GitComet moves origin/main first.
+    // A fetch run outside the app moves origin/main first.
     std::fs::write(source.join("file"), "third").unwrap();
     git(&source, &["commit", "-qam", "third"]);
     git(&clone, &["fetch", "-q"]);

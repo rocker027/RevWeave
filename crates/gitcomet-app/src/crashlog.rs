@@ -116,7 +116,7 @@ fn should_record_runtime_error(target: &str, message: &str) -> bool {
 
     // Some EGL drivers emit this validation message through wgpu's debug
     // callback while the application continues normally. It is not evidence
-    // that GitComet itself failed and can otherwise obscure a later exit's
+    // that the application failed and can otherwise obscure a later exit's
     // actual cause in the recovered report.
     if target == "wgpu_hal::gles::egl"
         && message.contains("eglCreateSyncKHR")
@@ -191,8 +191,8 @@ fn handle_console_ctrl_event(event: u32) -> bool {
 
     retire_active_session();
     // Declining the event here would hand termination to the console's default
-    // handler, which calls `ExitProcess`. That deadlocks in a running GitComet
-    // window — it takes the loader lock before stopping the renderer, executor
+    // handler, which calls `ExitProcess`. That deadlocks while the application
+    // has a window open — it takes the loader lock before stopping the renderer, executor
     // and allocator threads, then runs `DLL_PROCESS_DETACH` for every loaded
     // module — so Ctrl+C would leave the process alive forever. End the process
     // here instead, reporting the status the invoking shell expects for an

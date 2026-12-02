@@ -620,6 +620,7 @@ fn review_commit_and_amend_push_wait_for_running_push() {
             hooks: gitcomet_core::services::GitHooks::Run,
             stage_paths: Vec::new(),
             fixup_target: None,
+            identity: None,
         });
         let result = Ok(gitcomet_core::services::CommitOperationOutcome {
             local_branch: Some("adjusted/main(unlocked)".into()),
@@ -634,6 +635,7 @@ fn review_commit_and_amend_push_wait_for_running_push() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
             repo_id,
             result,
@@ -945,7 +947,7 @@ fn adjusted_branch_takeover_follows_head_not_the_support_snapshot() {
     );
 }
 
-/// Every way GitComet pulls into or pushes from the current branch must avoid
+/// Every action that pulls into or pushes from the current branch must avoid
 /// plain git on an adjusted branch: the ones git-annex has an equivalent for
 /// go through it, the rest are refused with a reason.
 #[test]
@@ -998,6 +1000,7 @@ fn every_pull_and_push_path_on_an_adjusted_branch_avoids_plain_git() {
         hooks: gitcomet_core::services::GitHooks::Run,
         stage_paths: Vec::new(),
         fixup_target: None,
+        identity: None,
     });
     let effects = reduce(
         &mut repos,
@@ -1011,6 +1014,7 @@ fn every_pull_and_push_path_on_an_adjusted_branch_avoids_plain_git() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
             repo_id,
             result: Ok(gitcomet_core::services::CommitOperationOutcome {

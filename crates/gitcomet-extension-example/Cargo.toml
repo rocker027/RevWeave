@@ -1,6 +1,6 @@
 [package]
 name = "gitcomet-extension-example"
-description = "An example product built on unmodified GitComet crates."
+description = "Example product identity and review extension for a Git client."
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true

@@ -4,9 +4,9 @@ use gitcomet_core::auth::StagedGitAuth;
 use gitcomet_core::domain::*;
 use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::{
-    ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry, PullMode, RemoteUrlKind,
-    ResetMode, SafePushAfterCommitContext, SafePushAfterCommitTarget, SubmoduleTrustTarget,
-    WorktreeCheckout,
+    BranchWorktreeCleanup, ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry,
+    PullMode, RemoteUrlKind, ResetMode, SafePushAfterCommitContext, SafePushAfterCommitTarget,
+    SubmoduleTrustTarget, WorktreeCheckout,
 };
 use std::path::PathBuf;
 
@@ -73,6 +73,10 @@ pub enum RepoCommandEffect {
         path: PathBuf,
         checkout: WorktreeCheckout,
         open_after: bool,
+    },
+    CleanupBranchWorktree {
+        repo_id: RepoId,
+        cleanup: BranchWorktreeCleanup,
     },
     RemoveWorktree {
         repo_id: RepoId,
@@ -434,6 +438,7 @@ macro_rules! match_git_auth {
             | RepoCommandEffect::ExportPatch { .. }
             | RepoCommandEffect::ApplyPatch { .. }
             | RepoCommandEffect::AddWorktree { .. }
+            | RepoCommandEffect::CleanupBranchWorktree { .. }
             | RepoCommandEffect::RemoveWorktree { .. }
             | RepoCommandEffect::ForceRemoveWorktree { .. }
             | RepoCommandEffect::CheckSubmoduleAddTrust { .. }
@@ -573,6 +578,9 @@ impl RepoCommandEffect {
                     open_after,
                 }
                 .finished(repo_id, Err(error)),
+            ),
+            RepoCommandEffect::CleanupBranchWorktree { repo_id, cleanup } => Some(
+                RepoCommandKind::CleanupBranchWorktree { cleanup }.finished(repo_id, Err(error)),
             ),
             RepoCommandEffect::RemoveWorktree {
                 repo_id,

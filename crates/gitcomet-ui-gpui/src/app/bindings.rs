@@ -243,6 +243,7 @@ pub(super) fn install_global_diff_shortcut_fallback(cx: &mut App) {
                     // which act on the diff's outlined block from there.
                     || (context.contains("ChangedFiles") && !line_key)
                     || context.contains("ReviewDiff")
+                    || context.contains("WorktreeFinish")
                     || context.contains("Terminal")
                     || context.contains("ContextMenu")
                     || context.contains("PopoverPrompt")

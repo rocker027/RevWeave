@@ -5,7 +5,10 @@ use crate::msg::RepoCommandKind;
 use gitcomet_core::domain::SignatureFormats;
 use gitcomet_core::process::GitRuntimeState;
 use gitcomet_core::remote_url::RemoteUrlPolicy;
-use gitcomet_core::services::{HistoryRefFilter, SafePushAfterCommitContext, SubmoduleTrustTarget};
+use gitcomet_core::services::{
+    BranchWorktreeCleanup, HistoryRefFilter, SafePushAfterCommitContext, SubmoduleTrustTarget,
+    WorktreeBranchDeletion,
+};
 use gitcomet_core::signing_tools::SigningToolsState;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -81,7 +84,7 @@ impl Default for RemoteSettings {
     }
 }
 
-/// How GitComet treats Git LFS and git-annex repositories.
+/// How the app handles Git LFS and git-annex repositories.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LargeFileSettings {
     /// Hide `git-annex` and `synced/*` branches from branch lists.
@@ -432,6 +435,29 @@ impl AppState {
             || self.worktree_finish_protects_repo_head(repo_id)
     }
 
+    /// Finish must allow every worktree and ref selected in a cleanup.
+    pub fn worktree_cleanup_blocked_by_finish(
+        &self,
+        repo_id: RepoId,
+        cleanup: &BranchWorktreeCleanup,
+    ) -> bool {
+        if self.worktree_finish_runs.is_empty() {
+            return false;
+        }
+        let protects_remote = match &cleanup.branches {
+            WorktreeBranchDeletion::LocalAndRemote { upstream, .. } => self
+                .worktree_finish_protects_branch(
+                    repo_id,
+                    &format!("{}/{}", upstream.remote, upstream.branch),
+                ),
+            _ => false,
+        };
+        protects_remote
+            || self.worktree_finish_blocks_workdir_mutation(repo_id)
+            || self.worktree_finish_protects_worktree(repo_id, &cleanup.path)
+            || self.worktree_finish_protects_branch(repo_id, &cleanup.local)
+    }
+
     /// Whether `repo_id` belongs to a repository (`common_dir`) with an active (non-draft)
     /// Worktree Finish run.
     pub fn has_active_worktree_finish_run(&self, repo_id: RepoId) -> bool {
@@ -475,10 +501,32 @@ pub struct FilesystemState {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum BranchExistsPromptOperation {
     CreateBranch,
-    CheckoutRemoteBranch { remote: String, branch: String },
+    CheckoutRemoteBranch {
+        remote: String,
+        branch: String,
+    },
     GraphRemoteBranch(Arc<super::RemoteOverwriteContext>),
+    GraphRemoteNameConflict {
+        remote: String,
+        workdir: PathBuf,
+        remote_tip: gitcomet_core::domain::CommitId,
+    },
     RetryRemoteOverwrite(Arc<super::RemoteOverwriteContext>),
-    RenameBranch { old_name: String },
+    RenameBranch {
+        old_name: String,
+    },
+}
+
+impl BranchExistsPromptOperation {
+    pub fn reviewed_workdir(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::GraphRemoteBranch(context) | Self::RetryRemoteOverwrite(context) => {
+                Some(&context.workdir)
+            }
+            Self::GraphRemoteNameConflict { workdir, .. } => Some(workdir),
+            _ => None,
+        }
+    }
 }
 
 /// A normal push refused a reviewed branch update that may be retried after confirmation.

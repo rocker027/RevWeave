@@ -12,8 +12,9 @@ use gitcomet_core::services::{
     CancellationToken, CommandOutput, GitBackend as _, GitHooks, Result, SequencerState,
 };
 use gitcomet_core::worktree_finish::{
-    FinishOperation, FinishSnapshot, FinishStepCommandOutput, IgnoredFilesFingerprint,
-    IntegrationPreview, TreeId, WorktreeEntryDigest,
+    ConflictOperation, FinishConflictStop, FinishOperation, FinishSnapshot,
+    FinishStepCommandOutput, IgnoredFilesFingerprint, IntegrationPreview, TreeId,
+    WorktreeEntryDigest,
 };
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -144,6 +145,10 @@ impl GixRepo {
             !status_summary.unmerged.is_empty(),
         );
 
+        let conflict_stop = head
+            .as_ref()
+            .and_then(|head| finish_conflict_stop(&git_dir, head, &operation, has_squash_msg));
+
         let conflict_marker_paths = if operation != FinishOperation::None || has_squash_msg {
             let mut paths = scan_conflict_markers(workdir, &status_summary.candidate_marker_paths);
             for (path, id) in &status_summary.staged_marker_blobs {
@@ -190,6 +195,7 @@ impl GixRepo {
             operation,
             has_merge_head,
             has_squash_msg,
+            conflict_stop,
             unmerged: status_summary.unmerged,
             conflict_marker_paths,
             staged_count: status_summary.staged_count,
@@ -1108,6 +1114,73 @@ pub(super) fn refuse_hidden_index_paths(workdir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// MERGE_HEAD is a per-worktree pseudoref, including with reftable. Reject missing,
+/// malformed or multi-head metadata because a finish step merges exactly one source.
+fn finish_conflict_stop(
+    git_dir: &Path,
+    head: &CommitId,
+    operation: &FinishOperation,
+    has_squash_msg: bool,
+) -> Option<FinishConflictStop> {
+    fn read_metadata(path: &Path, limit: u64) -> Option<Vec<u8>> {
+        let size = std::fs::symlink_metadata(path).ok()?;
+        if !size.is_file() || size.len() > limit {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        File::open(path)
+            .ok()?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        ((bytes.len() as u64) <= limit).then_some(bytes)
+    }
+    fn read_oid(path: &Path) -> Option<CommitId> {
+        let bytes = read_metadata(path, 128)?;
+        let oid = gix::ObjectId::from_hex(bytes.trim_ascii()).ok()?;
+        Some(CommitId(oid.to_string().into()))
+    }
+    let operation = match operation {
+        FinishOperation::Merge => ConflictOperation::Merge {
+            source: read_oid(&git_dir.join("MERGE_HEAD"))?,
+        },
+        FinishOperation::Rebase => {
+            let (state_dir, stopped) = if git_dir.join("rebase-merge").is_dir() {
+                (git_dir.join("rebase-merge"), "stopped-sha")
+            } else {
+                (git_dir.join("rebase-apply"), "original-commit")
+            };
+            let name = read_metadata(&state_dir.join("head-name"), 4096)?;
+            ConflictOperation::Rebase {
+                branch_ref: std::str::from_utf8(name.trim_ascii_end()).ok()?.to_owned(),
+                original: read_oid(&state_dir.join("orig-head"))?,
+                onto: read_oid(&state_dir.join("onto"))?,
+                stopped_commit: read_oid(&state_dir.join(stopped))?,
+            }
+        }
+        FinishOperation::SquashMergeConflict | FinishOperation::None if has_squash_msg => {
+            // Squash does not write MERGE_HEAD. Git's generated commit list remains in
+            // SQUASH_MSG while the user resolves and stages files.
+            let bytes = read_metadata(&git_dir.join("SQUASH_MSG"), 8 * 1024 * 1024)?;
+            let first_commit = bytes
+                .split(|b| *b == b'\n')
+                .find_map(|line| line.strip_prefix(b"commit "))?;
+            let source = gix::ObjectId::from_hex(first_commit.trim_ascii()).ok()?;
+            let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha256);
+            hasher.update(&bytes);
+            ConflictOperation::Squash {
+                source: CommitId(source.to_string().into()),
+                message_digest: hasher.try_finalize().ok()?.to_string(),
+            }
+        }
+        _ => return None,
+    };
+    Some(FinishConflictStop {
+        head: head.clone(),
+        operation,
+    })
 }
 
 fn classify_operation(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare published native Mermaid rendering with GitComet's production path."""
+"""Compare published native Mermaid rendering with RevWeave's production path."""
 import argparse
 import json
 import pathlib

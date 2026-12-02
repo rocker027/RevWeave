@@ -386,6 +386,9 @@ pub enum ErrorKind {
         "Bare conversion recovery needs attention at {path}: {reason}. Review the remaining repository copies before continuing."
     )]
     BareConversionRecovery { path: PathBuf, reason: String },
+    /// The worktree was removed before a subsequent branch operation failed.
+    #[error("{0}")]
+    WorktreeCleanupPartial(String),
     #[error("{0}")]
     Git(GitFailure),
     #[error("{0}")]

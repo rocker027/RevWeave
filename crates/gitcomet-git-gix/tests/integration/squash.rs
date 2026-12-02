@@ -877,7 +877,7 @@ fn run_git_allow_fail(repo: &Path, args: &[&str], envs: &[(&str, &str)]) {
 }
 
 /// Writes a GIT_SEQUENCE_EDITOR script that installs `todo` verbatim,
-/// simulating an interactive rebase planned outside GitComet.
+/// simulating an interactive rebase planned outside the app.
 #[cfg(unix)]
 fn write_external_seq_editor(dir: &Path, todo: &str) -> PathBuf {
     let todo_file = dir.join("external-todo");

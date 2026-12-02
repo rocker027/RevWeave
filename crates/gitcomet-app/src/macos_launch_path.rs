@@ -8,7 +8,7 @@
 //! installer (`/usr/local/bin`) put them. gix runs filter drivers through
 //! `sh -c` with this process's environment, so under launchd's `PATH` every
 //! status walk over an LFS checkout fails with `git-lfs: command not found`,
-//! and so do GitComet's own `git` commands that touch LFS files.
+//! and so do the application's `git` commands that touch LFS files.
 //!
 //! When `PATH` holds nothing but launchd's system directories, the launch
 //! restarts itself in place with the directories a terminal's login shell

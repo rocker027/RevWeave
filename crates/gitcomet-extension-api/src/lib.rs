@@ -1,4 +1,4 @@
-//! The contract between the GitComet host and compiled-in extensions.
+//! The contract between the host application and compiled-in extensions.
 //!
 //! An [`Extension`] declares what it contributes through a [`Registrar`]:
 //! repository views, status items, settings pages, commands and their key

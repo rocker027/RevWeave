@@ -3551,11 +3551,10 @@ fn checkout_branch_effect_reports_other_worktree_without_running_checkout() {
     );
     assert!(matches!(
         &finished,
-        Msg::Internal(crate::msg::InternalMsg::RepoActionFinishedInWorktree {
+        Msg::Internal(crate::msg::InternalMsg::CheckoutUnchanged {
             repo_id: id,
             action: RepoActionKind::CheckoutBranch,
-            worktree_path,
-            result: Ok(()),
+            result: Ok(Some(worktree_path)),
         }) if *id == repo_id && worktree_path == &fixture.worktree
     ));
     assert!(fixture.origin_calls.lock().unwrap().is_empty());
@@ -4017,8 +4016,8 @@ fn active_ai_repair_rejects_abort_checkout_and_commit_through_their_normal_worke
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: vec![],
                 fixup_target: None,
+                identity: None,
             },
-            identity: None,
             auth: None,
         },
     ];
@@ -4028,6 +4027,9 @@ fn active_ai_repair_rejects_abort_checkout_and_commit_through_their_normal_worke
             match recv_effect_message(&rx, Duration::from_secs(2)).expect("operation completes") {
                 Msg::Internal(
                     crate::msg::InternalMsg::RepoActionFinished {
+                        result: Err(error), ..
+                    }
+                    | crate::msg::InternalMsg::CheckoutUnchanged {
                         result: Err(error), ..
                     }
                     | crate::msg::InternalMsg::RepoCommandFinished {
@@ -4061,7 +4063,7 @@ fn redirected_overwrite_waits_for_ai_repair_in_the_actual_worktree() {
     let (_, blocked) =
         recv_until_action_finished(&run_effect_with_fixture(&mut fixture, overwrite()));
     assert!(
-        matches!(blocked, Msg::Internal(crate::msg::InternalMsg::RepoActionFinishedInWorktree {
+        matches!(blocked, Msg::Internal(crate::msg::InternalMsg::CheckoutUnchanged {
         result: Err(error), ..
     }) if error.to_string().contains("AI 修復"))
     );

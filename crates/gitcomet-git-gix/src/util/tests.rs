@@ -1355,7 +1355,7 @@ fn repository_git_commands_do_not_start_auto_maintenance() {
         String::from_utf8_lossy(&output.stderr)
     );
     // Git starts `maintenance run --auto` after every commit unless
-    // `maintenance.auto` is false; GitComet only recommends maintenance.
+    // `maintenance.auto` is false because the app only recommends maintenance.
     let events = std::fs::read_to_string(&trace).expect("trace2 events");
     assert!(events.contains("\"name\":\"commit\""), "{events}");
     assert!(!events.contains("\"maintenance\""), "{events}");

@@ -1029,13 +1029,8 @@ pub(super) fn schedule_effect(
         Effect::Commit {
             repo_id,
             request,
-            identity,
             auth,
-        } => {
-            repo_actions::schedule_commit(
-                executor, repos, msg_tx, repo_id, request, identity, auth,
-            );
-        }
+        } => repo_actions::schedule_commit(executor, repos, msg_tx, repo_id, request, auth),
         Effect::PreviewTagPush {
             repo_id,
             request,

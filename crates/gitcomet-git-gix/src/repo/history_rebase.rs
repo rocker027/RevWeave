@@ -265,8 +265,8 @@ impl GixRepo {
                 plan,
             } => {
                 // The persisted editor only services steps the plan knew
-                // about; a message-editing step added to the todo outside
-                // GitComet would silently keep its old message.
+                // about. A message-editing step added to the todo outside the app
+                // would silently keep its old message.
                 let comment_char = planned_messages_comment_char(&repo, &messages)?;
                 if rebase_unplanned_message_edit(repo.path(), &plan) {
                     return Err(Error::new(ErrorKind::Backend(
@@ -321,7 +321,7 @@ impl GixRepo {
     /// surfaces the new conflict. A non-zero exit that made no sequencer
     /// progress (unresolved conflicts on continue, hook/signing/editor
     /// failures) keeps the original git error — as does an initial command
-    /// that progressed but left no conflict behind: GitComet plans only
+    /// that progressed but left no conflict behind: the app plans only
     /// pick/reword/squash/fixup/drop steps, so a conflict is the only
     /// legitimate reason the initial `rebase -i` stops non-zero, and
     /// anything else (a failing hook or signer) must keep git's message.
@@ -1016,7 +1016,7 @@ impl RebaseScripts {
 
         // The planned todo travels with the messages so the continue path
         // can tell planned message-editing steps from ones added to the
-        // todo outside GitComet.
+        // todo outside the app.
         fs::copy(&self.todo_path, staging.join(PERSISTED_PLAN_NAME))?;
 
         for entry in fs::read_dir(&self.msgs_dir)? {
@@ -1044,7 +1044,7 @@ fn shell_quote_path(path: &Path) -> String {
 }
 
 enum PersistedReword {
-    /// No GitComet reword plan exists for this rebase.
+    /// The app has no saved reword plan for this rebase.
     Absent,
     Ready {
         editor: PathBuf,
@@ -1077,7 +1077,7 @@ fn persisted_reword_state(git_dir: &Path) -> PersistedReword {
 }
 
 /// Whether the current todo contains a message-editing step the persisted
-/// plan never had — a todo edited outside GitComet (e.g. `git rebase
+/// plan never had — a todo edited outside the app (e.g. `git rebase
 /// --edit-todo` turning a later pick into a reword). The persisted editor
 /// would find no message file for it and exit 0, silently keeping the old
 /// message instead of the editor session the user asked for. Ids are

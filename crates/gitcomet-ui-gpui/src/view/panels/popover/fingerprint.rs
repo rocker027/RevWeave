@@ -174,56 +174,6 @@ pub(super) fn notify_fingerprint(
                 std::mem::discriminant(&check.operation).hash(&mut hasher);
             }
         }
-        PopoverKind::Repo {
-            kind:
-                RepoPopoverKind::Worktree(
-                    WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. },
-                ),
-            ..
-        } => {
-            if let Some(repo) = repo_for_popover(state, popover, binding) {
-                repo.branches_rev.hash(&mut hasher);
-                repo.worktrees_rev.hash(&mut hasher);
-                repo.head_branch_rev.hash(&mut hasher);
-            }
-            state.worktree_finish_runs.len().hash(&mut hasher);
-            for run in &state.worktree_finish_runs {
-                run.id.hash(&mut hasher);
-                std::mem::discriminant(&run.phase).hash(&mut hasher);
-                run.compute_fingerprint().hash(&mut hasher);
-                run.preview_blockers.len().hash(&mut hasher);
-                run.preview_warnings.len().hash(&mut hasher);
-                run.temp_worktree_kept_note.hash(&mut hasher);
-                run.cleanup_agent_check_unverified.hash(&mut hasher);
-                std::mem::discriminant(&run.agent_dispatch.installed).hash(&mut hasher);
-                run.agent_dispatch.last_error.hash(&mut hasher);
-                for src in &run.sources {
-                    std::mem::discriminant(&src.preview).hash(&mut hasher);
-                    std::mem::discriminant(&src.phase).hash(&mut hasher);
-                    std::mem::discriminant(&src.cleanup).hash(&mut hasher);
-                    src.conflict_stops.hash(&mut hasher);
-                    src.result_head.hash(&mut hasher);
-                    src.agent_receipt_unknown.hash(&mut hasher);
-                    if let gitcomet_state::model::ItemPhase::AgentDispatched {
-                        last_polled_at,
-                        agent_state,
-                        last_assistant_message,
-                        timed_out,
-                        ..
-                    } = &src.phase
-                    {
-                        last_polled_at.is_some().hash(&mut hasher);
-                        agent_state
-                            .as_ref()
-                            .map(std::mem::discriminant)
-                            .hash(&mut hasher);
-                        last_assistant_message.hash(&mut hasher);
-                        timed_out.hash(&mut hasher);
-                    }
-                }
-            }
-        }
         _ => {
             if let Some(repo) = repo_for_popover(state, popover, binding) {
                 let diff = binding
@@ -236,6 +186,12 @@ pub(super) fn notify_fingerprint(
                 state
                     .has_active_worktree_finish_run(repo.id)
                     .hash(&mut hasher);
+                if let PopoverKind::BranchWorktreeCleanupConfirm { cleanup, .. } = popover {
+                    state.active_repo.hash(&mut hasher);
+                    state
+                        .worktree_cleanup_blocked_by_finish(repo.id, cleanup)
+                        .hash(&mut hasher);
+                }
                 if let PopoverKind::BranchMenu { target, .. } = popover {
                     state
                         .worktree_finish_protects_branch(repo.id, &target.display_name())
@@ -394,6 +350,7 @@ fn repo_for_popover<'a>(
         | PopoverKind::SidebarPinnedOverflow { repo_id, .. }
         | PopoverKind::SidebarAncestorMenu { repo_id, .. }
         | PopoverKind::BranchDeleteConfirm { repo_id, .. }
+        | PopoverKind::BranchWorktreeCleanupConfirm { repo_id, .. }
         | PopoverKind::DeleteBranchesConfirm { repo_id, .. }
         | PopoverKind::CommitFileMenu { repo_id, .. }
         | PopoverKind::WorktreeFileMenu { repo_id, .. }
@@ -447,6 +404,7 @@ fn hash_repo_for_popover<H: Hasher>(
         | PopoverKind::RenameBranchPrompt { .. }
         | PopoverKind::BranchMenu { .. }
         | PopoverKind::BranchDropMenu { .. }
+        | PopoverKind::BranchWorktreeCleanupConfirm { .. }
         | PopoverKind::BranchSectionMenu { .. }
         // The group menu's branch count and the pinned menu's "Unpin all (N)"
         // both read the live branch lists, so a refresh landing while the menu
@@ -505,7 +463,8 @@ fn hash_repo_for_popover<H: Hasher>(
 
         // The graph prompt also checks whether its typed branch name is available.
         PopoverKind::BranchExistsPrompt { operation, .. } => {
-            if matches!(operation, BranchExistsPromptOperation::GraphRemoteBranch(_)) {
+            if matches!(operation, BranchExistsPromptOperation::GraphRemoteBranch(_)
+                | BranchExistsPromptOperation::GraphRemoteNameConflict { .. }) {
                 repo.branches_rev.hash(hasher);
             }
             repo.worktrees_rev.hash(hasher);
@@ -1311,6 +1270,10 @@ fn hash_popover_kind<H: Hasher>(kind: &PopoverKind, hasher: &mut H) {
             "sidebar_ancestors".hash(hasher);
             repo_id.hash(hasher);
             hash_branch_section(*section, hasher);
+        }
+        PopoverKind::BranchWorktreeCleanupConfirm { repo_id, cleanup } => {
+            repo_id.hash(hasher);
+            cleanup.hash(hasher);
         }
         PopoverKind::BranchDeleteConfirm {
             repo_id,

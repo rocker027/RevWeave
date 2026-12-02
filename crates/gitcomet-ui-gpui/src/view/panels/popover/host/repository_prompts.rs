@@ -302,6 +302,7 @@ impl PopoverHost {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths,
                 fixup_target: None,
+                identity: None,
             },
         });
         self.pending_commit_prompts.insert(repo_id, pending);

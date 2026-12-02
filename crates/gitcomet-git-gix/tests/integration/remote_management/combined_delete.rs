@@ -1,5 +1,7 @@
 use super::*;
 
+mod worktree_cleanup;
+
 fn setup(root: &Path) -> (PathBuf, PathBuf) {
     let work = root.join("work");
     let remote = root.join("remote.git");

@@ -17,7 +17,6 @@ crates/gitcomet-base/src/identity.rs package-metadata 2 GitComet and RevWeave id
 crates/gitcomet-base/src/identity.rs vendor 7 GitComet's own identity (definition site)
 crates/gitcomet-core/src/path_utils.rs identifier 2 filesystem service staging and save temporary file prefixes
 crates/gitcomet-core/src/signing_tools.rs identifier 1 temporary directory prefix
-crates/gitcomet-extension-example-app/src/main.rs display-name 1 the example product describes itself as built on GitComet crates
 crates/gitcomet-extension-example/src/lib.rs package-metadata 1 the example product's own identity (definition site)
 crates/gitcomet-fs-watch/src/macos.rs identifier 1 FSEvents dispatch queue label
 crates/gitcomet-git-gix/examples/status-refresh-bench.rs identifier 2 benchmark example scratch names
@@ -49,5 +48,5 @@ crates/gitcomet-ui-gpui/src/view/settings_window/rows.rs display-name 1 layout-o
 crates/gitcomet-ui-gpui/src/view/settings_window/rows.rs vendor 1 layout-overflow fixture row
 crates/gitcomet-ui-gpui/src/workspaces.rs identifier 1 thread name
 crates/gitcomet-ui-kit/src/click.rs identifier 1 internal element id
-crates/gitcomet/build.rs identifier 2 GitComet executable's Windows resource script
-crates/gitcomet/src/bin/perf_app_launch.rs identifier 1 benchmark launches GitComet's own executable
+crates/gitcomet/build.rs identifier 2 Windows resource script filename used when building the executable
+crates/gitcomet/src/bin/perf_app_launch.rs identifier 1 empty Git configuration filename shared by benchmark processes

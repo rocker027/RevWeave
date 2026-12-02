@@ -26,7 +26,7 @@ RULES = (
     # Syntax highlighting: tree-sitter and its grammars, never GPUI or the kit.
     ("gitcomet-syntax", (), ("gitcomet-state", *GPUI, "gitcomet-ui-kit", *UI_HOST, *APPLICATION)),
     ("gitcomet-difftastic", (), ("gitcomet-state", *GPUI, "gitcomet-ui-kit", *UI_HOST, *APPLICATION)),
-    # Vendored upstream source: GitComet adapts it from the outside.
+    # Vendored upstream source: RevWeave adapts it from the outside.
     ("difftastic", (), ("gitcomet", "gitcomet-*")),
     # The conflict resolver's model: no state, GPUI or UI kit.
     ("gitcomet-conflict-resolver", (), ("gitcomet-state", *GPUI, "gitcomet-ui-kit", *UI_HOST, *APPLICATION)),

@@ -1,4 +1,4 @@
-//! A neutral product built on unmodified GitComet crates.
+//! Product identity and review extension for the example Git client.
 //!
 //! It proves the downstream boundary: everything here goes through public
 //! upstream interfaces, never private UI modules or source patches.
@@ -14,7 +14,7 @@ pub const DISPLAY_NAME: &str = "Comet Example";
 /// Its command, directory, desktop app id, and Git tool name.
 pub const EXECUTABLE_NAME: &str = "comet-example";
 
-/// The example's own artwork, so no GitComet artwork shows.
+/// Artwork supplied by the example product.
 pub const BRANDING: ProductBranding = ProductBranding::new()
     .with_tagline("Code review on any Git repository")
     .with_app_icon_png(include_bytes!("../assets/brand/app-icon.png"))

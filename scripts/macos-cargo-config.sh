@@ -5,7 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/macos-cargo-config.sh <arch> [release|debug]
 
-Prints extra Cargo CLI args for GitComet macOS builds, one argument per line.
+Prints extra Cargo CLI args for RevWeave macOS builds, one argument per line.
 
 Environment:
   GITCOMET_MACOS_X86_RELEASE_LTO

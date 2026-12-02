@@ -1898,6 +1898,43 @@ fn checkout_remote_branch_overwrite_retargets_upstream_to_the_selected_remote() 
 }
 
 #[test]
+fn graph_remote_checkout_offers_an_alternate_name_for_parent_and_child_refs() {
+    use gitcomet_core::services::GraphRemoteCheckoutOutcome;
+
+    test_git_env::ensure_initialized();
+    for (format, packed, remote_branch, local_branch) in [
+        ("files", false, "topic/child", "topic"),
+        ("files", true, "topic", "topic/child"),
+        ("reftable", false, "topic/child", "topic"),
+        ("reftable", false, "topic", "topic/child"),
+    ] {
+        if format == "reftable" && !crate::formats::reftable_available() {
+            continue;
+        }
+        let dir = tracking_fixture(format);
+        let repo = dir.path();
+        let reviewed = run_git_output(repo, &["rev-parse", "HEAD"]);
+        let tracking_ref = format!("refs/remotes/origin/{remote_branch}");
+        run_git(repo, &["update-ref", &tracking_ref, &reviewed]);
+        run_git(repo, &["branch", local_branch]);
+        run_git(repo, &["branch", "--track", "alias", &tracking_ref]);
+        if packed {
+            run_git(repo, &["pack-refs", "--all", "--prune"]);
+        }
+        let opened = GixBackend.open(repo).unwrap();
+        assert_eq!(
+            opened
+                .checkout_graph_remote_branch("origin", remote_branch)
+                .unwrap(),
+            GraphRemoteCheckoutOutcome::NeedsTrackingName {
+                remote_tip: CommitId(reviewed.into())
+            }
+        );
+        assert_eq!(run_git_output(repo, &["branch", "--show-current"]), "main");
+    }
+}
+
+#[test]
 fn graph_remote_checkout_creates_same_name_even_when_an_alias_tracks_the_remote() {
     use gitcomet_core::services::GraphRemoteCheckoutOutcome;
 
@@ -2090,7 +2127,7 @@ fn graph_remote_checkout_reftable_fast_forward_preserves_dirty_edits_and_logs_re
     if !crate::formats::reftable_available() {
         return;
     }
-    let dir = reftable_tracking_fixture();
+    let dir = tracking_fixture("reftable");
     let repo = dir.path();
     run_git(repo, &["branch", "feature"]);
     let base = run_git_output(repo, &["rev-parse", "feature"]);
@@ -2366,8 +2403,8 @@ fn graph_remote_checkout_create_rejected_head_switch_preserves_refs_config_and_f
     assert_rejected_reviewed_branch_creation(&repo);
 }
 
-fn reftable_tracking_fixture() -> tempfile::TempDir {
-    let dir = crate::formats::fixture("sha1", "reftable");
+fn tracking_fixture(refs: &str) -> tempfile::TempDir {
+    let dir = crate::formats::fixture("sha1", refs);
     let repo = dir.path();
     write(repo, "a.txt", "remote contents\n");
     run_git(repo, &["add", "a.txt"]);
@@ -2378,12 +2415,84 @@ fn reftable_tracking_fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn graph_remote_checkout_fast_forward_refreshes_stat_and_keeps_previous_branch() {
+    test_git_env::ensure_initialized();
+    for refs in ["files", "reftable"] {
+        if refs == "reftable" && !crate::formats::reftable_available() {
+            continue;
+        }
+        let dir = tracking_fixture(refs);
+        let repo = dir.path();
+        run_git(repo, &["branch", "feature"]);
+        write(repo, "a.txt", "incoming\n");
+        run_git(repo, &["commit", "-am", "advance"]);
+        run_git(repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        run_git(repo, &["switch", "feature"]);
+        let opened = GixBackend.open(repo).unwrap();
+
+        write(repo, "mine", "staged\n");
+        run_git(repo, &["add", "mine"]);
+        write(repo, "mine", "unstaged\n");
+        set_fixed_mtime(&repo.join("a.txt"));
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "incoming\n"
+        );
+        assert_eq!(run_git_output(repo, &["show", ":mine"]), "staged");
+        assert_eq!(fs::read_to_string(repo.join("mine")).unwrap(), "unstaged\n");
+        run_git(repo, &["switch", "-"]);
+        assert_eq!(run_git_output(repo, &["branch", "--show-current"]), "main");
+    }
+}
+
+#[test]
+fn graph_remote_checkout_from_detached_head_records_previous_commit() {
+    test_git_env::ensure_initialized();
+    for refs in ["files", "reftable"] {
+        if refs == "reftable" && !crate::formats::reftable_available() {
+            continue;
+        }
+        let dir = tracking_fixture(refs);
+        let repo = dir.path();
+        run_git(repo, &["branch", "feature"]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "advance"]);
+        run_git(repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        let selected = run_git_output(repo, &["rev-parse", "HEAD"]);
+        run_git(repo, &["switch", "--detach", "feature"]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "detached work"]);
+        let previous = run_git_output(repo, &["rev-parse", "HEAD"]);
+        let opened = GixBackend.open(repo).unwrap();
+
+        opened
+            .checkout_graph_remote_branch("origin", "feature")
+            .unwrap();
+        assert_eq!(run_git_output(repo, &["rev-parse", "@{-1}"]), previous);
+        run_git(repo, &["switch", "--detach", &previous]);
+        opened
+            .checkout_remote_branch(
+                "origin",
+                "feature",
+                "inspect",
+                CheckoutRemoteBranchMode::CreateInWorktree {
+                    workdir: opened.spec().workdir.clone(),
+                    remote_tip: CommitId(selected.into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(run_git_output(repo, &["rev-parse", "@{-1}"]), previous);
+    }
+}
+
+#[test]
 fn graph_remote_checkout_create_reftable_records_selected_commit_and_previous_branch() {
     test_git_env::ensure_initialized();
     if !crate::formats::reftable_available() {
         return;
     }
-    let dir = reftable_tracking_fixture();
+    let dir = tracking_fixture("reftable");
     let repo = dir.path();
     let selected = run_git_output(repo, &["rev-parse", "origin/feature"]);
     write(repo, "a.txt", "current branch contents\n");
@@ -2435,7 +2544,7 @@ fn graph_remote_checkout_create_reftable_rejected_head_restores_branch_and_confi
     if !crate::formats::reftable_available() {
         return;
     }
-    let dir = reftable_tracking_fixture();
+    let dir = tracking_fixture("reftable");
     assert_rejected_reviewed_branch_creation(dir.path());
 }
 

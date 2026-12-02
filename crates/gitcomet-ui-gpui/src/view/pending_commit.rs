@@ -180,6 +180,7 @@ mod tests {
                     hooks: gitcomet_core::services::GitHooks::Run,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
             },
         }
@@ -315,6 +316,7 @@ mod tests {
             hooks: gitcomet_core::services::GitHooks::Run,
             stage_paths: Vec::new(),
             fixup_target: None,
+            identity: None,
         });
         assert_eq!(p.advance(&state_with(repo)), Some(false));
         assert!(!p.settled());

@@ -18,8 +18,8 @@ const FILE_STEMS_BY_ICON_KEY: &[(&str, &[&str])] = &[
 /// File suffixes (extensions, multi-part suffixes, and a few full names) mapped
 /// to an icon key.
 const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
-    // Not in Zed's icon theme, glyph and mapping both: every assembly dialect
-    // GitComet highlights fell back to the blank page glyph, which in a directory
+    // Not in Zed's icon theme, glyph and mapping both: every supported assembly
+    // dialect fell back to the blank page glyph, which in a directory
     // of `.s` files reads as "none of these are source". `assembly.svg` is a chip
     // outline drawn to this set's conventions -- 16x16, 1.2 stroke, round caps --
     // rather than the generic code braces, which said only "some language".
@@ -173,7 +173,7 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
     ("ipynb", &["ipynb"]),
     ("java", &["java"]),
     ("javascript", &["cjs", "js", "mjs"]),
-    // Not in Zed's icon theme: GitComet highlights Nunjucks/Jinja templates (see
+    // Not in Zed's icon theme: the app highlights Nunjucks/Jinja templates (see
     // DiffSyntaxLanguage::Jinja) and a template file falling back to the generic
     // page icon reads as "unknown type". The split between the two keys is
     // cosmetic -- one grammar serves both -- but `.njk` and `.j2` come from
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(icon("data.xml"), "icons/file_icons/html.svg");
         // csv/sql share the storage (database) glyph.
         assert_eq!(icon("rows.csv"), "icons/file_icons/database.svg");
-        // C# has no dedicated glyph in Zed's default theme; GitComet draws one.
+        // The kit supplies a C# glyph missing from Zed's default theme.
         // See `the_c_family_badges_are_distinguishable`.
         assert_eq!(icon("Program.cs"), "icons/file_icons/csharp.svg");
     }
@@ -674,7 +674,7 @@ mod tests {
     /// page.
     ///
     /// A file falling back to `file.svg` reads as "unknown type", so a language
-    /// GitComet knows well enough to colour should never land there. Some of
+    /// with syntax highlighting should never land there. Some of
     /// these had a table entry all along whose *key* pointed at `file.svg`, which
     /// looks mapped and is not -- `csharp` and `solidity` were both that.
     #[test]
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(icon("App.csproj"), "icons/file_icons/project.svg");
     }
 
-    /// Every assembly dialect GitComet highlights has an icon.
+    /// Every supported assembly dialect has an icon.
     ///
     /// They all share the generic code glyph -- the point of the test is that
     /// none of them falls through to `file.svg`, which is what a reader sees as

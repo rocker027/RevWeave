@@ -594,6 +594,96 @@ fn finish_removal(
     )
 }
 
+#[test]
+fn branch_worktree_cleanup_runs_once_and_handles_partial_removal() {
+    use gitcomet_core::services::{BranchWorktreeCleanup, WorktreeBranchDeletion};
+
+    let repo_id = RepoId(1);
+    let cleanup = BranchWorktreeCleanup {
+        path: PathBuf::from("/tmp/feature"),
+        local: "feature".into(),
+        expected_local: CommitId("1".repeat(40).into()),
+        branches: WorktreeBranchDeletion::LocalAndRemote {
+            upstream: upstream_target("fork", "published"),
+            expected_remote: CommitId("2".repeat(40).into()),
+        },
+    };
+    let command = RepoCommandKind::CleanupBranchWorktree {
+        cleanup: cleanup.clone(),
+    };
+    assert!(
+        crate::store::reducer::repo_command_replay_msg_for_test(repo_id, command.clone()).is_none()
+    );
+
+    for (result, should_close) in [
+        (Err(removal_blocked_by_submodules("/tmp/feature")), false),
+        (
+            Err(Error::new(ErrorKind::WorktreeCleanupPartial(
+                "Worktree removed; push rejected".into(),
+            ))),
+            true,
+        ),
+        (Ok(CommandOutput::empty_success("remove and delete")), true),
+    ] {
+        let mut state = state_with_origin_repo();
+        state.repos.push(RepoState::new_opening(
+            RepoId(2),
+            RepoSpec {
+                workdir: cleanup.path.clone(),
+            },
+        ));
+        state.active_repo = Some(RepoId(2));
+        let start = reduce(
+            &mut RepositoryRuntimes::default(),
+            &AtomicU64::new(3),
+            &mut state,
+            Msg::CleanupBranchWorktree {
+                repo_id,
+                cleanup: cleanup.clone(),
+            },
+        );
+        assert!(
+            matches!(start.as_slice(), [Effect::RepoCommand(RepoCommandEffect::CleanupBranchWorktree { cleanup: target, .. })] if *target == cleanup)
+        );
+        assert_eq!(state.repos[0].worktrees_in_flight, 1);
+
+        let effects = finish_removal(&mut state, command.clone(), result);
+        assert_eq!(state.repos[0].worktrees_in_flight, 0);
+        assert_eq!(
+            state.active_repo,
+            Some(if should_close { repo_id } else { RepoId(2) })
+        );
+        assert_eq!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Persistence(crate::msg::PersistenceEffect::PersistSession { .. })
+            )),
+            should_close
+        );
+        assert!(state.force_remove_worktree_prompt.is_none());
+        assert!(state.auth_prompt.is_none());
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadWorktrees { repo_id: RepoId(1) }))
+        );
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::References(ReferenceEffect::LoadBranches { repo_id: RepoId(1) })
+        )));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::References(ReferenceEffect::LoadRemoteBranches { repo_id: RepoId(1) })
+        )));
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::DeleteBranch { .. } | Effect::RepoCommand(_)
+            ))
+        );
+    }
+}
+
 /// The prompt keeps the removal as data: a path ending in a space is still
 /// the one forced, and the branch ticked in the first dialog still goes.
 #[test]

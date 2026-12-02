@@ -1,3 +1,5 @@
+mod resolve_with_ai;
+
 use super::*;
 use crate::model::{
     AuthRetryOperation, CleanupBlocker, CleanupOutcome, DriftKind, DriftResolution, FinishMode,
@@ -36,6 +38,7 @@ fn clean_snap(branch: &str, head: &str) -> FinishSnapshot {
         branch: Some(branch.to_string()),
         detached: false,
         operation: FinishOperation::None,
+        conflict_stop: None,
         has_merge_head: false,
         has_squash_msg: false,
         unmerged: Vec::new(),
@@ -95,6 +98,26 @@ fn step_reduce(
     msg: Msg,
 ) -> Vec<Effect> {
     reducer::reduce(repos, id_alloc, state, msg)
+}
+
+fn request_recheck(
+    state: &mut AppState,
+    repos: &mut RepositoryRuntimes,
+    ids: &AtomicU64,
+    run_id: WorktreeFinishRunId,
+) -> u64 {
+    let effects = step_reduce(
+        state,
+        repos,
+        ids,
+        Msg::WorktreeFinish(WorktreeFinishMsg::Recheck { run_id }),
+    );
+    match effects.as_slice() {
+        [Effect::WorktreeFinish(WorktreeFinishEffect::RecheckSite { request_id, .. })] => {
+            *request_id
+        }
+        _ => panic!("expected a single Git recheck"),
+    }
 }
 
 fn preview_and_confirm_single(
@@ -595,6 +618,17 @@ fn t_r2_r8_multi_stop_rebase_and_source_moved_disallows_keep_locked() {
     // T-R2: Stop #1
     let mut rebase_conflict = clean_snap("feat/a", "src_a_moved");
     rebase_conflict.operation = FinishOperation::Rebase;
+    rebase_conflict.branch = None;
+    rebase_conflict.detached = true;
+    rebase_conflict.conflict_stop = Some(gitcomet_core::worktree_finish::FinishConflictStop {
+        head: cid("src_a_moved"),
+        operation: gitcomet_core::worktree_finish::ConflictOperation::Rebase {
+            branch_ref: "refs/heads/feat/a".into(),
+            original: cid("src_a_moved"),
+            onto: cid("target_0"),
+            stopped_commit: cid("first-stop"),
+        },
+    });
     rebase_conflict.unmerged = vec![PathBuf::from("file1.rs")];
     step_reduce(
         &mut state,
@@ -628,12 +662,14 @@ fn t_r2_r8_multi_stop_rebase_and_source_moved_disallows_keep_locked() {
     // Resolve stop #1 -> Recheck -> AwaitingReview -> Continue -> Stop #2
     let mut resolved = rebase_conflict.clone();
     resolved.unmerged.clear();
+    let request_id = request_recheck(&mut state, &mut repos, &id_alloc, run_id);
     step_reduce(
         &mut state,
         &mut repos,
         &id_alloc,
         Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
             WorktreeFinishInternalMsg::RecheckLoaded {
+                request_id,
                 run_id,
                 item: 0,
                 snapshot: Ok(resolved),
@@ -758,12 +794,12 @@ fn manual_agent_poll_at_sixteen_minutes_recovers_from_missing_session_and_ignore
         }
     ));
 
-    let older = requested(reduce(&mut state, poll()));
     let newest = requested(reduce(&mut state, poll()));
+    assert!(reduce(&mut state, poll()).is_empty());
     assert!(
         reduce(
             &mut state,
-            reply(older, "expected", AgentSessionState::Done)
+            reply(first, "expected", AgentSessionState::Done)
         )
         .is_empty()
     );
@@ -823,6 +859,12 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
     let mut conflict_snap = clean_snap("main", "target_0");
     conflict_snap.operation = FinishOperation::Merge;
     conflict_snap.has_merge_head = true;
+    conflict_snap.conflict_stop = Some(gitcomet_core::worktree_finish::FinishConflictStop {
+        head: cid("target_0"),
+        operation: gitcomet_core::worktree_finish::ConflictOperation::Merge {
+            source: cid("src_a_1"),
+        },
+    });
     conflict_snap.unmerged = vec![PathBuf::from("conflict.txt")];
     step_reduce(
         &mut state,
@@ -849,6 +891,8 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
         ))),
     );
 
+    // A manual Git check can finish after the next agent has already launched.
+    let old_check = request_recheck(&mut state, &mut repos, &id_alloc, run_id);
     // T-A2: Dispatch agent -> must target conflict site (/tmp/repo-main for Merge)
     let dispatch_effects = step_reduce(
         &mut state,
@@ -859,11 +903,17 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
             agent_id: "claude".to_string(),
         }),
     );
-    assert!(matches!(
-        dispatch_effects.first(),
-        Some(Effect::WorktreeFinish(WorktreeFinishEffect::LaunchAgent { site, .. }))
-            if site == Path::new("/tmp/repo-main")
-    ));
+    let [
+        Effect::WorktreeFinish(WorktreeFinishEffect::LaunchAgent {
+            site,
+            request_id: launch_id,
+            ..
+        }),
+    ] = dispatch_effects.as_slice()
+    else {
+        panic!("expected agent launch");
+    };
+    assert_eq!(site, Path::new("/tmp/repo-main"));
     step_reduce(
         &mut state,
         &mut repos,
@@ -873,7 +923,8 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
                 run_id,
                 item: 0,
                 agent_id: "claude".to_string(),
-                request_id: 1,
+                request_id: *launch_id,
+                attempted: true,
                 result: Ok(AgentLaunch {
                     session_id: Some("sess_1".to_string()),
                     operation_id: Some("op_1".to_string()),
@@ -883,6 +934,26 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
             },
         ))),
     );
+
+    step_reduce(
+        &mut state,
+        &mut repos,
+        &id_alloc,
+        Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
+            WorktreeFinishInternalMsg::RecheckLoaded {
+                request_id: old_check,
+                run_id,
+                item: 0,
+                snapshot: Ok(conflict_snap.clone()),
+                target_is_ancestor: None,
+                rebased_range: None,
+            },
+        ))),
+    );
+    assert!(
+        matches!(&state.worktree_finish_runs[0].sources[0].phase, ItemPhase::AgentDispatched {session_id: Some(id), ..} if id == "sess_1")
+    );
+    assert!(!state.worktree_finish_runs[0].sources[0].agent_receipt_unknown);
 
     // T-A3: Agent reports `done`, triggers RecheckSite, but unmerged still present -> stays PausedConflict!
     let request = step_reduce(
@@ -922,12 +993,16 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
             WorktreeFinishEffect::RecheckSite { .. }
         ))
     ));
+    let request_id = state.worktree_finish_runs[0]
+        .pending_recheck_id
+        .expect("agent poll requested a recheck");
     step_reduce(
         &mut state,
         &mut repos,
         &id_alloc,
         Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
             WorktreeFinishInternalMsg::RecheckLoaded {
+                request_id,
                 run_id,
                 item: 0,
                 snapshot: Ok(conflict_snap.clone()),
@@ -942,12 +1017,14 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
     ));
 
     // T-D3: Externally aborted -> Aborted (never NothingNew!)
+    let request_id = request_recheck(&mut state, &mut repos, &id_alloc, run_id);
     step_reduce(
         &mut state,
         &mut repos,
         &id_alloc,
         Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
             WorktreeFinishInternalMsg::RecheckLoaded {
+                request_id,
                 run_id,
                 item: 0,
                 snapshot: Ok(clean_snap("main", "target_0")),
@@ -967,12 +1044,14 @@ fn t_d2_d3_d4_a3_a4_snapshot_drift_and_agent_done_still_unmerged() {
     // T-D2 / T-A4: Externally committed merge -> AdoptCommit, adopting does NOT emit another commit!
     let mut adopted_snap = clean_snap("main", "merged_ext_1");
     adopted_snap.head_parents = vec![cid("target_0"), cid("src_a_1")];
+    let request_id = request_recheck(&mut state, &mut repos, &id_alloc, run_id);
     step_reduce(
         &mut state,
         &mut repos,
         &id_alloc,
         Msg::Internal(InternalMsg::WorktreeFinish(Box::new(
             WorktreeFinishInternalMsg::RecheckLoaded {
+                request_id,
                 run_id,
                 item: 0,
                 snapshot: Ok(adopted_snap),
@@ -1141,7 +1220,7 @@ fn t_q7_q8_c2_c3_c5_c8_and_d4_cleanup_safety_guards() {
         "T-Q7: second concurrent run must be rejected"
     );
 
-    // Finish item -> enters CleanupCheck -> T-C5 running GitComet terminal blocks removal!
+    // A running embedded terminal blocks removal during CleanupCheck (T-C5).
     step_reduce(
         &mut state,
         &mut repos,
@@ -3238,7 +3317,8 @@ fn cleanup_rechecks_orca_before_removing_a_source() {
         r#"#!/bin/sh
 case "$2" in
 list)
-    if [ "$6" = --environment ]; then
+    [ "$6" = --environment ] && [ "$7" = local ] || exit 2
+    if [ -f "$0.preview-complete" ]; then
         marker="$(dirname "$0")/cleanup-checked"
         if [ -f "$marker" ]; then
             echo '{"ok":true,"result":{"agents":[{"sessionId":"late","state":"working"}]}}'
@@ -3263,6 +3343,7 @@ esac
     let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
         unreachable!()
     };
+    std::fs::write(dir.path().join("fixture-orca.preview-complete"), b"").unwrap();
     store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
         run_id: run.id,
         fingerprint,
@@ -3455,6 +3536,15 @@ fn f10_active_finish_run_blocks_conflicting_mutations_and_allows_conflict_tools(
             repo_id,
             path: PathBuf::from("/tmp/repo-wt-a"),
             delete_branch: None,
+        },
+        Msg::CleanupBranchWorktree {
+            repo_id,
+            cleanup: gitcomet_core::services::BranchWorktreeCleanup {
+                path: PathBuf::from("/tmp/repo-wt-a"),
+                local: "feat/a".into(),
+                expected_local: cid("base000"),
+                branches: gitcomet_core::services::WorktreeBranchDeletion::Keep,
+            },
         },
         Msg::RenameBranch {
             repo_id,

@@ -2340,7 +2340,7 @@ fn themes_markdown_documents_custom_theme_override_rules() {
         .expect("THEMES.md should be readable for override behavior checks");
 
     for snippet in [
-        "GitComet creates the user themes directory on startup",
+        "the app creates the user themes directory on startup",
         "ignores files whose basename matches a bundled system theme file",
         "cannot override built-in system theme keys",
     ] {

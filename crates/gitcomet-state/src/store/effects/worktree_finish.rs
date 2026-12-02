@@ -230,6 +230,7 @@ pub(super) fn schedule(
             });
         }
         WorktreeFinishEffect::RecheckSite {
+            request_id,
             run_id,
             origin_repo_id,
             item,
@@ -240,6 +241,7 @@ pub(super) fn schedule(
                 send_finish(
                     &msg_tx,
                     WorktreeFinishInternalMsg::RecheckLoaded {
+                        request_id,
                         run_id,
                         item,
                         snapshot: Err(Error::new(ErrorKind::Backend(
@@ -283,6 +285,7 @@ pub(super) fn schedule(
                 send_finish(
                     &msg_tx,
                     WorktreeFinishInternalMsg::RecheckLoaded {
+                        request_id,
                         run_id,
                         item,
                         snapshot,
@@ -292,7 +295,11 @@ pub(super) fn schedule(
                 );
             });
         }
-        WorktreeFinishEffect::LoadAgents { run_id, site } => {
+        WorktreeFinishEffect::LoadAgents {
+            run_id,
+            site,
+            select_for,
+        } => {
             let dispatcher = Arc::clone(agent_dispatcher);
             executor.spawn(move || {
                 let availability = dispatcher.availability();
@@ -311,6 +318,7 @@ pub(super) fn schedule(
                     &msg_tx,
                     WorktreeFinishInternalMsg::AgentsLoaded {
                         run_id,
+                        select_for,
                         availability,
                         agents,
                     },
@@ -325,11 +333,21 @@ pub(super) fn schedule(
             request_id,
             prompt,
             retry_operation_id,
+            chat_guard,
         } => {
             let dispatcher = Arc::clone(agent_dispatcher);
+            let backend = Arc::clone(backend);
             executor.spawn(move || {
-                let result =
-                    dispatcher.launch(&site, &agent_id, &prompt, retry_operation_id.as_deref());
+                let mut attempted = false;
+                let result = if let Some(guard) = chat_guard {
+                    with_checked_ai_conflict_site(backend.as_ref(), &site, &guard, || {
+                        attempted = true;
+                        dispatcher.launch_chat(&site, &agent_id, &prompt)
+                    })
+                } else {
+                    attempted = true;
+                    dispatcher.launch(&site, &agent_id, &prompt, retry_operation_id.as_deref())
+                };
                 send_finish(
                     &msg_tx,
                     WorktreeFinishInternalMsg::AgentLaunched {
@@ -337,6 +355,7 @@ pub(super) fn schedule(
                         item,
                         agent_id,
                         request_id,
+                        attempted,
                         result,
                     },
                 );
@@ -1171,6 +1190,11 @@ fn check_step_site_guard(before: &FinishSnapshot, guard: &StepSiteGuard) -> Opti
     if before.is_bare {
         return Some("Execution worktree is bare.".to_string());
     }
+    if let Some(stop) = &guard.expected_conflict_stop
+        && before.conflict_stop.as_ref() != Some(stop)
+    {
+        return Some("The reviewed Git conflict stop has changed.".into());
+    }
     if guard.allow_detached_rebase {
         if before.operation != FinishOperation::Rebase {
             return Some(format!(
@@ -1488,6 +1512,48 @@ fn resolve_site_repo(
         return Ok(Arc::clone(repo));
     }
     backend.open(site)
+}
+
+/// The path and paused snapshot may have changed while the agent inventory was loading.
+fn with_checked_ai_conflict_site<T>(
+    backend: &dyn GitBackend,
+    site: &Path,
+    guard: &crate::msg::AiConflictSite,
+    launch: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let gate = super::super::mutation_gate::for_repo(backend.open(site)?.as_ref());
+    let _read = gate.read().unwrap_or_else(|e| e.into_inner());
+    let _lease = super::super::repair_gate::git(site)?;
+    let repo = backend.open(site)?;
+    if canonicalize_or_original(repo.spec().workdir.clone())
+        != canonicalize_or_original(site.to_owned())
+        || canonical_common_dir(repo.as_ref()) != canonicalize_or_original(guard.common_dir.clone())
+    {
+        return Err(Error::new(ErrorKind::Backend(
+            "Conflict worktree changed. Recheck Git before starting AI.".into(),
+        )));
+    }
+    let current = repo.finish_snapshot(&CancellationToken::new())?;
+    let reviewed = &guard.snapshot;
+    if !current.worktree_exists
+        || current.head != reviewed.head
+        || current.branch != reviewed.branch
+        || current.detached != reviewed.detached
+        || reviewed.conflict_stop.is_none()
+        || current.conflict_stop != reviewed.conflict_stop
+        || current.operation != reviewed.operation
+        || current.has_merge_head != reviewed.has_merge_head
+        || current.has_squash_msg != reviewed.has_squash_msg
+        || current.unmerged != reviewed.unmerged
+        || current.conflict_marker_paths != reviewed.conflict_marker_paths
+        || reviewed.dirty_entries.is_none()
+        || current.dirty_entries != reviewed.dirty_entries
+    {
+        return Err(Error::new(ErrorKind::Backend(
+            "Conflict files or Git state changed. Recheck Git before starting AI.".into(),
+        )));
+    }
+    launch()
 }
 
 fn canonical_common_dir(repo: &dyn GitRepository) -> PathBuf {

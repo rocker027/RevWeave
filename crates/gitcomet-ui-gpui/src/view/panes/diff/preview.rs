@@ -1557,7 +1557,7 @@ impl DiffRenderer {
         self.markdown_interaction.plain_link = None;
     }
 
-    /// "Open in GitComet" for a link to a file in this repository.
+    /// Build the menu for opening a linked file in this repository.
     ///
     /// The entry is greyed out when the working-tree file is not there; a
     /// link at a commit always tries that commit's tree.

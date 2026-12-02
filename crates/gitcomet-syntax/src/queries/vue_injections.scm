@@ -10,7 +10,7 @@
 ;     -> `#not-match?`, `#lua-match?` -> `#match?`, and the `<script type>`
 ;     `#gsub!` rule replaced with an explicit `#any-of?` MIME list.
 ;   - the two lit-html `${...}` rules were dropped; they need `#offset!`.
-;   - the `comment` and `pug` injections were dropped: GitComet has no such
+;   - the `comment` and `pug` injections were dropped: RevWeave has no such
 ;     languages, so they were dead patterns. Comments are already coloured by
 ;     the `(comment) @comment` rule in vue_highlights.scm.
 ;   - the `<script type="importmap">` -> json rule was dropped. It dated from
@@ -138,7 +138,7 @@
 ; vue rule would *also* be vetoed out of the html base rules above by their
 ; `#not-match? "\\slang\\s*="` guard, so the entire block would render with no
 ; highlighting at all rather than falling back. A value the alias table does not
-; know (lang="stylus") still injects nothing, which is how the rest of GitComet
+; know (lang="stylus") still injects nothing, which is how the rest of RevWeave
 ; treats an unrecognised language name.
 ((style_element
   (start_tag

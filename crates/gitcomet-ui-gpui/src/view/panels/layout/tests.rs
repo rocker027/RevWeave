@@ -464,6 +464,7 @@ fn commit_options_carry_the_hook_choice_to_commit_and_amend() {
                                 hooks,
                                 stage_paths,
                                 fixup_target: None,
+                                identity: None,
                             },
                     } => {
                         assert!(stage_paths.is_empty());

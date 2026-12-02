@@ -321,7 +321,7 @@ fn select_clipboard_backend(
     x11_available: bool,
 ) -> ClipboardBackend {
     if is_wsl && wayland_available && x11_available {
-        // WSLg has disconnected GitComet for both mouse- and keyboard-initiated
+        // WSLg can disconnect the app for both mouse- and keyboard-initiated
         // GPUI Wayland clipboard writes. Route every write through its X11
         // clipboard bridge instead. This is the complete operation, not a
         // second write or a fallback after submitting a Wayland request.

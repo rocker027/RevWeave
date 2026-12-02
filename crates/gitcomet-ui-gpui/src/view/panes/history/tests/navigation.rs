@@ -791,7 +791,7 @@ fn worktree_row_menus_use_live_paths(cx: &mut gpui::TestAppContext, indexed: boo
             .as_ref(),
         Some(&paths[1])
     );
-    // The shared dialogs replace the context menu; cancelling either still
+    // Both destinations replace the context menu. Leaving either one still
     // returns to the graph row that opened the menu.
     for kind in [
         WorktreePopoverKind::FinishSetup {
@@ -818,7 +818,18 @@ fn worktree_row_menus_use_live_paths(cx: &mut gpui::TestAppContext, indexed: boo
             });
         });
         crate::test_support::refresh_and_draw(cx);
-        assert_eq!(menu_kind(cx), Some(dialog));
+        if matches!(
+            &dialog,
+            PopoverKind::Repo {
+                kind: RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup { .. }),
+                ..
+            }
+        ) {
+            assert_eq!(menu_kind(cx), None);
+            assert!(cx.debug_bounds("worktree_finish_workspace").is_some());
+        } else {
+            assert_eq!(menu_kind(cx), Some(dialog));
+        }
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(menu_kind(cx), None);

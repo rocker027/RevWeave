@@ -6,7 +6,7 @@
 //!
 //! Inspired by KDiff3's `generate_testdata_from_git_merges.py`.
 //!
-//! The default test runs against the gitcomet repository itself. An ignored
+//! The default test runs against the RevWeave checkout. An ignored
 //! test demonstrates running against an external repository (e.g. linux kernel).
 //!
 //! These tests generate fixtures at test time — no file system bloat from
@@ -57,7 +57,7 @@ fn validate_merge_invariants(
 // Pipeline: extract from repo + validate merge invariants
 // ---------------------------------------------------------------------------
 
-/// Find the root of the gitcomet repository (the repo we're building from).
+/// Find the root of the repository containing this crate.
 fn find_gitcomet_repo() -> Option<PathBuf> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     // Walk up to find the .git directory
@@ -549,9 +549,9 @@ fn extraction_handles_multifile_merge() {
     }
 }
 
-/// Run extraction against gitcomet's own repository for real-world regression testing.
+/// Exercise extraction on the repository containing this crate.
 ///
-/// This test scans the most recent merge commits in the gitcomet repo, extracts
+/// This test scans the most recent merge commits in that repository, extracts
 /// non-trivial file merge cases, and validates merge algorithm invariants on
 /// each case.
 ///
@@ -560,7 +560,7 @@ fn extraction_handles_multifile_merge() {
 fn extraction_regression_on_gitcomet_repo() {
     let Some(repo) = find_gitcomet_repo() else {
         eprintln!(
-            "Skipping gitcomet extraction: could not find a host repository root from {}",
+            "Skipping merge extraction: could not find a host repository root from {}",
             env!("CARGO_MANIFEST_DIR")
         );
         return;
@@ -570,7 +570,7 @@ fn extraction_regression_on_gitcomet_repo() {
         Ok(merges) => merges,
         Err(error) => {
             eprintln!(
-                "Skipping gitcomet extraction: repository validation failed for {}: {}",
+                "Skipping merge extraction: repository validation failed for {}: {}",
                 repo.display(),
                 error
             );
@@ -580,7 +580,7 @@ fn extraction_regression_on_gitcomet_repo() {
 
     if host_merges.is_empty() {
         eprintln!(
-            "Skipping gitcomet extraction: no merge commits in {}",
+            "Skipping merge extraction: no merge commits in {}",
             repo.display()
         );
         return;
@@ -588,7 +588,7 @@ fn extraction_regression_on_gitcomet_repo() {
 
     let (total, clean, conflicts) = run_extraction_and_validate(&repo, 20, 5);
     eprintln!(
-        "gitcomet extraction: {} total cases, {} clean, {} conflicts",
+        "Merge extraction: {} total cases, {} clean, {} conflicts",
         total, clean, conflicts
     );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "gitcomet-extension-example-app"
-description = "Runnable example product: GitComet's launch with another identity."
+description = "Example Git client that launches with its own product identity."
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true

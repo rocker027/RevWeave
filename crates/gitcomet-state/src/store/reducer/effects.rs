@@ -2663,7 +2663,7 @@ pub(super) fn head_branch_loaded(
             Err(e) => error_loadable(inputs, repo_state, &e),
         };
         // Another branch can track other LFS patterns or be an annex adjusted
-        // branch, whether a GitComet checkout or a terminal moved HEAD.
+        // branch, whether a checkout in the app or a terminal moved HEAD.
         let moved = matches!(
             (&repo_state.head_branch, &head_branch),
             (Loadable::Ready(before), Loadable::Ready(after)) if before != after

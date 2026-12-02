@@ -1,7 +1,7 @@
 //! Product identity, per-user directories, platform detection, file utilities,
 //! the background loading state, panic containment and instrumentation shared
-//! by every GitComet layer. It holds no Git domain types, so the UI kit builds on it rather than
-//! on `gitcomet-core`.
+//! across the application. The UI kit depends on this crate for these services
+//! without pulling in the Git domain types in `gitcomet-core`.
 
 pub mod environment;
 pub mod fs_utils;

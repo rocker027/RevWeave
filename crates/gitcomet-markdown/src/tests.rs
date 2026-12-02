@@ -2518,9 +2518,8 @@ fn image_alt_text_is_not_also_rendered_as_paragraph_text() {
 
 #[test]
 fn a_logo_in_a_heading_shares_the_heading_line() {
-    // A logo in a heading, written as HTML because markdown cannot size an
-    // image — the shape GitComet's own README uses. Putting it on a line of
-    // its own left the heading text stranded underneath.
+    // The upstream GitComet README used HTML to size a logo in a heading.
+    // Putting the logo on its own line left the heading text underneath.
     let doc = parse(
         "## <img alt=\"GitComet logo\" src=\"assets/gitcomet_logo.svg\" width=\"26\" /> GitComet\n",
     );

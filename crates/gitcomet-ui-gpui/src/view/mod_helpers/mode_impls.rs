@@ -437,8 +437,7 @@ pub(crate) enum PopoverKind {
         /// images under either other policy leave this empty.
         load_remote_image_url: Option<SharedString>,
     },
-    /// "Open in GitComet" for a link in the rendered markdown preview whose
-    /// destination is a file inside this repository.
+    /// Menu for opening a repository file linked from the rendered Markdown preview.
     LocalFileLinkMenu {
         repo_id: RepoId,
         source: LocalFileLinkSource,
@@ -557,6 +556,10 @@ pub(crate) enum PopoverKind {
     SidebarAncestorMenu {
         repo_id: RepoId,
         section: BranchSection,
+    },
+    BranchWorktreeCleanupConfirm {
+        repo_id: RepoId,
+        cleanup: gitcomet_core::services::BranchWorktreeCleanup,
     },
     /// Confirms deleting every branch in a group. Carries the resolved member
     /// list so the dialog names what it is about to remove, rather than
@@ -746,7 +749,7 @@ pub(crate) enum WorktreePopoverKind {
     CommitMenu {
         commit_id: CommitId,
     },
-    /// Batch/single worktree finish setup & preview dialog.
+    /// Opens setup and preview in the repository canvas.
     FinishSetup {
         preselected: Vec<std::path::PathBuf>,
         target: Option<String>,

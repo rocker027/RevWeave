@@ -351,9 +351,8 @@ impl GitCometView {
     }
 
     /// Opens a terminal at `cwd` for an extension, as the terminal button
-    /// would, once `cwd` is known to be a folder: a shell started in one that
-    /// is not would open in GitComet's own instead. The folder is looked at
-    /// off this thread, since a stat on an unreachable share never returns.
+    /// would. An invalid `cwd` would start the shell in the app's working directory.
+    /// Check the folder off this thread because an unreachable share can hang.
     pub(in crate::view) fn open_terminal_at(
         &mut self,
         repository: &gitcomet_extension_api::RepositoryHandle,

@@ -373,6 +373,10 @@ pub enum GraphRemoteCheckoutOutcome {
     AlreadyCheckedOut,
     /// The local branch has commits absent from the selected remote branch.
     NeedsChoice(Arc<RemoteOverwriteContext>),
+    /// A parent or child branch already occupies the proposed local name.
+    NeedsTrackingName {
+        remote_tip: CommitId,
+    },
 }
 
 /// What `git worktree add` checks out in the new worktree.
@@ -388,6 +392,25 @@ pub enum WorktreeCheckout {
     NewBranchFromRemote { name: String, upstream: Upstream },
     /// `--detach` at the live remote-tracking ref of `upstream`.
     ExistingRemote { upstream: Upstream },
+}
+
+/// A linked worktree and the branch tip shown when its cleanup was confirmed.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct BranchWorktreeCleanup {
+    pub path: PathBuf,
+    pub local: String,
+    pub expected_local: CommitId,
+    pub branches: WorktreeBranchDeletion,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum WorktreeBranchDeletion {
+    Keep,
+    Local,
+    LocalAndRemote {
+        upstream: Upstream,
+        expected_remote: CommitId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2243,6 +2266,13 @@ pub trait GitRepository: Send + Sync {
     fn remove_worktree_with_output(&self, _path: &Path) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "worktree remove is not implemented for this backend",
+        )))
+    }
+
+    /// Remove the confirmed clean linked worktree, then its selected merged refs.
+    fn cleanup_branch_worktree(&self, _cleanup: &BranchWorktreeCleanup) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "branch worktree cleanup is not implemented for this backend",
         )))
     }
 

@@ -2593,7 +2593,6 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
         (
             Effect::Commit {
                 repo_id,
-                identity: None,
                 auth: None,
                 request: crate::model::CommitRequest {
                     amend: false,
@@ -2602,6 +2601,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
                     push_after_commit: false,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
             },
             1,
@@ -2609,7 +2609,6 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
         (
             Effect::Commit {
                 repo_id,
-                identity: None,
                 auth: None,
                 request: crate::model::CommitRequest {
                     amend: true,
@@ -2618,6 +2617,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
                     push_after_commit: false,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
             },
             1,

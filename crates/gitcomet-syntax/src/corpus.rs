@@ -31,7 +31,7 @@
 //! `$GITCOMET_SYNTAX_CORPUS` overrides the location, for running against a
 //! working copy of the corpus that is ahead of the pinned commit.
 //!
-//! Files whose extension GitComet does not wire are skipped, not failed: the
+//! Files whose extension RevWeave does not wire are skipped, not failed: the
 //! corpus deliberately covers more languages than any one editor does.
 
 use super::*;
@@ -65,7 +65,7 @@ const NON_SAMPLE_FILES: &[&str] = &[
 const NO_TOKENS_EXPECTED: &[(&str, &str)] = &[(
     "templates/blade/page.blade.php",
     "a Blade template carries no `<?php` tag, so tree-sitter-php sees the whole \
-     file as one inline-HTML text node -- and GitComet wires no Blade grammar",
+     file as one inline-HTML text node -- and RevWeave wires no Blade grammar",
 )];
 
 /// Bounded so one pathological sample cannot turn the suite into a benchmark.
@@ -195,7 +195,7 @@ impl Sample {
     }
 }
 
-/// Parse every sample GitComet claims to support and hand each one to `check`.
+/// Parse every sample RevWeave claims to support and hand each one to `check`.
 ///
 /// Streamed rather than collected: the prepared-document cache evicts, and 200
 /// documents do not fit in it, so a pass that loaded them all first would find
@@ -221,7 +221,7 @@ fn for_each_sample(
 }
 
 /// Parse one file the way the diff panes would, or `None` if it is not a sample
-/// GitComet claims to support.
+/// RevWeave claims to support.
 ///
 /// Split out of [`for_each_sample`] so the single-file dump below shares exactly
 /// this path -- a dump that parsed differently from the sweep would answer

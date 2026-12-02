@@ -9,7 +9,7 @@ pub struct GitProgressMeter {
     pub title: Arc<str>,
     /// `None` for counting phases (`Enumerating objects: 1200`).
     pub percent: Option<u8>,
-    /// Computed by GitComet rather than reported by git.
+    /// True when the app estimated the percentage.
     pub estimated: bool,
 }
 

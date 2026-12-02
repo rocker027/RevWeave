@@ -85,8 +85,7 @@ pub fn window_controls_cluster(controls: Vec<AnyElement>) -> gpui::Div {
         })
 }
 
-/// Where AppKit should put the traffic lights. Every GitComet window asks here,
-/// so the three of them agree.
+/// Shared AppKit traffic-light position for all application windows.
 ///
 /// AppKit centres the buttons in a container it sizes as
 /// `button_height + 2 * position.y` and pins to the top of the window, so the y

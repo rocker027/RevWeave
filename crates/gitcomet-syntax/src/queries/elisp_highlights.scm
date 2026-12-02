@@ -5,7 +5,7 @@
 ; additions` is new. Edits:
 ;
 ;   * Its `docstring: (string) @comment` rules sat before `(string) @string`, an order
-;     that only works where the first pattern for a node wins. GitComet takes the
+;     that only works where the first pattern for a node wins. RevWeave takes the
 ;     last, so they never applied. Docstrings are @string.documentation now, after
 ;     (string) so the label stands; they render as strings, as Python's do.
 ;   * (char) was @number: now @character. "t" was @constant.builtin with "nil":

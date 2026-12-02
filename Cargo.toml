@@ -100,7 +100,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "1.1.5"
+version = "1.1.6"
 edition = "2024"
 license = "AGPL-3.0-only"
 authors = ["AutoExplore Oy <info@autoexplore.ai>", "rocker027"]
@@ -518,7 +518,7 @@ codegen-units = 1
 # See `docs/crash-symbolication.md`.
 #
 # `debuginfo` drops the DWARF from the shipped binary but keeps the symbol
-# table, so on ELF and Mach-O GitComet's own crash log (`crashlog.rs`,
+# table, so on ELF and Mach-O RevWeave's own crash log (`crashlog.rs`,
 # `Backtrace::force_capture`) reports function names instead of `<unknown>`.
 # Measured cost on the x86_64 Linux release binary: 106.8 -> 115.0 MiB raw,
 # 27.5 -> 28.7 MiB compressed. This buys nothing on Windows, where symbols live

@@ -1,6 +1,6 @@
 ; Derived from
 ; gpui-component/crates/ui/src/highlighter/languages/rust/highlights.scm
-; (Apache-2.0). Local additions preserve GitComet's richer diff token classes.
+; (Apache-2.0). Local additions preserve RevWeave's richer diff token classes.
 
 (identifier) @variable
 

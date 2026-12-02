@@ -282,7 +282,6 @@ impl PopoverHost {
             // rather than in the render path, so the generated message never
             // clobbers text the user typed while it was loading.
             this.sync_squash_prompt_prefill(cx);
-            worktree_finish_setup::sync_pending_setup(this, cx);
 
             // Any repo load can cancel the parent lookup an open confirmation
             // waits on; re-issue it instead of leaving the dialog disabled.
@@ -662,7 +661,8 @@ impl PopoverHost {
                         | Some(PopoverKind::RenameBranchPrompt { .. })
                         | Some(PopoverKind::CheckoutRemoteBranchPrompt { .. })
                         | Some(PopoverKind::BranchExistsPrompt {
-                            operation: BranchExistsPromptOperation::GraphRemoteBranch(_),
+                            operation: BranchExistsPromptOperation::GraphRemoteBranch(_)
+                                | BranchExistsPromptOperation::GraphRemoteNameConflict { .. },
                             ..
                         })
                 )
@@ -835,41 +835,6 @@ impl PopoverHost {
             cx.focus_handle().tab_index(0).tab_stop(true);
         let worktree_remove_delete_branch_focus_handle =
             cx.focus_handle().tab_index(0).tab_stop(true);
-        let worktree_finish_squash_input = cx.new(|cx| {
-            components::TextInput::new(
-                components::TextInputOptions {
-                    placeholder: "Squash commit message".into(),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
-        let worktree_finish_target_filter_input = cx.new(|cx| {
-            components::TextInput::new(
-                components::TextInputOptions {
-                    placeholder: "Filter target branches…".into(),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
-        // F6: re-render FinishSetup live whenever the user types in the target branch filter.
-        prompt_input_subscriptions.push(cx.observe(
-            &worktree_finish_target_filter_input,
-            |this, _input, cx| {
-                if matches!(
-                    this.popover,
-                    Some(PopoverKind::Repo {
-                        kind: RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup { .. }),
-                        ..
-                    })
-                ) {
-                    cx.notify();
-                }
-            },
-        ));
         let worktree_add_create_branch_focus_handle = cx.focus_handle().tab_index(0).tab_stop(true);
         let remote_add_focus = DialogFocus::new(cx);
         let remote_edit_focus = DialogFocus::new(cx);
@@ -1057,9 +1022,6 @@ impl PopoverHost {
             filesystem_conflict_apply_to_all_focus_handle,
             worktree_remove_delete_branch: false,
             worktree_remove_delete_branch_focus_handle,
-            worktree_finish_setup: None,
-            worktree_finish_squash_input,
-            worktree_finish_target_filter_input,
             checkout_remote_branch_focus,
             stash_message_input,
             stash_focus,
@@ -1838,9 +1800,9 @@ impl PopoverHost {
 
     pub(super) fn request_lazy_popover_repo_data(&self, kind: &PopoverKind) {
         let repo_id = match kind {
-            PopoverKind::CommitMenu { repo_id, .. } | PopoverKind::TagMenu { repo_id, .. } => {
-                Some(*repo_id)
-            }
+            PopoverKind::BranchMenu { repo_id, .. }
+            | PopoverKind::CommitMenu { repo_id, .. }
+            | PopoverKind::TagMenu { repo_id, .. } => Some(*repo_id),
             PopoverKind::PreviousCommitMessagesMenu { repo_id } => Some(*repo_id),
             PopoverKind::CommitOptionsMenu { repo_id } => Some(*repo_id),
             PopoverKind::BranchPicker { .. } => self.state.active_repo,
@@ -1854,6 +1816,17 @@ impl PopoverHost {
         let Some(repo) = self.state.repos.iter().find(|repo| repo.id == repo_id) else {
             return;
         };
+
+        if matches!(
+            kind,
+            PopoverKind::BranchMenu { .. } | PopoverKind::CommitMenu { .. }
+        ) && matches!(repo.worktrees, Loadable::NotLoaded | Loadable::Error(_))
+        {
+            self.store.dispatch(Msg::LoadWorktrees { repo_id });
+        }
+        if matches!(kind, PopoverKind::BranchMenu { .. }) {
+            return;
+        }
 
         if matches!(kind, PopoverKind::StashPickerPrompt { .. }) {
             // Git shares this list across worktrees, so a Ready list can be stale.
@@ -1923,6 +1896,27 @@ impl PopoverHost {
         {
             self.pending_worktree_add_prefill = None;
             self.explain_working_tree_required(cx);
+            return;
+        }
+        if let PopoverKind::Repo {
+            repo_id,
+            kind:
+                RepoPopoverKind::Worktree(
+                    finish @ (WorktreePopoverKind::FinishSetup { .. }
+                    | WorktreePopoverKind::FinishQueue { .. }),
+                ),
+        } = &kind
+        {
+            // Palette commands can hold the root view here. Route through the
+            // retained pane without borrowing the root a second time.
+            let focus = focus_return.or_else(|| window.focused(cx));
+            if self.popover.is_some() {
+                self.close_popover(cx);
+            }
+            let workspace = self.main_pane.read(cx).worktree_finish.clone();
+            workspace.update(cx, |view, cx| {
+                view.open(*repo_id, finish.clone(), focus, window, cx)
+            });
             return;
         }
         match &kind {
@@ -2251,7 +2245,9 @@ impl PopoverHost {
                     window.focus(&focus, cx);
                 }
                 PopoverKind::BranchExistsPrompt {
-                    operation: BranchExistsPromptOperation::GraphRemoteBranch(_),
+                    operation:
+                        BranchExistsPromptOperation::GraphRemoteBranch(_)
+                        | BranchExistsPromptOperation::GraphRemoteNameConflict { .. },
                     ..
                 } => {
                     self.create_branch_input.update(cx, |input, cx| {
@@ -2646,33 +2642,6 @@ impl PopoverHost {
                     ..
                 } => {
                     self.worktree_remove_delete_branch = false;
-                    window.focus(&self.prompt_tab_group_focus_handle, cx);
-                }
-                PopoverKind::Repo {
-                    repo_id,
-                    kind:
-                        RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup {
-                            preselected,
-                            target,
-                            mode,
-                        }),
-                } => {
-                    let (repo_id, preselected, target, mode) =
-                        (*repo_id, preselected.clone(), target.clone(), *mode);
-                    worktree_finish_setup::prepare_setup_draft(
-                        self,
-                        repo_id,
-                        &preselected,
-                        target,
-                        mode,
-                        cx,
-                    );
-                    window.focus(&self.prompt_tab_group_focus_handle, cx);
-                }
-                PopoverKind::Repo {
-                    kind: RepoPopoverKind::Worktree(WorktreePopoverKind::FinishQueue { .. }),
-                    ..
-                } => {
                     window.focus(&self.prompt_tab_group_focus_handle, cx);
                 }
                 // Must sit above the generic confirm-dialog arm below, which

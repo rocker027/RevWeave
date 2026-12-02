@@ -31,6 +31,7 @@ fn commit_to_checked_push_keeps_its_backend_through_both_handoffs() {
                     hooks: gitcomet_core::services::GitHooks::Run,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
             },
         );
@@ -55,6 +56,7 @@ fn commit_to_checked_push_keeps_its_backend_through_both_handoffs() {
                     hooks: gitcomet_core::services::GitHooks::Run,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
                 repo_id: id,
                 result: Ok(CommitOperationOutcome::default()),

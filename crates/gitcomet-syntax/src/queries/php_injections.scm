@@ -10,7 +10,7 @@
 ; mode, so most of that file genuinely *is* HTML.
 ;
 ; Upstream's `((comment) @injection.content (#set! injection.language "phpdoc"))`
-; is dropped: GitComet wires no phpdoc grammar, so it resolved to nothing on every
+; is dropped: RevWeave wires no phpdoc grammar, so it resolved to nothing on every
 ; comment in every PHP file.
 ;
 ; The heredoc rules are upstream's and are kept as they are. They carry the target

@@ -41,7 +41,7 @@ mod fetch;
 pub use fetch::FetchMsg;
 mod worktree_finish;
 pub use worktree_finish::{
-    AbortSafetyBaseline, AgentCheckStatus, FinishStepAction, SourceCleanupCheckResult,
-    SourcePreviewResult, StepSiteGuard, WorktreeFinishEffect, WorktreeFinishInternalMsg,
-    WorktreeFinishMsg,
+    AbortSafetyBaseline, AgentCheckStatus, AiConflictSite, FinishStepAction,
+    SourceCleanupCheckResult, SourcePreviewResult, StepSiteGuard, WorktreeFinishEffect,
+    WorktreeFinishInternalMsg, WorktreeFinishMsg,
 };

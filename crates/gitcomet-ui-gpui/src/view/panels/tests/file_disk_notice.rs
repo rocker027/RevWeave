@@ -366,7 +366,7 @@ async fn git_operation_change_on_a_clean_editor_reloads_silently(cx: &mut gpui::
     assert_eq!(
         h.notice(cx),
         None,
-        "a clean view follows GitComet's own command"
+        "a clean view follows the app's own command"
     );
     assert_eq!(h.editor_text(cx), "fn main() { checked_out(); }\n");
     assert!(h.with_pane(

@@ -7,7 +7,7 @@
 ; SOSL too (`[FIND ... RETURNING ...]`) and nvim's apex query leaves it plain.
 ; Not the crate's apex/queries/highlights.scm (tree-sitter-sfapex 3.0.1, MIT): it
 ; uses VS Code semantic-token names (`@class`, `@enumMember`, `@decorator`, ...)
-; that GitComet does not map, and colours no SOQL. Edits, marked `GitComet:`:
+; that RevWeave does not map, and colours no SOQL. Edits, marked `GitComet:`:
 ;
 ;   * apex's `(identifier) @variable` / `(type_identifier) @type` defaults moved
 ;     to the top. Appended after the soql part, they overrode every SOQL field,

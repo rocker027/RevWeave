@@ -116,6 +116,7 @@ pub struct UiSession {
     pub external_code_editor: Option<ExternalCodeEditorSetting>,
     /// The saved prompt template for AI commit messages; `None` uses the default.
     pub commit_message_prompt_template: Option<String>,
+    pub commit_profiles: CommitProfiles,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -348,6 +349,12 @@ pub(crate) struct UiSessionFile {
     external_code_editor: Option<ExternalCodeEditorSettingFile>,
     #[serde(default, deserialize_with = "lenient")]
     commit_message_prompt_template: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "CommitProfiles::is_empty"
+    )]
+    commit_profiles: CommitProfiles,
     #[serde(
         default,
         deserialize_with = "repository_preferences::lenient_preferences"
@@ -615,6 +622,7 @@ pub fn load_from_path(path: &Path) -> UiSession {
             .map(path_from_storage_key),
         external_code_editor: external_code_editor_from_file(file.external_code_editor),
         commit_message_prompt_template: file.commit_message_prompt_template,
+        commit_profiles: file.commit_profiles,
     }
 }
 
@@ -688,12 +696,31 @@ pub(crate) fn update_session_file(
     path: &Path,
     update: impl FnOnce(&mut UiSessionFile) -> SessionUpdate,
 ) -> io::Result<()> {
+    update_session_file_with_policy(path, UnreadableSession::BackUpAndReplace, update)
+}
+
+enum UnreadableSession {
+    BackUpAndReplace,
+    Reject,
+}
+
+fn update_session_file_with_policy(
+    path: &Path,
+    unreadable: UnreadableSession,
+    update: impl FnOnce(&mut UiSessionFile) -> SessionUpdate,
+) -> io::Result<()> {
     with_session_file_persist_lock(|| {
         let stored = load_stored(path)?;
         let backup = replaced_session_backup_suffix(&stored);
         let (mut file, previous) = match stored {
             StoredSession::Absent => (UiSessionFile::default(), Vec::new()),
             StoredSession::Read { file, bytes, .. } => (*file, bytes),
+            StoredSession::Unreadable { .. } if matches!(unreadable, UnreadableSession::Reject) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The saved RevWeave session cannot be read by this version.",
+                ));
+            }
             StoredSession::Unreadable { bytes, .. } => (UiSessionFile::default(), bytes),
         };
         match update(&mut file) {
@@ -932,6 +959,7 @@ use parse::*;
 use survey::{SurveyPromptSession, current_unix_seconds};
 use workspaces::*;
 
+mod commit_profiles;
 mod documents;
 mod extensions;
 mod history_mode;
@@ -943,6 +971,7 @@ mod settings;
 mod survey;
 mod workspaces;
 
+pub use commit_profiles::*;
 pub use documents::*;
 pub use history_mode::*;
 pub use maintenance::{

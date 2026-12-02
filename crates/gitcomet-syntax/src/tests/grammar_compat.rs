@@ -380,7 +380,7 @@ fn vendored_asm_grammar_is_abi_compatible_with_workspace_tree_sitter() {
 /// crate, asserted from this side of the boundary.
 ///
 /// `tree-sitter test` in that directory covers the same ground against the
-/// grammar's own corpus; this covers it against the grammar GitComet
+/// grammar's own corpus; this covers it against the grammar RevWeave
 /// actually links, so a `cargo update` or a botched regeneration that
 /// reverted either edit fails here rather than silently in a diff view.
 #[test]
@@ -1517,7 +1517,7 @@ fn capture_name_is_intentionally_ignored(name: &str) -> bool {
 /// why that is still right). Anything else fails: rewrite it with an evaluated
 /// predicate (`#match?` for `#lua-match?`) or delete the rule.
 const UNEVALUATED_PREDICATES: &[(DiffSyntaxLanguage, &str, usize, &str)] = &[
-    // `#is-not? local` needs a locals query, which GitComet does not run. Each
+    // `#is-not? local` needs a locals query, which RevWeave does not run. Each
     // rule also carries an evaluated `#match?`/`#eq?` that names the builtins.
     (
         DiffSyntaxLanguage::JavaScript,
@@ -1576,7 +1576,7 @@ const UNMAPPED_CAPTURES: &[(DiffSyntaxLanguage, &str)] = &[
     (DiffSyntaxLanguage::Cue, "symbol"),
 ];
 
-/// `#set!` keys on highlight patterns, which GitComet never reads (it reads
+/// `#set!` keys on highlight patterns, which RevWeave never reads (it reads
 /// settings on injection patterns only): (language, key, rules, why).
 const UNREAD_HIGHLIGHT_SETTINGS: &[(DiffSyntaxLanguage, &str, usize, &str)] = &[(
     DiffSyntaxLanguage::Zig,

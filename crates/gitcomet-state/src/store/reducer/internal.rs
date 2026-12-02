@@ -494,15 +494,12 @@ pub(super) fn reduce(
             action,
             result,
         } => external_and_history::repo_action_finished(inputs, state, repo_id, action, result),
-        InternalMsg::GraphRemoteAlreadyCheckedOut {
+        InternalMsg::CheckoutUnchanged {
             repo_id,
-            worktree_path,
-        } => external_and_history::graph_remote_already_checked_out(
-            inputs,
-            id_alloc,
-            state,
-            repo_id,
-            worktree_path,
+            action,
+            result,
+        } => external_and_history::checkout_unchanged(
+            inputs, id_alloc, state, repo_id, action, result,
         ),
         InternalMsg::RepoPathsActionFinished {
             repo_id,

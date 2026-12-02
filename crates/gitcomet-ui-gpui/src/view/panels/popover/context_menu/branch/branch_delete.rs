@@ -1,4 +1,8 @@
 use super::*;
+use crate::view::panels::popover::branch_worktree_cleanup::{
+    cleanup_preserves_head, linked_worktree,
+};
+use gitcomet_core::services::{BranchWorktreeCleanup, WorktreeBranchDeletion};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Targets {
@@ -119,6 +123,91 @@ pub(super) fn append_entries(
                 .state
                 .worktree_finish_protects_branch(repo_id, &format!("{remote}/{branch}"))
     });
+    let linked = repo.and_then(|repo| {
+        let local = targets.local.as_deref()?;
+        let tip = expected_local.as_ref()?;
+        Some((repo, linked_worktree(repo, local, tip)?, local, tip))
+    });
+    if let Some((repo, tree, local, expected_local)) = linked {
+        let remote = targets.remote.as_ref().zip(expected_remote.as_ref()).map(
+            |((remote, branch), expected_remote)| WorktreeBranchDeletion::LocalAndRemote {
+                upstream: Upstream {
+                    remote: remote.clone(),
+                    branch: branch.clone(),
+                },
+                expected_remote: expected_remote.clone(),
+            },
+        );
+        for branches in [
+            Some(WorktreeBranchDeletion::Keep),
+            Some(WorktreeBranchDeletion::Local),
+            remote,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !cleanup_preserves_head(repo, local, &branches) {
+                continue;
+            }
+            let (source, label) = match &branches {
+                WorktreeBranchDeletion::Keep => (
+                    "Remove this worktree",
+                    language
+                        .text("Remove this worktree…", "移除這個工作樹…")
+                        .to_owned(),
+                ),
+                WorktreeBranchDeletion::Local => (
+                    "Remove worktree and delete local branch",
+                    match language {
+                        Language::English => format!("Remove worktree and local branch {local}…"),
+                        Language::TraditionalChinese => {
+                            format!("移除工作樹並刪除本機分支「{local}」…")
+                        }
+                    },
+                ),
+                WorktreeBranchDeletion::LocalAndRemote { upstream, .. } => (
+                    "Remove worktree and delete local and remote branches",
+                    match language {
+                        Language::English => format!(
+                            "Remove worktree and both branches ({local}, {}/{})…",
+                            upstream.remote, upstream.branch
+                        ),
+                        Language::TraditionalChinese => format!(
+                            "移除工作樹與兩個分支（{local}、{}/{}）…",
+                            upstream.remote, upstream.branch
+                        ),
+                    },
+                ),
+            };
+            let mut tooltip = format!("{}\nrefs/heads/{local}", tree.path.display());
+            if let WorktreeBranchDeletion::LocalAndRemote { upstream, .. } = &branches {
+                tooltip.push_str(&format!(
+                    "\n{}: refs/heads/{}",
+                    upstream.remote, upstream.branch
+                ));
+            }
+            let cleanup = BranchWorktreeCleanup {
+                path: tree.path.clone(),
+                local: local.to_owned(),
+                expected_local: expected_local.clone(),
+                branches,
+            };
+            let index = items.len();
+            source_labels.insert(index, source.into());
+            tooltips.insert(index, tooltip.into());
+            items.push(ContextMenuItem::Entry {
+                label: label.into(),
+                icon: Some("icons/trash.svg".into()),
+                shortcut: None,
+                disabled: this
+                    .state
+                    .worktree_cleanup_blocked_by_finish(repo_id, &cleanup),
+                action: Box::new(ContextMenuAction::OpenPopover {
+                    kind: PopoverKind::BranchWorktreeCleanupConfirm { repo_id, cleanup },
+                }),
+            });
+        }
+    }
     let entries = [
         (
             "Delete local branch…",
@@ -144,6 +233,10 @@ pub(super) fn append_entries(
     ];
     for (english, chinese, local, remote, disabled) in entries {
         let index = items.len();
+        if linked.is_some() && local.is_some() {
+            // The local ref is checked out. Its deletion must include its worktree.
+            continue;
+        }
         source_labels.insert(index, english.into());
         let tooltip = if disabled {
             if local.is_none() && english != "Delete remote branch…" {
@@ -164,6 +257,18 @@ pub(super) fn append_entries(
             }
         };
         tooltips.insert(index, tooltip.into());
+        let label = if linked.is_some()
+            && let Some((remote, branch)) = &remote
+        {
+            match language {
+                Language::English => format!("Delete remote branch {remote}/{branch}…").into(),
+                Language::TraditionalChinese => {
+                    format!("刪除遠端分支「{remote}/{branch}」…").into()
+                }
+            }
+        } else {
+            language.text(english, chinese).into()
+        };
         let kind = match (&local, &remote) {
             (None, Some((remote, branch))) => PopoverKind::remote(
                 repo_id,
@@ -181,7 +286,7 @@ pub(super) fn append_entries(
             },
         };
         items.push(ContextMenuItem::Entry {
-            label: language.text(english, chinese).into(),
+            label,
             icon: Some("icons/trash.svg".into()),
             shortcut: None,
             disabled,

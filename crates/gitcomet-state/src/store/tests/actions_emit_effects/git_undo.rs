@@ -68,6 +68,7 @@ fn commit_moved(
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
             result: Ok(CommitOperationOutcome {
                 local_branch: Some("main".to_string()),

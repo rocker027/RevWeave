@@ -91,7 +91,18 @@ pub(super) fn panel(
         String,
     ) = match &operation {
         BranchExistsPromptOperation::GraphRemoteBranch(context) => {
-            return graph_remote_panel(this, repo_id, context, cx);
+            return graph_remote_panel(
+                this,
+                repo_id,
+                &name,
+                &target,
+                &context.workdir,
+                Some(context),
+                cx,
+            );
+        }
+        BranchExistsPromptOperation::GraphRemoteNameConflict { workdir, .. } => {
+            return graph_remote_panel(this, repo_id, &name, &target, workdir, None, cx);
         }
         BranchExistsPromptOperation::CreateBranch => {
             let display = display_target(&target);
@@ -232,45 +243,49 @@ pub(super) fn panel(
 fn graph_remote_panel(
     this: &mut PopoverHost,
     repo_id: RepoId,
-    context: &gitcomet_core::domain::RemoteOverwriteContext,
+    name: &str,
+    target: &str,
+    workdir: &std::path::Path,
+    overwrite: Option<&gitcomet_core::domain::RemoteOverwriteContext>,
     cx: &mut gpui::Context<PopoverHost>,
 ) -> gpui::Div {
     let theme = this.theme;
     let language = Language::current(cx);
-    let name = &context.local_branch;
-    let target = format!("{}/{}", context.remote, context.branch);
     let linked = this
         .state
         .repos
         .iter()
         .find(|repo| repo.id == repo_id)
-        .is_some_and(|repo| repo.spec.workdir != context.workdir);
+        .is_some_and(|repo| repo.spec.workdir != workdir);
     let create_label = if linked {
         language.text("Open worktree and create", "開啟工作樹並建立")
     } else {
         language.text("Create branch here", "在此建立分支")
     };
-    let reset_label = match (language, linked) {
-        (Language::English, false) => format!("Reset {name} to {target}"),
-        (Language::English, true) => format!("Open worktree and reset {name} to {target}"),
-        (Language::TraditionalChinese, false) => format!("將 {name} 重設到 {target}"),
-        (Language::TraditionalChinese, true) => format!("開啟工作樹並將 {name} 重設到 {target}"),
+    let title = if overwrite.is_some() {
+        language.text("Branch already exists", "分支已存在")
+    } else {
+        language.text("Choose a local branch name", "選擇本機分支名稱")
     };
-    let mut dialog = ConfirmDialog::new(
-        language.text("Branch already exists", "分支已存在"),
-        DIALOG_540_WIDTH,
-    )
-    .text(
+    let mut dialog = ConfirmDialog::new(title, DIALOG_540_WIDTH).text(
         theme,
-        match language {
-            Language::English => format!("Local branch '{name}' has commits outside {target}."),
-            Language::TraditionalChinese => {
+        match (language, overwrite.is_some()) {
+            (Language::English, true) => {
+                format!("Local branch '{name}' has commits outside {target}.")
+            }
+            (Language::TraditionalChinese, true) => {
                 format!("本機分支「{name}」有尚未包含在 {target} 的提交。")
+            }
+            (Language::English, false) => {
+                format!("The name '{name}' conflicts with an existing local branch.")
+            }
+            (Language::TraditionalChinese, false) => {
+                format!("「{name}」與現有本機分支的名稱衝突。")
             }
         },
     );
     if linked {
-        let path = context.workdir.display();
+        let path = workdir.display();
         dialog = dialog.section(
             popover_detail(
                 theme,
@@ -288,7 +303,7 @@ fn graph_remote_panel(
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
     let can_create = this.graph_remote_new_branch_name(cx).is_some();
-    dialog
+    let dialog = dialog
         .section(popover_detail(
             theme,
             match language {
@@ -318,7 +333,17 @@ fn graph_remote_panel(
                         })
                         .debug_selector(|| "graph_remote_create".to_string()),
                 ),
-        )
+        );
+    let Some(context) = overwrite else {
+        return dialog.render(theme, cancel_action(theme, language, cx), div(), cx);
+    };
+    let reset_label = match (language, linked) {
+        (Language::English, false) => format!("Reset {name} to {target}"),
+        (Language::English, true) => format!("Open worktree and reset {name} to {target}"),
+        (Language::TraditionalChinese, false) => format!("將 {name} 重設到 {target}"),
+        (Language::TraditionalChinese, true) => format!("開啟工作樹並將 {name} 重設到 {target}"),
+    };
+    dialog
         .note(
             theme,
             match language {

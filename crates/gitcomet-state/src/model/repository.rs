@@ -41,8 +41,8 @@ impl RepoLifetime {
     }
 }
 
-/// GitComet's side of a repository's maintenance: git's recommendation and a
-/// run the user started. Git never runs it by itself for GitComet's commands.
+/// Git's maintenance recommendation and any run the user started. The app
+/// disables automatic maintenance for the Git commands it launches.
 #[derive(Clone, Debug, Default)]
 pub struct RepoMaintenanceState {
     /// When a check was last requested; focus and tab switches ask at most
@@ -254,7 +254,7 @@ pub struct RepoState {
     /// The worktree paths of the change that set `worktree_change_rev`; see
     /// [`RepoState::worktree_paths_changed_since`].
     pub worktree_changed_paths: crate::msg::ChangedPaths,
-    /// Bumped when a GitComet-run git command that may have rewritten
+    /// Bumped when an app-initiated Git command that may have rewritten
     /// worktree files completes. Not `ops_rev`: that one also moves when a
     /// command *starts*, which would spend the signal before the disk changed.
     pub local_worktree_write_rev: u64,
@@ -1295,12 +1295,11 @@ impl RepoState {
         self.local_worktree_write_rev = self.local_worktree_write_rev.wrapping_add(1);
     }
 
-    /// A long-running GitComet git command that writes the checkout is still
-    /// going: merge/rebase/reset family, a pull, or a commit whose hooks may
-    /// rewrite files. Its watcher flush can arrive before it finishes. Not
-    /// fetch, push, staging or our own editor save — counting those would pass
-    /// off another program's edit as ours. Short commands (checkout, discard,
-    /// stash) finish before the debounced flush and need no entry here.
+    /// A long-running Git command launched by the app may rewrite files during
+    /// a merge, rebase, reset, pull, or commit hook. Its watcher flush can
+    /// arrive before it finishes. Counting fetch, push, staging or editor saves
+    /// would pass off another program's edit as ours. Short commands such as
+    /// checkout, discard and stash finish before the debounced flush.
     pub fn git_operation_in_flight(&self) -> bool {
         self.sequencer_actions_in_flight > 0
             || self.worktree_pull_in_flight > 0

@@ -112,6 +112,31 @@ pub struct WorktreeEntryDigest {
     pub worktree_digest: Option<String>,
 }
 
+/// Git-owned identity of a conflict stop. The stopped HEAD can differ from the original
+/// branch tip during rebase and changes only when the queue advances to the next stop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FinishConflictStop {
+    pub head: CommitId,
+    pub operation: ConflictOperation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConflictOperation {
+    Merge {
+        source: CommitId,
+    },
+    Squash {
+        source: CommitId,
+        message_digest: String,
+    },
+    Rebase {
+        branch_ref: String,
+        original: CommitId,
+        onto: CommitId,
+        stopped_commit: CommitId,
+    },
+}
+
 /// Authoritative Git state snapshot for a single worktree.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FinishSnapshot {
@@ -124,6 +149,7 @@ pub struct FinishSnapshot {
     pub branch: Option<String>,
     pub detached: bool,
     pub operation: FinishOperation,
+    pub conflict_stop: Option<FinishConflictStop>,
     pub has_merge_head: bool,
     pub has_squash_msg: bool,
     pub unmerged: Vec<PathBuf>,
@@ -195,6 +221,14 @@ pub struct InstalledAgent {
     pub is_default: bool,
 }
 
+/// Orca uses the first installed agent when no default has been set for the worktree.
+pub fn preferred_agent(agents: &[InstalledAgent]) -> Option<&InstalledAgent> {
+    agents
+        .iter()
+        .find(|agent| agent.is_default)
+        .or_else(|| agents.first())
+}
+
 /// Lifecycle state reported for an external agent session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentSessionState {
@@ -254,6 +288,11 @@ pub trait AgentDispatcher: Send + Sync {
         retry_operation_id: Option<&str>,
     ) -> Result<AgentLaunch>;
 
+    /// Dispatch a chat turn for the one-click conflict action.
+    fn launch_chat(&self, workspace: &Path, agent_id: &str, prompt: &str) -> Result<AgentLaunch> {
+        self.launch(workspace, agent_id, prompt, None)
+    }
+
     fn sessions(
         &self,
         workspace: &Path,
@@ -279,20 +318,20 @@ pub fn conflict_resolution_prompt(
     let mut files = String::new();
     for path in conflict_paths {
         files.push_str("- ");
-        files.push_str(&path.to_string_lossy());
+        // Escape quotes and line breaks so each entry stays a single literal filename.
+        files.push_str(&format!("{path:?}"));
         files.push('\n');
     }
     if files.is_empty() {
         files.push_str("(run `git status` to inspect unmerged files)\n");
     }
     format!(
-        "You are working in {site}.\n\
+        "You are working in {site:?}.\n\
          There is an in-progress {op} with conflicts in the following files:\n\
          {files}\
-         Only do this task: resolve the conflict markers in those files and run `git add` on the resolved files.\n\
+         Only do this task: resolve the conflict markers in those files and stage the resolved paths with `git --literal-pathspecs add -- <paths>`.\n\
          Do NOT commit, do NOT run `git merge --continue/--abort` or `git rebase --continue/--abort`, do NOT switch branches, and do NOT modify files outside this list.\n\
          When finished, report which files you resolved and your reasoning.",
-        site = site.display(),
         op = operation_label,
     )
 }

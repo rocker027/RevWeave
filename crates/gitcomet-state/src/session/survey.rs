@@ -102,5 +102,5 @@ pub(super) fn current_unix_seconds() -> u64 {
         .as_secs()
 }
 
-// Survey eligibility only needs a usage signal. A recorded repository means the user has used
-// GitComet before; it does not need to prove the repository still exists on disk.
+// Survey eligibility only needs a usage signal. A recorded repository means the user has opened a
+// repository in the app before, even if that repository no longer exists on disk.

@@ -1,6 +1,5 @@
-//! GitComet's GPUI foundations, reusable without the GitComet application:
-//! the runtime policy, appearance and UI scale, themes, fonts, interaction
-//! primitives, text inputs, tooltips, icons, and components.
+//! Shared GPUI runtime policy, appearance and UI scale, themes, fonts,
+//! interaction primitives, text inputs, tooltips, icons, and components.
 //!
 //! The kit knows nothing about repositories, sessions, or the application
 //! window. Hosts pass stored preferences in, install a [`ui_runtime`] policy

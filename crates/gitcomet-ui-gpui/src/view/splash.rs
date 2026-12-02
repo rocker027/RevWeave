@@ -678,6 +678,15 @@ impl GitCometView {
             .into_any_element()
     }
 
+    pub(super) fn finish_workspace_is_open(&self, cx: &App) -> bool {
+        self.main_pane
+            .read(cx)
+            .worktree_finish
+            .read(cx)
+            .route
+            .is_some()
+    }
+
     pub(super) fn center_content(
         &mut self,
         window: &mut Window,
@@ -782,23 +791,6 @@ impl GitCometView {
         }
 
         if renders_full_chrome(self.view_mode) {
-            // Terminal and/or reflog — see `render_bottom_panel` for which.
-            let bottom_panel = self.render_bottom_panel(theme, window, cx);
-            let bottom_panel_resize_handle = bottom_panel
-                .is_some()
-                .then(|| self.terminal_panel_resize_handle(theme, cx));
-            let main_content = self.repository_main_content();
-            let details_tabs = self.details_tab_content(cx);
-            let details_auto_hidden = self.details_auto_hidden(cx);
-            if details_auto_hidden
-                && self.details_pane.read(cx).contains_focus(window, cx)
-                && let Some(focus) = self.mounted_main_focus(cx)
-            {
-                window.focus(&focus, cx);
-            }
-            let sidebar_sections = (!self.sidebar_collapsed)
-                .then(|| self.sidebar_section_content(window, cx))
-                .flatten();
             let content = div()
                 .flex()
                 .flex_col()
@@ -809,7 +801,32 @@ impl GitCometView {
                     self.action_bar.clone(),
                     action_bar_height(cx),
                 ))
-                .child({
+                .child(if self.finish_workspace_is_open(cx) {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(stable_cached_fill_view(self.main_pane.clone()))
+                        .into_any_element()
+                } else {
+                    // Terminal and/or reflog — see `render_bottom_panel` for which.
+                    let bottom_panel = self.render_bottom_panel(theme, window, cx);
+                    let bottom_panel_resize_handle = bottom_panel
+                        .is_some()
+                        .then(|| self.terminal_panel_resize_handle(theme, cx));
+                    let main_content = self.repository_main_content();
+                    let details_tabs = self.details_tab_content(cx);
+                    let details_auto_hidden = self.details_auto_hidden(cx);
+                    if details_auto_hidden
+                        && self.details_pane.read(cx).contains_focus(window, cx)
+                        && let Some(focus) = self.mounted_main_focus(cx)
+                    {
+                        window.focus(&focus, cx);
+                    }
+                    let sidebar_sections = (!self.sidebar_collapsed)
+                        .then(|| self.sidebar_section_content(window, cx))
+                        .flatten();
                     // While collapsed, the pane renders one section as a floating
                     // popover panel; otherwise it renders the full sidebar in place.
                     // `open` drives the scrim + fade direction; `render` also covers
@@ -999,6 +1016,7 @@ impl GitCometView {
                                 cx,
                             ))
                         })
+                        .into_any_element()
                 })
                 .child(stable_cached_fixed_height_view(
                     self.bottom_status_bar.clone(),

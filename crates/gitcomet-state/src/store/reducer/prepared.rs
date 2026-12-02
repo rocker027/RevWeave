@@ -7,8 +7,8 @@ use crate::msg::{InternalMsg, Msg, RepoActionKind, RepoCommandKind, RepoExternal
 use crate::session::RepoSessionPreferences;
 use crate::store::repository_runtime::RepositoryRuntimes;
 use gitcomet_core::domain::{DiffArea, DiffTarget, FileStatusKind};
-use gitcomet_core::error::ErrorKind;
-use gitcomet_core::services::GitRepository;
+use gitcomet_core::error::{Error, ErrorKind};
+use gitcomet_core::services::{CommandOutput, GitRepository};
 use smallvec::SmallVec;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -480,8 +480,8 @@ fn capture_internal_paths(message: &InternalMsg, state: &AppState, paths: &mut P
             result,
             ..
         } if result.is_ok() => paths.repository(worktree_path),
-        InternalMsg::GraphRemoteAlreadyCheckedOut {
-            worktree_path: Some(path),
+        InternalMsg::CheckoutUnchanged {
+            result: Ok(Some(path)),
             ..
         } => paths.repository(path),
         // Git ran in the workdir, so a relative path names a folder there.
@@ -542,8 +542,8 @@ fn normalize_internal_paths(message: &mut InternalMsg, normalized: &[(PathBuf, P
             result,
             ..
         } if result.is_ok() => replace_path(worktree_path, normalized),
-        InternalMsg::GraphRemoteAlreadyCheckedOut {
-            worktree_path: Some(path),
+        InternalMsg::CheckoutUnchanged {
+            result: Ok(Some(path)),
             ..
         } => replace_path(path, normalized),
         InternalMsg::RepoCommandFinished {
@@ -600,7 +600,7 @@ fn internal_needs_preparation(message: &InternalMsg) -> bool {
         | InternalMsg::BranchAlreadyExists { .. }
         | InternalMsg::BranchNotFullyMerged { .. }
         | InternalMsg::RepoActionFinishedInWorktree { .. }
-        | InternalMsg::GraphRemoteAlreadyCheckedOut { .. }
+        | InternalMsg::CheckoutUnchanged { .. }
         | InternalMsg::RepoCommandFinished { .. }
         | InternalMsg::DiffLoaded { .. }
         | InternalMsg::DiffFileLoaded { .. }
@@ -908,22 +908,16 @@ fn capture_internal(
         } => {
             capture_action(state, repos, inputs, *repo_id, *action, state.active_repo);
         }
-        InternalMsg::GraphRemoteAlreadyCheckedOut {
+        InternalMsg::CheckoutUnchanged {
             repo_id,
-            worktree_path,
+            action,
+            result,
         } => {
-            let active = match worktree_path {
-                Some(path) => capture_opened_worktree(state, repos, inputs, path),
-                None => state.active_repo,
+            let active = match result {
+                Ok(Some(path)) => capture_opened_worktree(state, repos, inputs, path),
+                _ => state.active_repo,
             };
-            capture_action(
-                state,
-                repos,
-                inputs,
-                *repo_id,
-                RepoActionKind::CheckoutRemoteBranch,
-                active,
-            );
+            capture_action(state, repos, inputs, *repo_id, *action, active);
         }
         InternalMsg::RepoPathsActionFinished {
             repo_id,
@@ -990,7 +984,7 @@ fn capture_internal(
             {
                 capture_opened_worktree(state, repos, inputs, path);
             }
-            capture_command(state, repos, inputs, *repo_id, command, result.is_ok());
+            capture_command(state, repos, inputs, *repo_id, command, result);
         }
         InternalMsg::DiffLoaded {
             repo_id, target, ..
@@ -1142,7 +1136,7 @@ fn cancelled_selection_refresh(
         | InternalMsg::RepoActionFinishedInWorktree {
             repo_id: completed, ..
         }
-        | InternalMsg::GraphRemoteAlreadyCheckedOut {
+        | InternalMsg::CheckoutUnchanged {
             repo_id: completed, ..
         } if *completed == repo_id => AlreadyHandled,
         InternalMsg::BranchAlreadyExists { prompt, .. } if prompt.repo_id == repo_id => {
@@ -1156,11 +1150,8 @@ fn cancelled_selection_refresh(
             command,
             result,
         } => {
-            let removes_selected_repo = result.is_ok()
-                && matches!(command,
-                    RepoCommandKind::RemoveWorktree { path, .. } | RepoCommandKind::ForceRemoveWorktree { path, .. }
-                        if *path == repo.spec.workdir
-                );
+            let removes_selected_repo = super::worktree_removal::removed_path(command, result)
+                .is_some_and(|path| *path == repo.spec.workdir);
             if removes_selected_repo
                 || (*completed == repo_id
                     && (starts_log()
@@ -1227,8 +1218,9 @@ fn capture_command(
     inputs: &mut InputQueries,
     repo_id: RepoId,
     command: &RepoCommandKind,
-    succeeded: bool,
+    result: &Result<CommandOutput, Error>,
 ) {
+    let succeeded = result.is_ok();
     if matches!(
         command,
         RepoCommandKind::CherryPick { .. }
@@ -1271,10 +1263,7 @@ fn capture_command(
             }
         }
     }
-    if succeeded
-        && let RepoCommandKind::RemoveWorktree { path, .. }
-        | RepoCommandKind::ForceRemoveWorktree { path, .. } = command
-    {
+    if let Some(path) = super::worktree_removal::removed_path(command, result) {
         let mut order: Vec<_> = state.repos.iter().map(|repo| repo.id).collect();
         let mut active = state.active_repo;
         for removed in state.repos.iter().filter(|repo| repo.spec.workdir == *path) {

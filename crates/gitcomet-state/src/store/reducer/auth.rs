@@ -570,6 +570,8 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
             checkout,
             open_after,
         },
+        // The worktree may already be gone when a later push asks for credentials.
+        RepoCommandKind::CleanupBranchWorktree { .. } => return None,
         RepoCommandKind::RemoveWorktree {
             path,
             delete_branch,
@@ -622,8 +624,8 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
             }
         }
         RepoCommandKind::RemoveSubmodule { path } => Msg::RemoveSubmodule { repo_id, path },
-        // A signing failure mid-rebase leaves git's state (and GitComet's
-        // persisted reword messages) on disk; continue it with the staged
+        // A signing failure mid-rebase leaves Git's state and the app's
+        // saved reword messages on disk. Continue it with the staged
         // auth like the cherry-pick commands above.
         RepoCommandKind::InteractiveRebase { .. } => Msg::RebaseContinue { repo_id },
         // Writes `.gitignore` on the local filesystem, so it never fails for
@@ -851,7 +853,6 @@ pub(super) fn commit(state: &mut AppState, repo_id: RepoId, request: CommitReque
     vec![Effect::Commit {
         repo_id,
         request,
-        identity: None,
         auth: None,
     }]
 }
@@ -997,11 +998,7 @@ pub(super) fn repo_command_finished(
             )
         });
     }
-    let removed_worktree_path = match (&command, &result) {
-        (RepoCommandKind::RemoveWorktree { path, .. }, Ok(_)) => Some(path.clone()),
-        (RepoCommandKind::ForceRemoveWorktree { path, .. }, Ok(_)) => Some(path.clone()),
-        _ => None,
-    };
+    let removed_worktree_path = worktree_removal::removed_path(&command, &result).cloned();
     let force_remove_prompt = worktree_removal::force_prompt(
         state
             .force_remove_worktree_prompt_generation
@@ -1066,7 +1063,10 @@ pub(super) fn repo_command_finished(
             .map(|repo| repo.id)
             .collect::<Vec<_>>();
         for repo_id in repo_ids_to_close {
-            let _ = repo_management::close_repo(inputs, repos, state, repo_id);
+            // Save the new session without adding a deleted path to Recently Closed.
+            effects.extend(repo_management::move_repo_out(
+                inputs, repos, state, repo_id,
+            ));
         }
     }
 

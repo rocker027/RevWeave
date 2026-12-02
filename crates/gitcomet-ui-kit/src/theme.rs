@@ -1551,8 +1551,8 @@ fn merge_theme_options(runtime: &FxHashMap<String, RuntimeThemeSpec>) -> Vec<The
     options
 }
 
-/// Picker order, which the tile grid keeps within each group: GitComet's own
-/// themes first, then by name, ignoring case.
+/// Within each picker group, the built-in defaults and Amber Dark come first.
+/// Other themes are ordered by name, ignoring case.
 fn theme_option_order(left: &ThemeOption, right: &ThemeOption) -> std::cmp::Ordering {
     // Compared lazily: a sort must not allocate per comparison.
     fn name(option: &ThemeOption) -> impl Iterator<Item = char> + '_ {
@@ -1577,7 +1577,7 @@ fn house_theme_label(key: &str, label: String) -> String {
     )
 }
 
-/// GitComet's two defaults, then its alternate house palette.
+/// Order the default dark and light themes ahead of Amber Dark.
 fn theme_option_rank(key: &str) -> u8 {
     match key {
         DEFAULT_DARK_THEME_KEY => 0,

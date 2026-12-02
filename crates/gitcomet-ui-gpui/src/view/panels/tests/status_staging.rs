@@ -1119,7 +1119,7 @@ fn discarding_files_closes_only_the_affected_unstaged_diff(cx: &mut gpui::TestAp
 
 /// `main` and `theirs` both edit `a.txt`, merged with `--no-commit` into a
 /// conflict; `b.txt` is unchanged.
-fn conflicted_merge(dir: &Path) {
+pub(in crate::view::panels) fn conflicted_merge(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
     // Git for Windows defaults to autocrlf=true, so the backend's checkout would write CRLF.
     git(dir, &["config", "core.autocrlf", "false"]);

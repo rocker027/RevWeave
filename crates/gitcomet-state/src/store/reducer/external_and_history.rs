@@ -1321,24 +1321,26 @@ pub(super) fn repo_paths_action_finished(
     repo_action_finished(inputs, state, repo_id, action, result)
 }
 
-pub(super) fn graph_remote_already_checked_out(
+pub(super) fn checkout_unchanged(
     inputs: &ReducerInputs,
     id_alloc: &AtomicU64,
     state: &mut AppState,
     repo_id: crate::model::RepoId,
-    worktree_path: Option<PathBuf>,
+    action: RepoActionKind,
+    result: Result<Option<PathBuf>, Error>,
 ) -> Vec<Effect> {
-    let mut effects = worktree_path
-        .map(|path| repo_management::open_repo(inputs, id_alloc, state, path))
-        .unwrap_or_default();
-    // Refresh the caches invalidated when the gesture started, but keep the
-    // journal: the backend verified that this checkout moved no refs.
+    let (mut effects, completion) = match result {
+        Ok(path) => (
+            path.map(|path| repo_management::open_repo(inputs, id_alloc, state, path))
+                .unwrap_or_default(),
+            RepoActionCompletion::ExpectedNoop,
+        ),
+        Err(error) => (Vec::new(), RepoActionCompletion::Failed(error)),
+    };
+    // Refresh the caches invalidated at dispatch. Neither a refusal before
+    // execution nor an already-checked-out branch can invalidate Undo/Redo.
     effects.extend(finish_repo_action(
-        inputs,
-        state,
-        repo_id,
-        RepoActionKind::CheckoutRemoteBranch,
-        RepoActionCompletion::ExpectedNoop,
+        inputs, state, repo_id, action, completion,
     ));
     effects
 }

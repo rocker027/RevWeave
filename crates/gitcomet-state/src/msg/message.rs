@@ -14,10 +14,11 @@ use gitcomet_core::process::GitRuntimeState;
 use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::GitRepository;
 use gitcomet_core::services::{
-    BisectState, BisectVerdict, CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome,
-    ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry, PullMode, RemoteUrlKind,
-    ResetMode, SafePushAfterCommitContext, SafePushAfterCommitDecision, SafePushAfterCommitTarget,
-    SequencerState, SubmoduleTrustDecision, SubmoduleTrustTarget, WorktreeCheckout,
+    BisectState, BisectVerdict, BranchWorktreeCleanup, CheckoutRemoteBranchMode, CommandOutput,
+    CommitOperationOutcome, ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry,
+    PullMode, RemoteUrlKind, ResetMode, SafePushAfterCommitContext, SafePushAfterCommitDecision,
+    SafePushAfterCommitTarget, SequencerState, SubmoduleTrustDecision, SubmoduleTrustTarget,
+    WorktreeCheckout,
 };
 use gitcomet_core::signing_tools::SigningToolsState;
 use std::path::PathBuf;
@@ -990,6 +991,10 @@ pub enum Msg {
         /// Open the new worktree in a tab once git has created it.
         open_after: bool,
     },
+    CleanupBranchWorktree {
+        repo_id: RepoId,
+        cleanup: BranchWorktreeCleanup,
+    },
     RemoveWorktree {
         repo_id: RepoId,
         path: PathBuf,
@@ -1918,10 +1923,12 @@ pub enum InternalMsg {
         action: RepoActionKind,
         result: Result<(), Error>,
     },
-    /// No references moved. A redirected activation still opens the holding worktree.
-    GraphRemoteAlreadyCheckedOut {
+    /// The checkout was refused before execution, or found the branch already checked out.
+    /// Only a successful redirect opens the holding worktree.
+    CheckoutUnchanged {
         repo_id: RepoId,
-        worktree_path: Option<PathBuf>,
+        action: RepoActionKind,
+        result: Result<Option<PathBuf>, Error>,
     },
     /// Carries the affected paths so the reducer can retire their status diffs
     /// only after a successful stage, unstage, or discard.
@@ -1975,6 +1982,36 @@ pub enum InternalMsg {
         result: Result<CommandOutput, Error>,
     },
     WorktreeFinish(Box<super::WorktreeFinishInternalMsg>),
+}
+
+impl InternalMsg {
+    pub(crate) fn repo_action_not_started(
+        repo_id: RepoId,
+        action: RepoActionKind,
+        worktree_path: Option<PathBuf>,
+        error: Error,
+    ) -> Self {
+        match (action, worktree_path) {
+            (RepoActionKind::CheckoutRemoteBranch | RepoActionKind::CheckoutBranch, _) => {
+                Self::CheckoutUnchanged {
+                    repo_id,
+                    action,
+                    result: Err(error),
+                }
+            }
+            (_, Some(worktree_path)) => Self::RepoActionFinishedInWorktree {
+                repo_id,
+                action,
+                worktree_path,
+                result: Err(error),
+            },
+            (_, None) => Self::RepoActionFinished {
+                repo_id,
+                action,
+                result: Err(error),
+            },
+        }
+    }
 }
 
 impl Msg {

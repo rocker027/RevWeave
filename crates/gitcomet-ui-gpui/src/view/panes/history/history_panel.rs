@@ -427,10 +427,27 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id) else {
+        let activation = self
+            .active_repo()
+            .filter(|repo| repo.id == repo_id)
+            .and_then(|repo| crate::view::rows::history_double_click_branch(repo, target));
+        self.apply_history_branch_activation(repo_id, activation, window, cx)
+    }
+
+    /// All graph surfaces share this task. A second double-click supersedes a
+    /// pending worktree lookup even when the selected branch is already active.
+    pub(in crate::view) fn apply_history_branch_activation(
+        &mut self,
+        repo_id: RepoId,
+        activation: Option<crate::view::rows::HistoryBranchActivation>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        self.pending_graph_branch_lookup = None;
+        let Some(activation) = activation else {
             return false;
         };
-        let Some(activation) = crate::view::rows::history_double_click_branch(repo, target) else {
+        let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id) else {
             return false;
         };
         match activation {
@@ -441,8 +458,10 @@ impl HistoryView {
                 crate::app::open_repository_from_view(cx, window.window_handle().window_id(), path);
             }
             crate::view::rows::HistoryBranchActivation::Remote { remote, branch } => {
-                self.store
-                    .activate_graph_remote_branch(repo, remote, branch, window, cx);
+                self.pending_graph_branch_lookup = Some(
+                    self.store
+                        .activate_graph_remote_branch(repo, remote, branch, window, cx),
+                );
             }
         }
         cx.notify();

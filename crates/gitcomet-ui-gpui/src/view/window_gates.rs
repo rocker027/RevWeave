@@ -114,11 +114,7 @@ impl GitCometView {
                     cx,
                 )
             });
-            crate::app::set_diff_fallback_enabled(
-                window.window_handle().window_id(),
-                !gated && self.extension_navigation_context().is_none(),
-                cx,
-            );
+            self.sync_extension_navigation(cx);
             if gated {
                 self.popover_host
                     .update(cx, |host, cx| host.close_for_gate(window, cx));

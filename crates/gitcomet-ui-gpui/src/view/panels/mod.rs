@@ -188,7 +188,7 @@ pub(in crate::view) enum ContextMenuAction {
         source: gitcomet_core::domain::FileSource,
         path: std::path::PathBuf,
     },
-    /// Open the working-tree file in GitComet's own editor. Carries no source:
+    /// Open the working-tree file in the built-in editor. Carries no source:
     /// editing is always of the workspace copy, whatever view it was invoked
     /// from.
     EditFile {

@@ -43,14 +43,17 @@ impl PopoverHost {
     ) -> Option<String> {
         let Some(PopoverKind::BranchExistsPrompt {
             repo_id,
-            operation: BranchExistsPromptOperation::GraphRemoteBranch(context),
+            name: requested,
+            operation:
+                BranchExistsPromptOperation::GraphRemoteBranch(_)
+                | BranchExistsPromptOperation::GraphRemoteNameConflict { .. },
             ..
         }) = self.popover.as_ref()
         else {
             return None;
         };
         let name = self.create_branch_input.read(cx).text();
-        if !gitcomet_core::branch_name::is_valid_branch_name(name) || name == context.local_branch {
+        if !gitcomet_core::branch_name::is_valid_branch_name(name) || name == requested {
             return None;
         }
         let repo = self.state.repos.iter().find(|repo| repo.id == *repo_id)?;
@@ -77,9 +80,7 @@ impl PopoverHost {
         let Some(prompt) = self.open_branch_exists_prompt_state() else {
             return;
         };
-        if let BranchExistsPromptOperation::GraphRemoteBranch(context)
-        | BranchExistsPromptOperation::RetryRemoteOverwrite(context) = &prompt.operation
-        {
+        if let Some(workdir) = prompt.operation.reviewed_workdir() {
             let Some(origin) = self
                 .state
                 .repos
@@ -88,10 +89,10 @@ impl PopoverHost {
             else {
                 return;
             };
-            if context.workdir != origin.spec.workdir
+            if workdir != origin.spec.workdir
                 && !crate::app::repository_entry_allowed(
                     cx,
-                    &context.workdir,
+                    workdir,
                     gitcomet_extension_api::EntryOrigin::Chooser,
                     Some(window.window_handle().window_id()),
                 )

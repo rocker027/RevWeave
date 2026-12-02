@@ -103,7 +103,7 @@ pub fn take_window_grab_started_within(now: Instant, max_age: Duration) -> bool 
 
 /// Hand the title-bar drag to the platform. On Windows this goes through GPUI's
 /// `start_window_move` (a posted `WM_NCLBUTTONDOWN`/`HTCAPTION`) rather than the
-/// `SC_MOVE` system command GitComet used to post itself: GPUI tracks that drag
+/// `SC_MOVE` system command the app used to post directly: GPUI tracks that drag
 /// and synthesizes the `WM_LBUTTONUP` the modal move loop swallows, so the app
 /// sees a complete press/release pair after every move, and the native
 /// restore-on-drag for maximized windows works the same either way.

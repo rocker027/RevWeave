@@ -13,6 +13,9 @@ pub(super) fn resolve(
     if state.branch_exists_prompt.as_ref() != Some(&prompt) {
         return Vec::new();
     }
+    // A reviewed checkout can still be refused or run in another worktree.
+    // Its HEAD reload clears the detached tip only if this worktree attached.
+    let clears_origin_head = prompt.operation.reviewed_workdir().is_none();
     let effects = match choice {
         BranchExistsChoice::Cancel => {
             state.branch_exists_prompt = None;
@@ -20,7 +23,8 @@ pub(super) fn resolve(
         }
         BranchExistsChoice::CheckoutExisting => {
             let approved_workdir = match prompt.operation {
-                BranchExistsPromptOperation::GraphRemoteBranch(_) => return Vec::new(),
+                BranchExistsPromptOperation::GraphRemoteBranch(_)
+                | BranchExistsPromptOperation::GraphRemoteNameConflict { .. } => return Vec::new(),
                 BranchExistsPromptOperation::RetryRemoteOverwrite(context) => {
                     Some(context.workdir.clone())
                 }
@@ -29,27 +33,36 @@ pub(super) fn resolve(
             actions_emit_effects::checkout_branch(prompt.repo_id, prompt.name, approved_workdir)
         }
         BranchExistsChoice::CreateTracking(name) => {
-            let BranchExistsPromptOperation::GraphRemoteBranch(context) = prompt.operation else {
-                return Vec::new();
+            let (remote, workdir, remote_tip) = match prompt.operation {
+                BranchExistsPromptOperation::GraphRemoteBranch(context) => (
+                    context.remote.clone(),
+                    context.workdir.clone(),
+                    context.remote_tip.clone(),
+                ),
+                BranchExistsPromptOperation::GraphRemoteNameConflict {
+                    remote,
+                    workdir,
+                    remote_tip,
+                } => (remote, workdir, remote_tip),
+                _ => return Vec::new(),
             };
             let name = name.trim();
-            if !gitcomet_core::branch_name::is_valid_branch_name(name)
-                || name == context.local_branch
-            {
+            if !gitcomet_core::branch_name::is_valid_branch_name(name) || name == prompt.name {
                 return Vec::new();
             }
             actions_emit_effects::checkout_remote_branch(
                 prompt.repo_id,
-                context.remote.clone(),
-                context.branch.clone(),
+                remote,
+                prompt.name,
                 name.to_owned(),
                 CheckoutRemoteBranchMode::CreateInWorktree {
-                    workdir: context.workdir.clone(),
-                    remote_tip: context.remote_tip.clone(),
+                    workdir,
+                    remote_tip,
                 },
             )
         }
         BranchExistsChoice::OverwriteAndCheckout => match prompt.operation {
+            BranchExistsPromptOperation::GraphRemoteNameConflict { .. } => return Vec::new(),
             BranchExistsPromptOperation::CreateBranch => {
                 actions_emit_effects::create_branch_and_checkout(
                     prompt.repo_id,
@@ -83,10 +96,11 @@ pub(super) fn resolve(
         },
     };
     state.branch_exists_prompt = None;
-    if let Some(repo) = state
-        .repos
-        .iter_mut()
-        .find(|repo| repo.id == prompt.repo_id)
+    if clears_origin_head
+        && let Some(repo) = state
+            .repos
+            .iter_mut()
+            .find(|repo| repo.id == prompt.repo_id)
     {
         repo.set_detached_head_commit(None);
     }

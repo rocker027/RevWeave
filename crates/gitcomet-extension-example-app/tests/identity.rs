@@ -39,10 +39,10 @@ fn version_and_help_name_the_example_product() {
     assert_eq!(help.status.code(), Some(0));
     let help = stdout(&help);
     assert!(
-        help.contains("An example product built on unmodified GitComet crates"),
+        help.contains("An example Git client with its own branding and a review extension"),
         "{help}"
     );
-    assert!(!help.contains("gitcomet"), "{help}");
+    assert!(!help.to_ascii_lowercase().contains("gitcomet"), "{help}");
     let setup_help = stdout(&example(&["setup", "--help"], home.path()));
     assert!(
         setup_help.contains("Configure git to use comet-example"),

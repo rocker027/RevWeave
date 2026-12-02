@@ -184,6 +184,64 @@ impl PopoverHost {
         });
     }
 
+    pub(in crate::view) fn dismiss_commit_profile_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.active_invoker.as_deref() == Some("commit_profile_button")
+            && matches!(self.popover, Some(PopoverKind::Hosted { menu: true, .. }))
+        {
+            self.close_popover_and_restore_focus(window, cx);
+        }
+    }
+
+    /// Update the two signature lines without rebuilding a menu or moving its keyboard selection.
+    pub(in crate::view) fn update_commit_signature_headers(
+        &mut self,
+        id: u64,
+        name: String,
+        email: String,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.popover != Some(PopoverKind::Hosted { id, menu: true }) {
+            return;
+        }
+        let Some(menu) = self
+            .extension_dialog
+            .as_mut()
+            .filter(|dialog| dialog.id == id)
+            .and_then(|dialog| dialog.menu.as_mut())
+        else {
+            return;
+        };
+        if let [
+            ContextMenuItem::Header(_),
+            ContextMenuItem::Header(author),
+            ContextMenuItem::Header(address),
+            ..,
+        ] = menu.items.as_mut_slice()
+        {
+            *author = components::ContextMenuText::new(name);
+            *address = components::ContextMenuText::new(email);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::view) fn hosted_menu_headers(&self) -> Vec<String> {
+        self.extension_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.menu.as_ref())
+            .into_iter()
+            .flat_map(|menu| &menu.items)
+            .filter_map(|item| match item {
+                ContextMenuItem::Header(text) => Some(text.as_ref().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(in crate::view) fn reanchor_hosted(
         &mut self,
         id: u64,

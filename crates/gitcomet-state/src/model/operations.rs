@@ -166,7 +166,7 @@ pub struct GitHookOperation {
     pub transfer: Option<gitcomet_core::git_operation::TransferProgress>,
     /// Shown as a progress card while it runs (fetch, pull, maintenance).
     pub progress_lane: bool,
-    /// The newest meter git printed, or one GitComet measured itself.
+    /// The latest progress reported by Git or measured by the app.
     pub progress: Option<gitcomet_core::git_progress::GitProgressMeter>,
 }
 
@@ -226,6 +226,8 @@ pub struct CommitRequest {
     /// Set for "Create fixup commit": checked against the repository right
     /// before the commit runs, and again on an auth retry.
     pub fixup_target: Option<FixupTarget>,
+    /// Filled at submission and retained on retries. None delegates to Git.
+    pub identity: Option<gitcomet_core::commit_identity::CommitIdentity>,
 }
 
 /// Where a fixup commit was asked for. A merge, rebase, sequencer step or

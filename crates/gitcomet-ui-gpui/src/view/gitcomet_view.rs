@@ -676,6 +676,7 @@ impl GitCometView {
             None
         };
         let store = Arc::new(store);
+        super::commit_profiles::attach(&store, &ui_session.commit_profiles, window, cx);
 
         image_preview::Preferences {
             mode: image_preview::ImageSamplingMode::parse(
@@ -931,6 +932,14 @@ impl GitCometView {
                 cx,
             )
         });
+        cx.subscribe(
+            &main_pane.read(cx).worktree_finish.clone(),
+            |this, _, _: &panes::worktree_finish::VisibilityChanged, cx| {
+                this.sync_extension_navigation(cx);
+                cx.notify();
+            },
+        )
+        .detach();
         window
             .observe_release(&diff_renderer, cx, |pane, window, cx| {
                 if let Some(cancel) = pane.conflict_image_preview_cancel.take() {
@@ -2553,6 +2562,9 @@ impl GitCometView {
         window: &Window,
         cx: &App,
     ) -> Option<Entity<DiffRenderer>> {
+        if self.finish_workspace_is_open(cx) {
+            return None;
+        }
         let scope = match self.main_slot() {
             MainSlot::Document | MainSlot::History => return Some(self.diff_renderer.clone()),
             MainSlot::Overlay(_) => &self.canvas_overlay_focus,
@@ -2580,6 +2592,9 @@ impl GitCometView {
         if self.active_repo().is_some_and(|repo| {
             repo.interactive_rebase_setup.is_some() || repo.interactive_cherry_pick_setup.is_some()
         }) {
+            return;
+        }
+        if self.finish_workspace_is_open(cx) {
             return;
         }
         let content = self.main_pane.read(cx).active_content(cx);
@@ -2782,6 +2797,16 @@ impl GitCometView {
     /// window.
     pub(super) fn dispatch_global_nav(&self, forward: bool, cx: &mut gpui::Context<Self>) {
         if !self.shell_action_allowed(super::shell_policy::ShellAction::Repository) {
+            return;
+        }
+        if self.finish_workspace_is_open(cx) {
+            if !forward {
+                self.main_pane
+                    .read(cx)
+                    .worktree_finish
+                    .clone()
+                    .update(cx, |view, cx| view.close(cx));
+            }
             return;
         }
         // Over a canvas overlay, Back uncovers the view behind and Forward

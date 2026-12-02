@@ -7,7 +7,7 @@
 ;    (#is-not? local))
 ;
 ; `#is-not? local` is a locals-based predicate. It needs a `locals.scm` and scope
-; tracking, which GitComet does not implement and `tree_sitter::Query` does not
+; tracking, which RevWeave does not implement and `tree_sitter::Query` does not
 ; evaluate -- unevaluated predicates do not filter, so the pattern applied to
 ; *every* identifier in the file. Overlapping captures resolve last-wins and this
 ; sits just below the general `(identifier) @variable`, so it won everywhere:

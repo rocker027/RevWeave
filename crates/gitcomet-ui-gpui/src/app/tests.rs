@@ -3565,7 +3565,7 @@ fn close_button_closes_only_the_clicked_window_after_opening_a_new_window(
     cx.run_until_parked();
 
     let second_window_id = cx.cx.update(|app| {
-        assert_eq!(app.windows().len(), 2, "expected two GitComet windows");
+        assert_eq!(app.windows().len(), 2, "expected two application windows");
         app.windows()
             .into_iter()
             .map(|window| window.window_id())
@@ -3779,13 +3779,13 @@ fn repository_picker_fallback_opens_new_normal_window_when_none_exist(
 
     let panel_visible = cx.update(|app| {
         let entry = find_normal_gitcomet_window(app)
-            .expect("expected a normal GitComet window for manual repository entry");
+            .expect("expected a normal application window for manual repository entry");
         entry
             .view
             .update(app, |view, _cx| {
                 crate::view::test_support::open_repo_panel_visible(view)
             })
-            .expect("expected to inspect the new GitComet window")
+            .expect("expected to inspect the new application window")
     });
     assert_eq!(cx.update(|app| app.windows().len()), 1);
     assert!(panel_visible);
@@ -3803,13 +3803,13 @@ fn command_palette_opens_new_normal_window_when_none_exist(cx: &mut gpui::TestAp
 
     let palette_open = cx.update(|app| {
         let entry = find_normal_gitcomet_window(app)
-            .expect("expected a normal GitComet window for Command Palette");
+            .expect("expected a normal application window for Command Palette");
         entry
             .view
             .read_with(app, |view, _cx| {
                 crate::view::test_support::command_palette_is_open(view)
             })
-            .expect("expected to inspect the new GitComet window")
+            .expect("expected to inspect the new application window")
     });
     assert_eq!(cx.update(|app| app.windows().len()), 1);
     assert!(palette_open);
@@ -3836,7 +3836,7 @@ fn macos_clone_repository_action_opens_native_clone_prompt(cx: &mut gpui::TestAp
 
     assert!(
         cx.debug_bounds("clone_repo_go_hint").is_some(),
-        "Clone repository should open GitComet's native clone prompt"
+        "Clone repository should open the built-in clone prompt"
     );
 }
 
@@ -3985,7 +3985,7 @@ fn locate_file_action_activates_background_normal_window(cx: &mut gpui::TestAppC
         assert_eq!(
             app.active_window().map(|window| window.window_id()),
             Some(main_window_id),
-            "locating a file should bring the main GitComet window forward"
+            "locating a file should bring the main application window forward"
         );
     });
 }

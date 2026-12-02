@@ -319,6 +319,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::ExportPatch { .. }
             | Msg::ApplyPatch { .. }
             | Msg::AddWorktree { .. }
+            | Msg::CleanupBranchWorktree { .. }
             | Msg::RemoveWorktree { .. }
             | Msg::ForceRemoveWorktree { .. }
             | Msg::AddSubmodule { .. }
@@ -962,6 +963,9 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
                 .worktree_finish_protects_branch(*repo_id, target_branch)
                 .then_some(*repo_id)
         }
+        Msg::CleanupBranchWorktree { repo_id, cleanup } => state
+            .worktree_cleanup_blocked_by_finish(*repo_id, cleanup)
+            .then_some(*repo_id),
         Msg::RemoveWorktree {
             repo_id,
             path,
@@ -1080,9 +1084,9 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
                 .worktree_finish_protects_branch(prompt.repo_id, &prompt.name)
                 || matches!(choice, crate::msg::BranchExistsChoice::CreateTracking(name)
                     if state.worktree_finish_protects_branch(prompt.repo_id, name.trim()))
-                || matches!(&prompt.operation, crate::model::BranchExistsPromptOperation::GraphRemoteBranch(context)
-                    | crate::model::BranchExistsPromptOperation::RetryRemoteOverwrite(context)
-                    if state.worktree_finish_protects_worktree(prompt.repo_id, &context.workdir))
+                || prompt.operation.reviewed_workdir().is_some_and(|workdir| {
+                    state.worktree_finish_protects_worktree(prompt.repo_id, workdir)
+                })
                 || matches!(
                     &prompt.operation,
                     crate::model::BranchExistsPromptOperation::RenameBranch { old_name }
@@ -1772,13 +1776,13 @@ fn reduce_inner(
             local_branch,
             mode,
         } => {
-            // A graph activation can end at a prompt without leaving detached HEAD.
-            if !matches!(
+            use gitcomet_core::services::CheckoutRemoteBranchMode;
+            if matches!(
                 mode,
-                gitcomet_core::services::CheckoutRemoteBranchMode::ActivateGraph { .. }
-            ) && let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id)
+                CheckoutRemoteBranchMode::Create | CheckoutRemoteBranchMode::Overwrite
+            ) && let Some(repo) = state.repos.iter_mut().find(|r| r.id == repo_id)
             {
-                repo_state.set_detached_head_commit(None);
+                repo.set_detached_head_commit(None);
             }
             begin_head_changing_local_action(state, repo_id);
             actions_emit_effects::checkout_remote_branch(
@@ -1990,6 +1994,14 @@ fn reduce_inner(
                 checkout,
                 open_after,
             })]
+        }
+        Msg::CleanupBranchWorktree { repo_id, cleanup } => {
+            if let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id) {
+                repo_state.worktrees_in_flight = repo_state.worktrees_in_flight.saturating_add(1);
+            }
+            vec![Effect::RepoCommand(
+                RepoCommandEffect::CleanupBranchWorktree { repo_id, cleanup },
+            )]
         }
         Msg::RemoveWorktree {
             repo_id,

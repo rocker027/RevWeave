@@ -202,11 +202,9 @@ impl PopoverHost {
                     WorktreePopoverKind::RemoveConfirm { path, branch } => {
                         worktree_remove_confirm::panel(self, repo_id, path, branch, cx)
                     }
-                    WorktreePopoverKind::FinishSetup { .. } => {
-                        worktree_finish_setup::panel(self, repo_id, cx)
-                    }
-                    WorktreePopoverKind::FinishQueue { run_id } => {
-                        worktree_finish_queue::panel(self, repo_id, run_id, cx)
+                    WorktreePopoverKind::FinishSetup { .. }
+                    | WorktreePopoverKind::FinishQueue { .. } => {
+                        unreachable!("worktree finish opens in the repository canvas")
                     }
                 },
                 RepoPopoverKind::Annex(annex_kind) => match annex_kind {
@@ -626,6 +624,9 @@ impl PopoverHost {
             }
             PopoverKind::SidebarAncestorMenu { repo_id, section } => {
                 self.context_menu_view(PopoverKind::SidebarAncestorMenu { repo_id, section }, cx)
+            }
+            PopoverKind::BranchWorktreeCleanupConfirm { repo_id, cleanup } => {
+                branch_worktree_cleanup::panel(self, repo_id, cleanup, cx)
             }
             PopoverKind::BranchDeleteConfirm {
                 repo_id,

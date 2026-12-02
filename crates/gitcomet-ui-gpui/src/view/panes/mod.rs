@@ -5,6 +5,7 @@ pub(in crate::view) mod history;
 pub(in crate::view) mod main;
 mod reflog;
 mod sidebar;
+pub(in crate::view) mod worktree_finish;
 
 pub(super) use details::{
     CommitRewordDraft, CommitRewordSubmission, ComparisonCardCache, ComparisonOrderCache,

@@ -560,7 +560,7 @@ fn list_branches_reflects_new_upstream_without_reopen() {
 }
 
 /// `git branch --set-upstream-to` honours `branch.autoSetupRebase`, so
-/// setting an upstream from GitComet must too.
+/// setting an upstream through the backend must too.
 #[test]
 fn set_upstream_honours_auto_setup_rebase() {
     let dir = tempfile::tempdir().unwrap();

@@ -1039,6 +1039,49 @@ fn open_graph_remote_collision(
 }
 
 #[gpui::test]
+fn graph_remote_namespace_conflict_offers_create_without_reset(cx: &mut gpui::TestAppContext) {
+    let (store, events, repo, workdir) = create_tracking_store("graph-remote-prefix");
+    let repo_id = store.snapshot().active_repo.unwrap();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    let remote_tip = CommitId("reviewed".into());
+    store.dispatch(Msg::ShowBranchExistsPrompt {
+        prompt: BranchExistsPromptState {
+            repo_id,
+            name: "main/child".into(),
+            target: "origin/main/child".into(),
+            operation: BranchExistsPromptOperation::GraphRemoteNameConflict {
+                remote: "origin".into(),
+                workdir: normalize_store_workdir(&workdir),
+                remote_tip: remote_tip.clone(),
+            },
+        },
+    });
+    wait_for_branch_exists_prompt(&store, &view, cx);
+    assert!(cx.debug_bounds("branch_exists_checkout_existing").is_none());
+    assert!(cx.debug_bounds("branch_exists_overwrite").is_none());
+    cx.update(|window, app| {
+        let host = view.read(app).popover_host.clone();
+        host.update(app, |host, cx| {
+            host.create_branch_input
+                .update(cx, |input, cx| input.set_text("inspect", cx));
+        });
+        let _ = window.draw(app);
+    });
+    click_debug_selector(cx, "graph_remote_create");
+    let mode = CheckoutRemoteBranchMode::CreateInWorktree {
+        workdir: repo.spec().workdir.clone(),
+        remote_tip,
+    };
+    wait_until("create alternate for prefix conflict", || {
+        repo.actions()
+            == [format!(
+                "checkout-remote:origin/main/child:inspect:{mode:?}"
+            )]
+    });
+}
+
+#[gpui::test]
 fn graph_remote_collision_enter_only_creates_an_available_branch(cx: &mut gpui::TestAppContext) {
     let (view, cx, repo, store) =
         open_graph_remote_collision(cx, false, crate::localization::Language::English);

@@ -7,8 +7,8 @@
 //! window labels, ...). Passing bare positional paths instead leaves tools like
 //! KDiff3 in read-only 3-way *diff* mode with nowhere to write the result.
 //!
-//! This module mirrors those `merge_cmd` definitions so GitComet launches the
-//! same command line git would.
+//! This module mirrors those `merge_cmd` definitions so the app launches the
+//! same command line as Git.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -100,7 +100,7 @@ pub(super) fn builtin_merge_command(tool: &str, files: &MergetoolFiles<'_>) -> B
             }
         }
         // git synthesises a virtual base when stage 1 is missing; the empty
-        // BASE file GitComet materialises serves the same purpose here.
+        // BASE file created here serves the same purpose here.
         "p4merge" => argv![base, remote, local, merged],
         "diffmerge" => {
             if base_present {

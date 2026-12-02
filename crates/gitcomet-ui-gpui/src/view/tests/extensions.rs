@@ -1073,7 +1073,29 @@ fn entry_gates_refuse_marked_repositories_with_a_notice(cx: &mut gpui::TestAppCo
 fn graph_remote_entry_gate_checks_linked_worktree_before_fast_forward(
     cx: &mut gpui::TestAppContext,
 ) {
+    check_graph_remote_entry(cx, None);
+}
+
+#[gpui::test]
+fn newer_graph_checkout_supersedes_pending_remote_lookup(cx: &mut gpui::TestAppContext) {
+    use crate::view::rows::HistoryBranchActivation;
+
+    check_graph_remote_entry(cx, Some(HistoryBranchActivation::Checkout("newer".into())));
+    check_graph_remote_entry(
+        cx,
+        Some(HistoryBranchActivation::Remote {
+            remote: "origin".into(),
+            branch: "newer".into(),
+        }),
+    );
+}
+
+fn check_graph_remote_entry(
+    cx: &mut gpui::TestAppContext,
+    subsequent: Option<crate::view::rows::HistoryBranchActivation>,
+) {
     use crate::test_support::git;
+    use crate::view::rows::HistoryBranchActivation;
     cx.update(install_example);
     let dir = tempfile::tempdir().unwrap();
     let origin = dir.path().join("origin");
@@ -1095,12 +1117,24 @@ fn graph_remote_entry_gate_checks_linked_worktree_before_fast_forward(
         &["update-ref", "refs/remotes/origin/topic", "HEAD"],
     );
     let marker = linked.join(review::DENY_MARKER);
-    std::fs::write(&marker, "").unwrap();
+    // For a local follow-up the stale result would open and fast-forward the
+    // linked worktree. For a remote follow-up it would raise a denial instead.
+    if matches!(subsequent, Some(HistoryBranchActivation::Checkout(_))) {
+        git(&origin, &["branch", "newer"]);
+    } else {
+        std::fs::write(&marker, "").unwrap();
+    }
+    if subsequent.is_some() {
+        git(
+            &origin,
+            &["update-ref", "refs/remotes/origin/newer", "HEAD"],
+        );
+    }
     let (store, events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
     store.disable_repo_monitors_for_test();
     let (view, cx) =
         cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
-    store.dispatch(Msg::OpenRepo(origin));
+    store.dispatch(Msg::OpenRepo(origin.clone()));
     wait_until("graph repository ready", || {
         store
             .snapshot()
@@ -1108,21 +1142,51 @@ fn graph_remote_entry_gate_checks_linked_worktree_before_fast_forward(
             .first()
             .is_some_and(|repo| matches!(repo.open, Loadable::Ready(())))
     });
-    let activate = |cx: &mut gpui::VisualTestContext| {
+    let repo_id = store.snapshot().active_repo.unwrap();
+    cx.update(|_, app| view.update(app, |view, cx| test_support::sync_store_snapshot(view, cx)));
+    let activate = |cx: &mut gpui::VisualTestContext,
+                    subsequent: Option<HistoryBranchActivation>| {
         cx.update(|window, app| {
-            let store = crate::view::pane_store::PaneStore::from(view.read(app).store.clone());
-            let state = store.snapshot().unwrap();
-            store.activate_graph_remote_branch(
-                &state.repos[0],
-                "origin".into(),
-                "topic".into(),
-                window,
-                app,
-            );
+            let history = view.read(app).main_pane.read(app).history_view.clone();
+            history.update(app, |history, cx| {
+                let first = HistoryBranchActivation::Remote {
+                    remote: "origin".into(),
+                    branch: "topic".into(),
+                };
+                assert!(history.apply_history_branch_activation(repo_id, Some(first), window, cx));
+                // Neither lookup's foreground continuation can run before this
+                // event returns, so this reproduces an outstanding first lookup.
+                if let Some(subsequent) = subsequent {
+                    assert!(history.apply_history_branch_activation(
+                        repo_id,
+                        Some(subsequent),
+                        window,
+                        cx
+                    ));
+                }
+            });
         });
         cx.run_until_parked();
     };
-    activate(cx);
+    let has_subsequent = subsequent.is_some();
+    activate(cx, subsequent);
+    if has_subsequent {
+        pump_until(cx, "newer graph branch checked out", |_| {
+            git(&origin, &["symbolic-ref", "--short", "HEAD"]) == b"newer\n"
+                && store.snapshot().repos[0].local_actions_in_flight == 0
+        });
+        assert_eq!(store.snapshot().repos.len(), 1);
+        assert_eq!(git(&linked, &["rev-parse", "HEAD"]), before);
+        cx.update(|_, app| {
+            let toasts = view.read(app).toast_host.read(app).toasts_for_tests(app);
+            assert!(
+                !toasts
+                    .iter()
+                    .any(|(_, text)| text.contains(review::DENY_MARKER))
+            );
+        });
+        return;
+    }
     pump_until(cx, "extension denial shown", |cx| {
         cx.update(|_, app| {
             view.read(app)
@@ -1136,7 +1200,7 @@ fn graph_remote_entry_gate_checks_linked_worktree_before_fast_forward(
     assert_eq!(store.snapshot().repos.len(), 1);
     assert_eq!(git(&linked, &["rev-parse", "HEAD"]), before);
     std::fs::remove_file(marker).unwrap();
-    activate(cx);
+    activate(cx, None);
     pump_until(cx, "allowed worktree opened", |_| {
         store.snapshot().repos.len() == 2
     });

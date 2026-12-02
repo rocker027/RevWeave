@@ -1,12 +1,12 @@
 //! Detection of the programs Git runs to verify commit signatures.
 //!
 //! `git log --format=%G?` silently reports "no signature" when the verifier
-//! cannot be started, so GitComet probes for them up front: gpg checks OpenPGP
+//! cannot be started, so the app probes for verifiers up front: gpg checks OpenPGP
 //! signatures (and X.509 through gpgsm, which ships with GnuPG) and ssh-keygen
 //! checks SSH signatures.
 //!
-//! Git resolves those programs with its own PATH, which is not GitComet's: Git
-//! for Windows adds its bundled `usr\bin`, and a custom Git adds its directory.
+//! Git's search path can differ from the app's. Git for Windows adds its
+//! bundled `usr\bin`, and a custom Git adds its directory.
 //! A bare program name is therefore probed *through* Git as a `!program` alias.
 //! Git executes such an alias directly, without a shell, when the name contains
 //! no shell metacharacters, which `classify_program` guarantees.

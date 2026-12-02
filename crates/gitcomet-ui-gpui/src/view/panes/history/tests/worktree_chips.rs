@@ -472,6 +472,8 @@ fn graph_linked_branch_menu_opens_exact_worktree_first_without_checkout(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::view::panels::ContextMenuAction;
+    use gitcomet_core::domain::Upstream;
+    use gitcomet_core::services::{BranchWorktreeCleanup, WorktreeBranchDeletion};
     cx.update(|app| app.set_global(crate::localization::Language::English));
     let Mounted {
         cx,
@@ -486,10 +488,19 @@ fn graph_linked_branch_menu_opens_exact_worktree_first_without_checkout(
         |repo| {
             repo.open = Loadable::Ready(());
             repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+            let mut side = branch("side", "base");
+            side.upstream = Some(Upstream {
+                remote: "fork".into(),
+                branch: "published/side".into(),
+            });
+            repo.remote_branches = Loadable::Ready(Arc::new(vec![
+                remote_branch("fork", "published/side", "tip"),
+                remote_branch("origin", "side", "base"),
+            ]));
             repo.branches = Loadable::Ready(Arc::new(vec![
                 branch("main", "tip"),
                 branch("alias", "base"),
-                branch("side", "base"),
+                side,
             ]));
             repo.history_state.selected_commit = Some(CommitId("tip".into()));
         },
@@ -559,6 +570,76 @@ fn graph_linked_branch_menu_opens_exact_worktree_first_without_checkout(
         "a linked local branch must not offer CheckoutBranch"
     );
     assert!(cx.debug_bounds("context_menu_checkout").is_none());
+    let combined = BranchWorktreeCleanup {
+        path: expected_path.clone(),
+        local: "side".into(),
+        expected_local: CommitId("base".into()),
+        branches: WorktreeBranchDeletion::LocalAndRemote {
+            upstream: Upstream {
+                remote: "fork".into(),
+                branch: "published/side".into(),
+            },
+            expected_remote: CommitId("tip".into()),
+        },
+    };
+    let cleanups: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            ContextMenuAction::OpenPopover {
+                kind:
+                    PopoverKind::BranchWorktreeCleanupConfirm {
+                        repo_id: RepoId(1),
+                        cleanup,
+                    },
+            } => Some(cleanup.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cleanups,
+        [
+            BranchWorktreeCleanup {
+                branches: WorktreeBranchDeletion::Keep,
+                ..combined.clone()
+            },
+            BranchWorktreeCleanup {
+                branches: WorktreeBranchDeletion::Local,
+                ..combined.clone()
+            },
+            combined.clone(),
+        ]
+    );
+    assert!(
+        cx.debug_bounds("context_menu_delete_remote_branch")
+            .is_some()
+    );
+    let remove = cx
+        .debug_bounds("context_menu_remove_worktree_and_delete_local_and_remote_branches")
+        .expect("combined cleanup is available without expanding a group")
+        .center();
+    cx.simulate_mouse_move(remove, None, gpui::Modifiers::default());
+    cx.simulate_click(remove, gpui::Modifiers::default());
+    crate::view::test_support::redraw(cx);
+    cx.update(|_, app| {
+        assert_eq!(
+            crate::view::test_support::popover_kind(view.read(app), app),
+            Some(PopoverKind::BranchWorktreeCleanupConfirm {
+                repo_id: RepoId(1),
+                cleanup: combined
+            })
+        );
+    });
+    let cancel = cx
+        .debug_bounds("branch_worktree_cleanup_cancel")
+        .expect("cleanup cancel button")
+        .center();
+    cx.simulate_mouse_move(cancel, None, gpui::Modifiers::default());
+    cx.simulate_click(cancel, gpui::Modifiers::default());
+    crate::view::test_support::redraw(cx);
+    assert_eq!(store.snapshot().repos[0].ops_rev, original_ops);
+    cx.simulate_mouse_down(target, gpui::MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(target, gpui::MouseButton::Right, gpui::Modifiers::default());
+    crate::view::test_support::redraw(cx);
     let open = cx
         .debug_bounds("context_menu_open_worktree")
         .expect("the actual Open worktree menu item");

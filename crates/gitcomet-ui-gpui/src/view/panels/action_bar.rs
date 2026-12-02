@@ -1767,17 +1767,19 @@ impl BarItemOwner for ActionBarView {
             if let Some(badge) = historical_badge {
                 items.push(BuiltinBarItem::HistoricalBrowse, badge);
             }
-            let active_finish_run = self
-                .active_repo_id()
-                .and_then(|repo_id| self.state.worktree_finish_run_for_repo(repo_id))
-                .cloned();
+            let active_finish_run = self.active_repo_id().and_then(|repo_id| {
+                self.state
+                    .worktree_finish_run_for_repo(repo_id)
+                    .cloned()
+                    .map(|run| (repo_id, run))
+            });
 
             let has_active_finish_run = active_finish_run.is_some();
             let operation_controls = div()
                 .flex()
                 .items_center()
                 .gap(action_group_gap)
-                .when_some(active_finish_run, |d, run| {
+                .when_some(active_finish_run, |d, (repo_id, run)| {
                     let run_id = run.id;
                     let total = run.sources.len();
                     let done_count = run.sources.iter().filter(|s| s.phase.is_terminal()).count();
@@ -1814,7 +1816,6 @@ impl BarItemOwner for ActionBarView {
                             .text("Finish · Aborted", "收尾 · 已中止")
                             .to_string(),
                     };
-                    let repo_id = run.origin_repo_id;
                     d.child(
                         components::Button::new("worktree_finish_banner", banner_label)
                             .style(components::ButtonStyle::Outlined)

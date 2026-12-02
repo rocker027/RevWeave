@@ -7,7 +7,7 @@
 ; (MPL-2.0 upstream) and uses Helix capture names.
 ;
 ; One edit, marked `GitComet:` below: block comments were `@comment.documentation`.
-; Every capture name resolves through GitComet's dotted fallback (for example
+; Every capture name resolves through RevWeave's dotted fallback (for example
 ; `@keyword.conditional.ternary` -> keyword, `@attribute.builtin` -> attribute).
 
 ;-------------------------------------------------------------------------------

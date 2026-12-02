@@ -26,11 +26,14 @@ fn send_repo_action_unavailable(
     runtime: &GitRuntimeState,
     send: &impl Fn(Msg),
 ) {
-    send(Msg::Internal(crate::msg::InternalMsg::RepoActionFinished {
-        repo_id,
-        action,
-        result: Err(git_unavailable_error(runtime)),
-    }))
+    send(Msg::Internal(
+        crate::msg::InternalMsg::repo_action_not_started(
+            repo_id,
+            action,
+            None,
+            git_unavailable_error(runtime),
+        ),
+    ))
 }
 
 pub(super) fn send_unavailable_git_effect_result(
@@ -126,25 +129,29 @@ pub(super) fn send_unavailable_git_effect_result(
                     rebased_range: None,
                     target_is_ancestor: None,
                 },
-                WorktreeFinishEffect::RecheckSite { run_id, item, .. } => {
-                    WorktreeFinishInternalMsg::RecheckLoaded {
-                        run_id,
-                        item,
-                        snapshot: Err(err),
-                        target_is_ancestor: None,
-                        rebased_range: None,
-                    }
-                }
-                WorktreeFinishEffect::LoadAgents { run_id, .. } => {
-                    WorktreeFinishInternalMsg::AgentsLoaded {
-                        run_id,
-                        availability:
-                            gitcomet_core::worktree_finish::AgentDispatchAvailability::Failed(
-                                err.to_string(),
-                            ),
-                        agents: Err(err),
-                    }
-                }
+                WorktreeFinishEffect::RecheckSite {
+                    run_id,
+                    item,
+                    request_id,
+                    ..
+                } => WorktreeFinishInternalMsg::RecheckLoaded {
+                    request_id,
+                    run_id,
+                    item,
+                    snapshot: Err(err),
+                    target_is_ancestor: None,
+                    rebased_range: None,
+                },
+                WorktreeFinishEffect::LoadAgents {
+                    run_id, select_for, ..
+                } => WorktreeFinishInternalMsg::AgentsLoaded {
+                    run_id,
+                    select_for,
+                    availability: gitcomet_core::worktree_finish::AgentDispatchAvailability::Failed(
+                        err.to_string(),
+                    ),
+                    agents: Err(err),
+                },
                 WorktreeFinishEffect::LaunchAgent {
                     run_id,
                     item,
@@ -156,6 +163,7 @@ pub(super) fn send_unavailable_git_effect_result(
                     item,
                     agent_id,
                     request_id,
+                    attempted: false,
                     result: Err(err),
                 },
                 WorktreeFinishEffect::PollAgent {

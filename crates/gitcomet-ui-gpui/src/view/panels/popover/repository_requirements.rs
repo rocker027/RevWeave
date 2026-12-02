@@ -46,6 +46,7 @@ impl PopoverKind {
             } => match operation {
                 BranchExistsPromptOperation::CreateBranch
                 | BranchExistsPromptOperation::GraphRemoteBranch(_)
+                | BranchExistsPromptOperation::GraphRemoteNameConflict { .. }
                 | BranchExistsPromptOperation::RetryRemoteOverwrite(_)
                 | BranchExistsPromptOperation::CheckoutRemoteBranch { .. } => Some(*repo_id),
                 BranchExistsPromptOperation::RenameBranch { .. } => None,
@@ -107,6 +108,7 @@ impl PopoverKind {
             | Self::ForcePushConfirm { .. }
             | Self::RejectedPushConfirm(_)
             | Self::BranchDeleteConfirm { .. }
+            | Self::BranchWorktreeCleanupConfirm { .. }
             | Self::ForceDeleteBranchConfirm(_)
             | Self::ForceRemoveWorktreeConfirm(_)
             | Self::PullPicker

@@ -1,7 +1,7 @@
 ; Derived from
 ; gpui-component/crates/ui/src/highlighter/languages/javascript/highlights.scm
 ; (Apache-2.0). Local additions preserve parameter highlighting and JSX-in-.js
-; support in GitComet diffs.
+; support in RevWeave diffs.
 
 ; Variables
 ;----------

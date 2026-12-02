@@ -15,7 +15,7 @@
 ; reason queries/nix_injections.scm drops upstream's first rule. Recipes in such
 ; a justfile fall through to the bash default below.
 ;
-; Upstream's `(#set! injection.language "comment")` rule is dropped too: GitComet
+; Upstream's `(#set! injection.language "comment")` rule is dropped too: RevWeave
 ; wires no `comment` grammar, so it resolves to nothing.
 ;
 ; TS_MAX_INJECTION_DEPTH is 1, so a heredoc inside a recipe stays plain.

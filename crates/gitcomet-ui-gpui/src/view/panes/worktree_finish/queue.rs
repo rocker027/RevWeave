@@ -1,11 +1,219 @@
 use super::*;
+use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
-use gitcomet_core::worktree_finish::{AgentDispatchAvailability, AgentSessionState};
+use gitcomet_core::worktree_finish::{
+    AgentDispatchAvailability, AgentSessionState, FinishSnapshot,
+};
+use gitcomet_state::model::WorktreeFinishRun;
 use gitcomet_state::model::{
     CleanupBlocker, CleanupOutcome, DriftKind, DriftResolution, FinishMode, ItemOutcome, ItemPhase,
     Loadable, RunPhase, SkipReason, SquashContentCheck, WorktreeFinishRunId,
 };
 use gitcomet_state::msg::{Msg, WorktreeFinishMsg};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+#[derive(Clone, Eq, PartialEq)]
+struct PollTarget {
+    run_id: WorktreeFinishRunId,
+    item: usize,
+    site: PathBuf,
+    session: String,
+    stop: u32,
+    launched_at: SystemTime,
+}
+
+pub(super) struct AgentPoll {
+    target: PollTarget,
+    exhausted: bool,
+    _task: gpui::Task<()>,
+}
+
+fn poll_target(run: &WorktreeFinishRun) -> Option<(PollTarget, bool)> {
+    let RunPhase::Paused { current } = run.phase else {
+        return None;
+    };
+    poll_target_for_phase(run.id, current, &run.sources.get(current)?.phase)
+}
+
+fn poll_target_for_phase(
+    run_id: WorktreeFinishRunId,
+    item: usize,
+    phase: &ItemPhase,
+) -> Option<(PollTarget, bool)> {
+    let ItemPhase::AgentDispatched {
+        site,
+        stops,
+        session_id: Some(session),
+        pending_poll_id,
+        agent_state,
+        timed_out,
+        launched_at,
+        ..
+    } = phase
+    else {
+        return None;
+    };
+    if session.is_empty()
+        || *timed_out
+        || agent_state
+            .as_ref()
+            .is_some_and(AgentSessionState::triggers_recheck)
+    {
+        return None;
+    }
+    Some((
+        PollTarget {
+            run_id,
+            item,
+            site: site.clone(),
+            session: session.clone(),
+            stop: *stops,
+            launched_at: *launched_at,
+        },
+        pending_poll_id.is_none(),
+    ))
+}
+
+fn sync_agent_poll(
+    this: &mut WorktreeFinishView,
+    repo_id: RepoId,
+    run: &WorktreeFinishRun,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) {
+    let Some((target, _)) = poll_target(run) else {
+        this.agent_poll = None;
+        return;
+    };
+    if this
+        .agent_poll
+        .as_ref()
+        .is_some_and(|poll| poll.target == target)
+    {
+        return;
+    }
+    let expected = target.clone();
+    // Bind the deadline to the launch even if the queue closes and reopens.
+    let remaining = Duration::from_secs(15 * 60)
+        .saturating_sub(target.launched_at.elapsed().unwrap_or_default());
+    let deadline = cx.background_executor().now() + remaining;
+    let task = cx.spawn(async move |view, cx| {
+        loop {
+            let remaining = deadline.saturating_duration_since(cx.background_executor().now());
+            if remaining.is_zero() { break; }
+            cx.background_executor().timer(remaining.min(Duration::from_secs(5))).await;
+            if cx.background_executor().now() >= deadline { break; }
+            let keep_polling = view.update(cx, |this, _| {
+                if this.state.active_repo != Some(repo_id)
+                    || !matches!(&this.route, Some((id, WorktreePopoverKind::FinishQueue { run_id }))
+                        if *id == repo_id && *run_id == expected.run_id) {
+                    return false;
+                }
+                let live = this.state.worktree_finish_runs.iter()
+                    .find(|run| run.id == expected.run_id).and_then(poll_target);
+                let Some((live, ready)) = live else { return false };
+                if live != expected { return false; }
+                if ready {
+                    this.store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::PollAgentIfCurrent {
+                        run_id: expected.run_id,
+                        item: expected.item,
+                        site: expected.site.clone(),
+                        session_id: expected.session.clone(),
+                        stops: expected.stop,
+                    }));
+                }
+                true
+            });
+            if !keep_polling.unwrap_or(false) { return; }
+        }
+        let _ = view.update(cx, |this, cx| {
+            if let Some(poll) = &mut this.agent_poll && poll.target == expected {
+                poll.exhausted = true;
+                cx.notify();
+            }
+        });
+    });
+    this.agent_poll = Some(AgentPoll {
+        target,
+        exhausted: false,
+        _task: task,
+    });
+}
+
+fn selected_source(run: &WorktreeFinishRun, selected_path: Option<&Path>) -> Option<usize> {
+    selected_path
+        .and_then(|path| run.sources.iter().position(|source| source.path == path))
+        .or_else(|| match run.phase {
+            RunPhase::Running { current } | RunPhase::Paused { current }
+                if current < run.sources.len() =>
+            {
+                Some(current)
+            }
+            _ => (!run.sources.is_empty()).then_some(0),
+        })
+}
+
+fn item_label(phase: &ItemPhase, language: Language) -> &'static str {
+    match phase {
+        ItemPhase::Queued => language.text("Queued", "排隊中"),
+        ItemPhase::Running(_) => language.text("Running", "執行中"),
+        ItemPhase::PausedConflict { .. } => language.text("Conflicts", "發生衝突"),
+        ItemPhase::SelectingAiAgent { .. } | ItemPhase::AgentLaunching { .. } => {
+            language.text("Starting AI", "啟動 AI 中")
+        }
+        ItemPhase::AgentDispatched { .. } => language.text("AI dispatched", "已派給 AI"),
+        ItemPhase::AwaitingReview { .. } => language.text("Awaiting review", "待檢閱"),
+        ItemPhase::AwaitingCredential { .. } => language.text("Credentials needed", "需要憑證"),
+        ItemPhase::NeedsDecision { .. } => language.text("Decision needed", "需要決定"),
+        ItemPhase::Done(_) => language.text("Completed", "已完成"),
+        ItemPhase::Skipped(_) => language.text("Skipped", "已略過"),
+        ItemPhase::Failed { .. } => language.text("Failed", "失敗"),
+    }
+}
+
+fn conflict_snapshot(phase: &ItemPhase) -> Option<&FinishSnapshot> {
+    match phase {
+        ItemPhase::PausedConflict { snapshot, .. }
+        | ItemPhase::SelectingAiAgent { snapshot, .. }
+        | ItemPhase::AgentLaunching { snapshot, .. }
+        | ItemPhase::AgentDispatched { snapshot, .. }
+        | ItemPhase::AwaitingReview { snapshot, .. } => Some(snapshot),
+        ItemPhase::NeedsDecision { drift, .. } => match drift {
+            DriftKind::SourceMoved { snapshot, .. }
+            | DriftKind::TargetMoved { snapshot, .. }
+            | DriftKind::AdoptCommit { snapshot, .. }
+            | DriftKind::Aborted { snapshot, .. }
+            | DriftKind::Unexpected { snapshot, .. } => Some(snapshot),
+        },
+        _ => None,
+    }
+}
+
+fn conflict_paths(snapshot: &FinishSnapshot) -> Vec<&PathBuf> {
+    let mut paths: Vec<_> = snapshot
+        .unmerged
+        .iter()
+        .chain(&snapshot.conflict_marker_paths)
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn close_button(
+    theme: AppTheme,
+    language: Language,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::AnyElement {
+    components::Button::new(
+        "worktree_finish_queue_close",
+        language.text("Close", "關閉"),
+    )
+    .style(components::ButtonStyle::Outlined)
+    .on_click(theme, cx, |this, _, _, cx| this.close(cx))
+    .debug_selector(|| "worktree_finish_queue_close".to_string())
+    .into_any_element()
+}
 
 fn short_sha(id: &gitcomet_core::domain::CommitId) -> &str {
     id.as_ref().get(0..8).unwrap_or(id.as_ref())
@@ -82,57 +290,35 @@ fn blocker_text(blocker: &CleanupBlocker, language: Language) -> String {
 }
 
 pub(super) fn panel(
-    this: &mut PopoverHost,
+    this: &mut WorktreeFinishView,
     repo_id: RepoId,
     run_id: WorktreeFinishRunId,
-    cx: &mut gpui::Context<PopoverHost>,
+    cx: &mut gpui::Context<WorktreeFinishView>,
 ) -> gpui::Div {
     let theme = this.theme;
     let language = Language::current(cx);
-    let scaled_px = super::popover_scaled_px_fn(cx);
-
-    let Some(run) = this
-        .state
-        .worktree_finish_runs
-        .iter()
-        .find(|r| r.id == run_id)
-        .cloned()
-    else {
+    let state = this.state.clone();
+    let Some(run) = state.worktree_finish_runs.iter().find(|r| r.id == run_id) else {
+        this.agent_poll = None;
         return div()
-            .flex()
-            .flex_col()
-            .w(scaled_px(640.0))
-            .child(popover_title(
-                theme,
-                language.text("Worktree finish queue", "工作樹收尾佇列"),
+            .size_full()
+            .p_4()
+            .child(language.text(
+                "This worktree finish run is no longer available.",
+                "這次工作樹收尾的紀錄已清除。",
             ))
-            .child(super::popover_rule(theme))
-            .child(super::popover_detail(
-                theme,
-                language.text(
-                    "This worktree finish run is no longer active.",
-                    "此工作樹收尾任務已結束或關閉。",
-                ),
-            ))
-            .child(super::popover_rule(theme))
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .justify_end()
-                    .child(dialog_cancel_button(
-                        "worktree_finish_queue_close",
-                        "worktree_finish_queue_close_hint",
-                        theme,
-                        cx,
-                    )),
-            );
+            .child(close_button(theme, language, cx));
     };
-
+    sync_agent_poll(this, repo_id, run, cx);
     let mode_label = match run.mode {
-        FinishMode::MergeInto => format!("Merge into '{}'", run.target.branch),
-        FinishMode::RebaseOnto => format!("Rebase onto '{}'", run.target.branch),
+        FinishMode::MergeInto => match language {
+            Language::English => format!("Merge into {}", run.target.branch),
+            Language::TraditionalChinese => format!("合併至 {}", run.target.branch),
+        },
+        FinishMode::RebaseOnto => match language {
+            Language::English => format!("Rebase onto {}", run.target.branch),
+            Language::TraditionalChinese => format!("變基至 {}", run.target.branch),
+        },
     };
     let phase_label = match run.phase {
         RunPhase::Previewing => language.text("Previewing", "預覽中"),
@@ -145,18 +331,81 @@ pub(super) fn panel(
         RunPhase::Aborted => language.text("Aborted", "已中止"),
     };
 
+    let selected = selected_source(run, this.selected_path.as_deref());
     let mut rows = div()
         .id("worktree_finish_queue_rows")
         .debug_selector(|| "worktree_finish_queue_rows".to_string())
-        .px_2()
-        .py_1()
+        .w(gpui::relative(0.35))
+        .max_w(px(420.0))
+        .min_w_0()
+        .min_h_0()
+        .border_r_1()
+        .border_color(theme.colors.stroke.subtle)
         .flex()
         .flex_col()
-        .gap_2()
-        .max_h(scaled_px(360.0))
         .overflow_y_scroll();
+    let mut detail = div()
+        .id("worktree_finish_queue_detail")
+        .debug_selector(|| "worktree_finish_queue_detail".to_string())
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3();
 
     for (ix, src) in run.sources.iter().enumerate() {
+        let selected = selected == Some(ix);
+        let path = src.path.clone();
+        rows = rows.child(
+            div()
+                .id(("worktree_finish_queue_item", ix))
+                .debug_selector(move || format!("worktree_finish_queue_item_{ix}"))
+                .px_3()
+                .py_2()
+                .flex_none()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_l_2()
+                .border_color(if selected {
+                    theme.colors.interaction.selected_indicator
+                } else {
+                    theme.colors.surface.panel
+                })
+                .control_interaction(
+                    controls::InteractionStyle::new(theme),
+                    controls::InteractionState::default()
+                        .selected(selected, theme.colors.interaction.selected_background),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{}. {}", ix + 1, src.branch)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(theme.ui_text(11.0))
+                        .text_color(theme.colors.foreground.secondary)
+                        .child(item_label(&src.phase, language)),
+                )
+                .on_activate(
+                    false,
+                    controls::ControlActivation::Composite,
+                    cx.listener(move |this, _e: &gpui::ClickEvent, _, cx| {
+                        this.selected_path = Some(path.clone());
+                        cx.notify();
+                    }),
+                ),
+        );
+        if !selected {
+            continue;
+        }
         let status_text = match &src.phase {
             ItemPhase::Queued => {
                 if matches!(run.phase, RunPhase::AwaitingConfirm { .. }) && ix >= run.resume_from {
@@ -202,28 +451,20 @@ pub(super) fn panel(
                 Language::TraditionalChinese => format!("執行中（{step:?}）"),
             },
             ItemPhase::PausedConflict {
-                site,
-                stops,
-                snapshot,
-                ..
+                stops, snapshot, ..
             } => match language {
                 Language::English => format!(
-                    "Conflict ({} file(s), stop #{stops}) at {}",
-                    snapshot
-                        .unmerged
-                        .len()
-                        .max(snapshot.conflict_marker_paths.len()),
-                    site.display()
+                    "Conflict ({} file(s), stop #{stops})",
+                    conflict_paths(snapshot).len()
                 ),
                 Language::TraditionalChinese => format!(
-                    "衝突：{} 個檔案（第 {stops} 次停頓），於 {}",
-                    snapshot
-                        .unmerged
-                        .len()
-                        .max(snapshot.conflict_marker_paths.len()),
-                    site.display()
+                    "{} 個衝突檔案（第 {stops} 次暫停）",
+                    conflict_paths(snapshot).len()
                 ),
             },
+            ItemPhase::SelectingAiAgent { .. } => language
+                .text("Finding default AI agent…", "正在尋找預設 AI 助理…")
+                .to_string(),
             ItemPhase::AgentLaunching { agent_id, .. } => match language {
                 Language::English => format!("Launching agent {agent_id}…"),
                 Language::TraditionalChinese => format!("正在啟動 agent {agent_id}…"),
@@ -423,34 +664,71 @@ pub(super) fn panel(
         };
 
         let mut card = div()
-            .debug_selector(move || format!("worktree_finish_queue_item_{ix}"))
-            .px_2()
-            .py_1()
-            .rounded(px(theme.radii.row))
-            .border_1()
-            .border_color(theme.colors.stroke.subtle)
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.ui_text(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{}. {}", ix + 1, src.branch)),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.ui_text(11.0))
-                            .text_color(theme.colors.foreground.secondary)
-                            .child(status_text),
-                    ),
+                    .text_size(theme.ui_text(17.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(src.branch.clone()),
+            )
+            .child(
+                div()
+                    .text_size(theme.ui_text(12.0))
+                    .text_color(theme.colors.foreground.secondary)
+                    .child(src.path.display().to_string()),
+            )
+            .child(div().text_size(theme.ui_text(13.0)).child(status_text));
+        if let Some(site) = src.phase.conflict_site()
+            && site != src.path
+        {
+            let label = match language {
+                Language::English => format!("Execution worktree: {}", site.display()),
+                Language::TraditionalChinese => format!("執行工作樹：{}", site.display()),
+            };
+            card = card.child(div().text_size(theme.ui_text(12.0)).child(label));
+        }
+        if src.squash {
+            card = card.child(
+                div()
+                    .text_size(theme.ui_text(12.0))
+                    .child(language.text("Squash into one commit", "壓成單筆提交")),
             );
-
+        }
+        if src.remove_after
+            && matches!(src.cleanup, CleanupOutcome::NotRequested)
+            && !src.phase.is_terminal()
+        {
+            card = card.child(div().text_size(theme.ui_text(12.0)).child(language.text(
+                "Remove the folder after the batch if cleanup checks pass.",
+                "整批結束時，通過清理檢查後會移除資料夾。",
+            )));
+        }
+        if let Some(snapshot) = conflict_snapshot(&src.phase) {
+            let paths = conflict_paths(snapshot);
+            if !paths.is_empty() {
+                let mut files = div()
+                    .debug_selector(|| "worktree_finish_actual_conflicts".to_string())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(language.text("Conflicted files", "衝突檔案")),
+                    );
+                for path in paths {
+                    files = files.child(
+                        div()
+                            .text_size(theme.ui_text(12.0))
+                            .child(path.display().to_string()),
+                    );
+                }
+                card = card.child(files);
+            }
+        }
         if let Some(cleanup_str) = cleanup_line {
             card = card.child(
                 div()
@@ -461,15 +739,29 @@ pub(super) fn panel(
         }
 
         if run.phase == (RunPhase::Paused { current: ix }) {
-            card = render_paused_item_actions(
-                card, this, &run, src, repo_id, run_id, theme, language, cx,
-            );
+            card = render_paused_item_actions(card, run, ix, theme, language, cx);
+            if this.agent_poll.as_ref().is_some_and(|poll| poll.exhausted) {
+                card = card.child(div().text_size(theme.ui_text(12.0)).child(language.text(
+                    "Automatic checks have ended. Use Poll agent for an update.",
+                    "自動查詢已結束，可點選「更新 agent 狀態」繼續追蹤。",
+                )));
+            }
         }
 
-        rows = rows.child(card);
+        for note in &src.cleanup_notes {
+            card = card.child(div().text_size(theme.ui_text(11.0)).child(note.clone()));
+        }
+        detail = detail.child(card);
     }
 
     let mut notes = div().px_2().py_1().flex().flex_col().gap_1();
+    if let Some(error) = &run.last_error {
+        notes = notes.child(
+            div()
+                .text_color(theme.colors.status.danger.foreground)
+                .child(error.clone()),
+        );
+    }
     if let Some(note) = &run.temp_worktree_kept_note {
         notes = notes.child(
             div()
@@ -535,26 +827,77 @@ pub(super) fn panel(
     ) && !run.is_initial_draft();
     let is_finished = !run.is_active();
 
+    let can_abort_paused = matches!(run.phase, RunPhase::Paused { current }
+        if run.sources.get(current).is_some_and(|src| !matches!(src.phase, ItemPhase::SelectingAiAgent {..} | ItemPhase::AgentLaunching {..})));
     div()
+        .size_full()
+        .min_h_0()
+        .min_w_0()
         .flex()
         .flex_col()
-        .w(scaled_px(640.0))
-        .child(popover_title(
-            theme,
-            format!("{mode_label} · {phase_label}"),
-        ))
-        .child(super::popover_rule(theme))
-        .child(rows)
-        .child(notes)
-        .child(super::popover_rule(theme))
+        .bg(theme.colors.surface.panel)
         .child(
             div()
-                .px_2()
-                .py_1()
+                .px_4()
+                .py_2()
                 .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.colors.stroke.subtle)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(theme.ui_text(15.0))
+                        .child(mode_label),
+                )
+                .child(
+                    div()
+                        .text_size(theme.ui_text(12.0))
+                        .text_color(theme.colors.foreground.secondary)
+                        .child(phase_label),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .child(rows)
+                .child(detail.child(notes)),
+        )
+        .child(
+            div()
+                .border_t_1()
+                .border_color(theme.colors.stroke.subtle)
+                .px_3()
+                .py_2()
+                .flex_none()
+                .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
                 .gap_2()
+                .when(can_abort_paused, |d| {
+                    d.child(
+                        components::Button::new(
+                            "worktree_finish_abort_remaining",
+                            language.text("Abort remaining", "中止剩餘"),
+                        )
+                        .style(components::ButtonStyle::Danger)
+                        .on_click(theme, cx, move |this, _, _, _| {
+                            this.store.dispatch(Msg::WorktreeFinish(
+                                WorktreeFinishMsg::AbortRemaining {
+                                    run_id,
+                                    keep_conflict_state: true,
+                                },
+                            ));
+                        })
+                        .debug_selector(|| "worktree_finish_abort_remaining".to_string()),
+                    )
+                })
                 .when(can_abort_refreshed, |d| {
                     d.child(
                         components::Button::new(
@@ -581,8 +924,7 @@ pub(super) fn panel(
                         )
                         .style(components::ButtonStyle::Filled)
                         .on_click(theme, cx, move |this, _e, _w, _cx| {
-                            let terminals =
-                                super::worktree_finish_setup::running_terminal_paths(this);
+                            let terminals = this.store.running_terminal_paths();
                             this.store
                                 .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
                                     run_id,
@@ -605,34 +947,32 @@ pub(super) fn panel(
                                 .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Dismiss {
                                     run_id,
                                 }));
-                            this.close_popover(cx);
+                            this.close(cx);
                         })
                         .debug_selector(|| "worktree_finish_dismiss_run".to_string()),
                     )
                 })
-                .child(dialog_cancel_button(
-                    "worktree_finish_queue_close",
-                    "worktree_finish_queue_close_hint",
-                    theme,
-                    cx,
-                )),
+                .child(close_button(theme, language, cx)),
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_paused_item_actions(
     mut card: gpui::Div,
-    _this: &PopoverHost,
-    run: &gitcomet_state::model::WorktreeFinishRun,
-    src: &gitcomet_state::model::FinishSource,
-    _repo_id: RepoId,
-    run_id: WorktreeFinishRunId,
+    run: &WorktreeFinishRun,
+    item: usize,
     theme: AppTheme,
     language: Language,
-    cx: &mut gpui::Context<PopoverHost>,
+    cx: &mut gpui::Context<WorktreeFinishView>,
 ) -> gpui::Div {
+    let run_id = run.id;
+    let src = &run.sources[item];
     match &src.phase {
-        ItemPhase::PausedConflict { site, .. } => {
+        ItemPhase::PausedConflict {
+            site,
+            stops,
+            before_head,
+            snapshot,
+        } => {
             if run.mode == FinishMode::MergeInto && src.squash {
                 card = card.child(
                     div()
@@ -645,11 +985,43 @@ fn render_paused_item_actions(
                 );
             }
             let site_open = site.clone();
+            let ai_site = site.clone();
+            let ai_head = before_head.clone();
+            let ai_stops = *stops;
+            let has_conflicts =
+                !snapshot.unmerged.is_empty() || !snapshot.conflict_marker_paths.is_empty();
+            if let Some(error) = &run.agent_dispatch.last_error {
+                card = card.child(
+                    div()
+                        .text_color(theme.colors.status.danger.foreground)
+                        .child(error.clone()),
+                );
+            }
             let mut action_row = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_1()
+                .child(
+                    components::Button::new(
+                        "worktree_finish_resolve_with_ai",
+                        language.text("Resolve with AI", "讓 AI 解決衝突"),
+                    )
+                    .style(components::ButtonStyle::Filled)
+                    .disabled(src.agent_receipt_unknown || !has_conflicts)
+                    .on_click(theme, cx, move |this, _, _, _| {
+                        this.store.dispatch(Msg::WorktreeFinish(
+                            WorktreeFinishMsg::ResolveWithAi {
+                                run_id,
+                                item,
+                                site: ai_site.clone(),
+                                stops: ai_stops,
+                                before_head: ai_head.clone(),
+                            },
+                        ));
+                    })
+                    .debug_selector(|| "worktree_finish_resolve_with_ai".to_string()),
+                )
                 .child(
                     components::Button::new(
                         "worktree_finish_open_site",
@@ -658,7 +1030,7 @@ fn render_paused_item_actions(
                     .style(components::ButtonStyle::Outlined)
                     .on_click(theme, cx, move |this, _e, _w, cx| {
                         this.store.dispatch(Msg::OpenRepo(site_open.clone()));
-                        this.close_popover(cx);
+                        this.close(cx);
                     })
                     .debug_selector(|| "worktree_finish_open_site".to_string()),
                 )
@@ -699,22 +1071,6 @@ fn render_paused_item_actions(
                             .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::SkipItem { run_id }));
                     })
                     .debug_selector(|| "worktree_finish_skip".to_string()),
-                )
-                .child(
-                    components::Button::new(
-                        "worktree_finish_abort_remaining",
-                        language.text("Abort remaining", "中止剩餘"),
-                    )
-                    .style(components::ButtonStyle::Danger)
-                    .on_click(theme, cx, move |this, _e, _w, _cx| {
-                        this.store.dispatch(Msg::WorktreeFinish(
-                            WorktreeFinishMsg::AbortRemaining {
-                                run_id,
-                                keep_conflict_state: true,
-                            },
-                        ));
-                    })
-                    .debug_selector(|| "worktree_finish_abort_remaining".to_string()),
                 );
 
             if src.agent_receipt_unknown {
@@ -774,13 +1130,6 @@ fn render_paused_item_actions(
                                     "找不到 Orca CLI，請在分頁手動解決衝突。",
                                 )),
                         );
-                    } else if let Some(err) = &run.agent_dispatch.last_error {
-                        card = card.child(
-                            div()
-                                .text_size(theme.ui_text(11.0))
-                                .text_color(theme.colors.status.danger.foreground)
-                                .child(err.clone()),
-                        );
                     }
                 }
                 Loadable::NotLoaded => {}
@@ -805,12 +1154,15 @@ fn render_paused_item_actions(
             );
         }
         ItemPhase::AgentDispatched {
+            pending_poll_id,
+            session_id,
             last_assistant_message,
             ..
         } => {
             if let Some(msg) = last_assistant_message {
                 card = card.child(
                     div()
+                        .debug_selector(|| "worktree_finish_agent_message".to_string())
                         .text_size(theme.ui_text(11.0))
                         .text_color(theme.colors.foreground.secondary)
                         .child(msg.clone()),
@@ -819,6 +1171,7 @@ fn render_paused_item_actions(
             card = card.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .child(
@@ -827,6 +1180,10 @@ fn render_paused_item_actions(
                             language.text("Poll agent", "更新 agent 狀態"),
                         )
                         .style(components::ButtonStyle::Outlined)
+                        .disabled(
+                            pending_poll_id.is_some()
+                                || session_id.as_deref().is_none_or(str::is_empty),
+                        )
                         .on_click(theme, cx, move |this, _e, _w, _cx| {
                             this.store.dispatch(Msg::WorktreeFinish(
                                 WorktreeFinishMsg::PollAgent { run_id },
@@ -869,6 +1226,7 @@ fn render_paused_item_actions(
                 card.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_1()
                         .child(
@@ -879,7 +1237,7 @@ fn render_paused_item_actions(
                             .style(components::ButtonStyle::Outlined)
                             .on_click(theme, cx, move |this, _e, _w, cx| {
                                 this.store.dispatch(Msg::OpenRepo(site_open.clone()));
-                                this.close_popover(cx);
+                                this.close(cx);
                             })
                             .debug_selector(|| "worktree_finish_open_site".to_string()),
                         )
@@ -1058,45 +1416,21 @@ fn render_paused_item_actions(
                     );
                 }
                 DriftKind::TargetMoved { .. } => {
-                    row = row
-                        .child(
-                            components::Button::new(
-                                "worktree_finish_accept_target",
-                                language.text("Re-preview with new target", "以新目標重新預覽"),
-                            )
-                            .style(components::ButtonStyle::Filled)
-                            .on_click(
-                                theme,
-                                cx,
-                                move |this, _e, _w, _cx| {
-                                    this.store.dispatch(Msg::WorktreeFinish(
-                                        WorktreeFinishMsg::ResolveDrift {
-                                            run_id,
-                                            choice: DriftResolution::RefreshPreview,
-                                        },
-                                    ));
-                                },
-                            ),
+                    row = row.child(
+                        components::Button::new(
+                            "worktree_finish_accept_target",
+                            language.text("Re-preview with new target", "以新目標重新預覽"),
                         )
-                        .child(
-                            components::Button::new(
-                                "worktree_finish_abort_remaining",
-                                language.text("Abort remaining", "中止剩餘"),
-                            )
-                            .style(components::ButtonStyle::Danger)
-                            .on_click(
-                                theme,
-                                cx,
-                                move |this, _e, _w, _cx| {
-                                    this.store.dispatch(Msg::WorktreeFinish(
-                                        WorktreeFinishMsg::ResolveDrift {
-                                            run_id,
-                                            choice: DriftResolution::AbortRemaining,
-                                        },
-                                    ));
+                        .style(components::ButtonStyle::Filled)
+                        .on_click(theme, cx, move |this, _e, _w, _cx| {
+                            this.store.dispatch(Msg::WorktreeFinish(
+                                WorktreeFinishMsg::ResolveDrift {
+                                    run_id,
+                                    choice: DriftResolution::RefreshPreview,
                                 },
-                            ),
-                        );
+                            ));
+                        }),
+                    );
                 }
                 DriftKind::Unexpected { .. } => {
                     row = row
@@ -1134,25 +1468,6 @@ fn render_paused_item_actions(
                                     ));
                                 },
                             ),
-                        )
-                        .child(
-                            components::Button::new(
-                                "worktree_finish_abort_remaining",
-                                language.text("Abort remaining", "中止剩餘"),
-                            )
-                            .style(components::ButtonStyle::Danger)
-                            .on_click(
-                                theme,
-                                cx,
-                                move |this, _e, _w, _cx| {
-                                    this.store.dispatch(Msg::WorktreeFinish(
-                                        WorktreeFinishMsg::ResolveDrift {
-                                            run_id,
-                                            choice: DriftResolution::AbortRemaining,
-                                        },
-                                    ));
-                                },
-                            ),
                         );
                 }
             }
@@ -1168,41 +1483,86 @@ fn render_paused_item_actions(
                 );
             }
             card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        components::Button::new(
-                            "worktree_finish_skip",
-                            language.text("Skip item", "略過此筆"),
-                        )
-                        .style(components::ButtonStyle::Outlined)
-                        .on_click(theme, cx, move |this, _e, _w, _cx| {
-                            this.store
-                                .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::SkipItem {
-                                    run_id,
-                                }));
-                        }),
+                div().flex().items_center().gap_1().child(
+                    components::Button::new(
+                        "worktree_finish_skip",
+                        language.text("Skip item", "略過此筆"),
                     )
-                    .child(
-                        components::Button::new(
-                            "worktree_finish_abort_remaining",
-                            language.text("Abort remaining", "中止剩餘"),
-                        )
-                        .style(components::ButtonStyle::Danger)
-                        .on_click(theme, cx, move |this, _e, _w, _cx| {
-                            this.store.dispatch(Msg::WorktreeFinish(
-                                WorktreeFinishMsg::AbortRemaining {
-                                    run_id,
-                                    keep_conflict_state: true,
-                                },
-                            ));
-                        }),
-                    ),
+                    .style(components::ButtonStyle::Outlined)
+                    .on_click(theme, cx, move |this, _e, _w, _cx| {
+                        this.store
+                            .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::SkipItem { run_id }));
+                    }),
+                ),
             );
         }
         _ => {}
     }
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_reports_each_actual_conflict_once_across_index_and_marker_results() {
+        let snapshot = FinishSnapshot {
+            unmerged: vec!["a".into(), "b".into()],
+            conflict_marker_paths: vec!["c".into(), "b".into()],
+            ..Default::default()
+        };
+        let paths: Vec<_> = conflict_paths(&snapshot)
+            .into_iter()
+            .map(PathBuf::as_path)
+            .collect();
+        assert_eq!(paths, [Path::new("a"), Path::new("b"), Path::new("c")]);
+    }
+
+    #[test]
+    fn queue_auto_poll_requires_an_exact_live_session_and_waits_for_pending_replies() {
+        let run_id = WorktreeFinishRunId(1);
+        let mut phase = ItemPhase::AgentDispatched {
+            site: "target".into(),
+            stops: 2,
+            before_head: CommitId("abc".into()),
+            agent_id: "agent".into(),
+            session_id: None,
+            operation_id: None,
+            launched_at: std::time::SystemTime::UNIX_EPOCH,
+            last_polled_at: None,
+            pending_poll_id: None,
+            agent_state: None,
+            last_assistant_message: None,
+            timed_out: false,
+            snapshot: FinishSnapshot::default(),
+        };
+        assert!(poll_target_for_phase(run_id, 3, &phase).is_none());
+        if let ItemPhase::AgentDispatched {
+            session_id,
+            pending_poll_id,
+            ..
+        } = &mut phase
+        {
+            *session_id = Some("session".into());
+            *pending_poll_id = Some(4);
+        }
+        let (key, ready) = poll_target_for_phase(run_id, 3, &phase).unwrap();
+        assert!(!ready);
+        assert_eq!(
+            (key.item, key.site.as_path(), key.session.as_str(), key.stop),
+            (3, Path::new("target"), "session", 2)
+        );
+        if let ItemPhase::AgentDispatched {
+            pending_poll_id, ..
+        } = &mut phase
+        {
+            *pending_poll_id = None;
+        }
+        assert!(poll_target_for_phase(run_id, 3, &phase).unwrap().1);
+        if let ItemPhase::AgentDispatched { agent_state, .. } = &mut phase {
+            *agent_state = Some(AgentSessionState::Done);
+        }
+        assert!(poll_target_for_phase(run_id, 3, &phase).is_none());
+    }
 }

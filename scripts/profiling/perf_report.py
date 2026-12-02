@@ -266,7 +266,7 @@ def compare(manifests, allocations=False):
 
 
 def render(manifest):
-    lines = [f"GitComet performance: {manifest['session']}",
+    lines = [f"RevWeave performance: {manifest['session']}",
              "Timing targets are alerts; dev and release use separate thresholds. Failed witnesses are validation failures.",
              "See findings.json for ranked evidence and capture directories."]
     for case in manifest["cases"]:

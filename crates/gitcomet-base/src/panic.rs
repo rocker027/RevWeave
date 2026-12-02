@@ -1,6 +1,5 @@
-//! Containing a panic in code GitComet does not own, whose panic the caller
-//! maps to a fallback, so the crash hook does not report a crash that never
-//! happened. A panic in GitComet's own code stays a crash report.
+//! Suppress crash reports for third-party panics handled by a caller's fallback.
+//! Panics in application code still go through the usual crash hook.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};

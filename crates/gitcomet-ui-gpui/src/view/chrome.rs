@@ -10,6 +10,8 @@
 //! [`client_side_decoration_inset`] and the resize band derived from it -- is a
 //! pointer target on the window edge rather than something in the bar, and
 //! deliberately still follows the UI scale.
+mod commit_profiles;
+
 use super::*;
 use crate::kit::click::PointerClickExt as _;
 use crate::kit::window_chrome::{
@@ -673,6 +675,9 @@ impl Render for TitleBarView {
             .child(drag_surface)
             .child(leading)
             .child(middle)
+            .when(repo_tab_actions_enabled, |bar| {
+                bar.children(self.commit_profile_button(cx))
+            })
             .child(window_controls_cluster(right_controls))
             .into_any_element()
     }

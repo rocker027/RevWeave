@@ -458,6 +458,7 @@ mod tests {
                     hooks: gitcomet_core::services::GitHooks::Run,
                     stage_paths: Vec::new(),
                     fixup_target: None,
+                    identity: None,
                 },
             },
         ] {

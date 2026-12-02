@@ -521,7 +521,7 @@ impl SettingsWindowView {
     }
 
     /// One detected executable, stacked so narrow windows never squeeze it: the
-    /// program name and its status, then the detected version, then why GitComet
+    /// program name and its status, then the detected version, then why the app
     /// needs the program.
     fn runtime_tool_row(
         &self,

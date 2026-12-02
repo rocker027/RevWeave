@@ -11,9 +11,10 @@ use gitcomet_core::domain::{
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::path_utils::{canonicalize_or_original, symlink_free_write_target};
 use gitcomet_core::services::{
-    CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome, GitHooks,
-    GraphRemoteCheckoutOutcome, Result,
+    BranchWorktreeCleanup, CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome,
+    GitHooks, GraphRemoteCheckoutOutcome, Result, WorktreeBranchDeletion,
 };
+use gitcomet_core::worktree_finish::IgnoredFilesFingerprint;
 use gix::bstr::ByteSlice as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
@@ -86,12 +87,32 @@ fn branch_in_use_worktree_path(
     repo: &gix::Repository,
     branch: &str,
 ) -> Result<Option<WorktreeHoldingBranch>> {
+    branch_in_use_except(repo, branch, None, false)
+}
+
+fn branch_in_use_except(
+    repo: &gix::Repository,
+    branch: &str,
+    allowed_linked_workdir: Option<&Path>,
+    protect_bare_head: bool,
+) -> Result<Option<WorktreeHoldingBranch>> {
     // `worktrees()` only lists linked worktrees, so start from the owner repo to
-    // include the main worktree even when GitComet is opened from a linked one.
+    // include the main worktree even when the backend was opened from a linked one.
     let owner_repo = repo
         .main_repo()
         .map_err(|e| Error::new(ErrorKind::Backend(format!("gix main_repo: {e}"))))?;
     let branch_ref_name = local_branch_ref_name(branch);
+    if protect_bare_head && owner_repo.is_bare() {
+        // The bare owner's HEAD is independent of the invoking linked checkout.
+        let mut cmd = git_workdir_cmd_for(owner_repo.common_dir());
+        cmd.args(["branch", "--show-current"]);
+        let current = crate::util::run_git_capture(cmd, "git branch --show-current")?;
+        if current.trim_end_matches(['\r', '\n']) == branch {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Local branch '{branch}' is the bare repository's HEAD and cannot be deleted."
+            ))));
+        }
+    }
     if let Some(workdir) = owner_repo.workdir()
         && worktree_branch_hold(&owner_repo, branch_ref_name.as_str())?.is_some()
     {
@@ -101,6 +122,7 @@ fn branch_in_use_worktree_path(
     let worktrees = owner_repo
         .worktrees()
         .map_err(|e| Error::new(ErrorKind::Backend(format!("gix worktrees: {e}"))))?;
+    let mut found_allowed = false;
     for proxy in worktrees {
         let worktree = match proxy.base() {
             Ok(workdir) => WorktreeHoldingBranch::Workdir(workdir),
@@ -111,11 +133,29 @@ fn branch_in_use_worktree_path(
             .map_err(|e| {
                 Error::new(ErrorKind::Backend(format!("gix open linked worktree: {e}")))
             })?;
-        if worktree_branch_hold(&linked_repo, branch_ref_name.as_str())?.is_some() {
+        if let Some(hold) = worktree_branch_hold(&linked_repo, branch_ref_name.as_str())? {
+            if hold == BranchHold::Head
+                && let Some(allowed) = allowed_linked_workdir
+                && let WorktreeHoldingBranch::Workdir(path) = &worktree
+                && canonicalize_or_original(path.clone()) == allowed
+            {
+                if found_allowed {
+                    return Err(Error::new(ErrorKind::Backend(
+                        "The selected worktree has ambiguous Git metadata.".into(),
+                    )));
+                }
+                found_allowed = true;
+                continue;
+            }
             return Ok(Some(worktree));
         }
     }
 
+    if allowed_linked_workdir.is_some() && !found_allowed {
+        return Err(Error::new(ErrorKind::Backend(format!(
+            "The selected worktree no longer checks out '{branch}'. Review the branch again."
+        ))));
+    }
     Ok(None)
 }
 
@@ -733,14 +773,24 @@ impl GixRepo {
         }
     }
 
-    /// Without an explicit force, both tips must remain reachable from HEAD after deletion.
-    fn combined_delete_local_tip(&self, local: &str, force: bool) -> Result<CommitId> {
+    /// Only the linked worktree explicitly selected for removal may hold the branch.
+    fn checked_local_deletion_tip(
+        &self,
+        local: &str,
+        allow_unmerged: bool,
+        allowed_linked_workdir: Option<&Path>,
+    ) -> Result<CommitId> {
         if self.ref_is_symbolic(&format!("refs/heads/{local}"))? {
             return Err(Error::new(ErrorKind::Backend(
-                "Select a direct local branch before deleting both branches.".into(),
+                "Select a direct local branch before cleanup.".into(),
             )));
         }
-        if let Some(holding) = branch_in_use_worktree_path(&self.reopen_repo()?, local)? {
+        if let Some(holding) = branch_in_use_except(
+            &self.reopen_repo()?,
+            local,
+            allowed_linked_workdir,
+            !allow_unmerged,
+        )? {
             return Err(Error::new(ErrorKind::Backend(format!(
                 "Local branch '{local}' is used by worktree '{}'.",
                 holding.display_path().display()
@@ -753,36 +803,29 @@ impl GixRepo {
                     "Local branch '{local}' no longer exists."
                 )))
             })?;
-        let head = self
-            .verified_commit("HEAD")?
-            .ok_or_else(|| Error::new(ErrorKind::Backend("HEAD has no commit.".into())))?;
-        if !force && !self.commit_is_ancestor(&tip, &head)? {
-            return Err(Error::new(ErrorKind::Backend(format!(
-                "Local branch '{local}' is not fully merged into HEAD. Merge it before deleting both branches."
-            ))));
+        if !allow_unmerged {
+            let head = self
+                .verified_commit("HEAD")?
+                .ok_or_else(|| Error::new(ErrorKind::Backend("HEAD has no commit.".into())))?;
+            if !self.commit_is_ancestor(&tip, &head)? {
+                return Err(Error::new(ErrorKind::Backend(format!(
+                    "Local branch '{local}' is not fully merged into HEAD. Merge it before deleting the branch."
+                ))));
+            }
         }
         Ok(tip)
     }
 
-    pub(super) fn delete_local_and_remote_branch_with_output_impl(
+    fn check_remote_branch_deletion(
         &self,
-        local: &str,
-        remote: &str,
-        branch: &str,
+        upstream: &Upstream,
         force: bool,
-        expected_local: &CommitId,
         expected_remote: &CommitId,
-    ) -> Result<CommandOutput> {
-        validate_ref_like_arg(local, "local branch name")?;
+    ) -> Result<()> {
+        let Upstream { remote, branch } = upstream;
         validate_ref_like_arg(remote, "remote name")?;
         validate_ref_like_arg(branch, "remote branch name")?;
-        validate_hex_commit_id(expected_local)?;
         validate_hex_commit_id(expected_remote)?;
-        if self.combined_delete_local_tip(local, force)?.as_ref() != expected_local.as_ref() {
-            return Err(Error::new(ErrorKind::Backend(format!(
-                "Local branch '{local}' changed since deletion was confirmed. Review the branch again."
-            ))));
-        }
         let mut cmd = self.git_workdir_cmd();
         cmd.args(["remote", "get-url", "--push", "--all", remote]);
         let push_urls = crate::util::run_git_capture(
@@ -792,11 +835,7 @@ impl GixRepo {
         if push_urls.lines().count() != 1 {
             return Err(Error::new(ErrorKind::Backend("Deleting both branches requires one push URL. Select remote deletion separately for a remote with several push URLs.".into())));
         }
-        let upstream = Upstream {
-            remote: remote.to_string(),
-            branch: branch.to_string(),
-        };
-        let tracking = self.live_tracking_ref(&upstream, "delete local and remote branch")?;
+        let tracking = self.live_tracking_ref(upstream, "delete local and remote branch")?;
         let current_remote = self.verified_commit(&tracking)?.ok_or_else(|| {
             Error::new(ErrorKind::Backend(
                 "Fetch and review the remote branch before deleting both branches.".into(),
@@ -813,8 +852,58 @@ impl GixRepo {
         if !force && !self.commit_is_ancestor(expected_remote, &head)? {
             return Err(Error::new(ErrorKind::Backend("The remote branch is not fully merged into HEAD. Merge it before deleting both branches.".into())));
         }
-        let mut output =
-            self.delete_remote_branch_with_lease_impl(remote, branch, Some(expected_remote))?;
+        Ok(())
+    }
+
+    fn delete_checked_local_ref(&self, local: &str, expected_local: &CommitId) -> Result<()> {
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "update-ref",
+            "--no-deref",
+            "-d",
+            &format!("refs/heads/{local}"),
+            expected_local.as_ref(),
+        ]);
+        run_git_simple(cmd, "git update-ref checked local branch deletion")?;
+        let config = self
+            .reopen_repo()
+            .and_then(|repo| delete_local_branch_config_section(&repo, local));
+        config.map_err(|error| {
+            Error::new(ErrorKind::Backend(format!(
+                "Local branch '{local}' was deleted, but its configuration could not be removed: {error}"
+            )))
+        })
+    }
+
+    pub(super) fn delete_local_and_remote_branch_with_output_impl(
+        &self,
+        local: &str,
+        remote: &str,
+        branch: &str,
+        force: bool,
+        expected_local: &CommitId,
+        expected_remote: &CommitId,
+    ) -> Result<CommandOutput> {
+        validate_ref_like_arg(local, "local branch name")?;
+        validate_hex_commit_id(expected_local)?;
+        if self.checked_local_deletion_tip(local, force, None)? != *expected_local {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Local branch '{local}' changed since deletion was confirmed. Review the branch again."
+            ))));
+        }
+        let upstream = Upstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        };
+        self.check_remote_branch_deletion(&upstream, force, expected_remote)?;
+        let mut output = self
+            .delete_remote_branch_with_lease_impl(remote, branch, Some(expected_remote))
+            .map_err(|error| {
+                let context = format!(
+                    "Deletion of '{remote}/{branch}' failed before deleting local branch '{local}'"
+                );
+                error.with_context(context, None)
+            })?;
         let delete_local = (|| {
             let head = self
                 .verified_commit("HEAD")?
@@ -824,21 +913,12 @@ impl GixRepo {
                     "HEAD changed and no longer contains the deleted remote branch.".into(),
                 )));
             }
-            if self.combined_delete_local_tip(local, force)? != *expected_local {
+            if self.checked_local_deletion_tip(local, force, None)? != *expected_local {
                 return Err(Error::new(ErrorKind::Backend(
                     "The local branch moved during remote deletion.".into(),
                 )));
             }
-            let mut cmd = self.git_workdir_cmd();
-            cmd.args([
-                "update-ref",
-                "--no-deref",
-                "-d",
-                &format!("refs/heads/{local}"),
-                expected_local.as_ref(),
-            ]);
-            run_git_simple(cmd, "git update-ref checked local branch deletion")?;
-            delete_local_branch_config_section(&self.reopen_repo()?, local)
+            self.delete_checked_local_ref(local, expected_local)
         })();
         if let Err(error) = delete_local {
             return Err(Error::new(ErrorKind::Backend(format!(
@@ -849,6 +929,85 @@ impl GixRepo {
             .stdout
             .push_str(&format!("\nDeleted local branch {local}.\n"));
         Ok(output)
+    }
+
+    pub(super) fn cleanup_branch_worktree_impl(
+        &self,
+        cleanup: &BranchWorktreeCleanup,
+    ) -> Result<CommandOutput> {
+        let BranchWorktreeCleanup {
+            path,
+            local,
+            expected_local,
+            branches,
+        } = cleanup;
+        validate_ref_like_arg(local, "local branch name")?;
+        validate_hex_commit_id(expected_local)?;
+        if !path.is_absolute() {
+            return Err(Error::new(ErrorKind::Backend(
+                "Select an absolute linked worktree path.".into(),
+            )));
+        }
+        let path = canonicalize_or_original(path.clone());
+        if canonicalize_or_original(self.spec.workdir.clone()).starts_with(&path) {
+            return Err(Error::new(ErrorKind::Backend(
+                "Cannot remove the current worktree.".into(),
+            )));
+        }
+        let check_local = |allowed_workdir| {
+            let keep = matches!(branches, WorktreeBranchDeletion::Keep);
+            if self.checked_local_deletion_tip(local, keep, allowed_workdir)? != *expected_local {
+                return Err(Error::new(ErrorKind::Backend(format!(
+                    "Local branch '{local}' changed since cleanup was confirmed."
+                ))));
+            }
+            Ok(())
+        };
+        check_local(Some(&path))?;
+        if let WorktreeBranchDeletion::LocalAndRemote {
+            upstream,
+            expected_remote,
+        } = branches
+        {
+            self.check_remote_branch_deletion(upstream, false, expected_remote)?;
+        }
+        let removed = self.remove_worktree_checked_impl(
+            &path,
+            expected_local,
+            local,
+            &IgnoredFilesFingerprint::empty_verified(),
+        )?;
+        let deleted = match branches {
+            WorktreeBranchDeletion::Keep => return Ok(removed),
+            WorktreeBranchDeletion::Local => check_local(None)
+                .and_then(|()| self.delete_checked_local_ref(local, expected_local))
+                .map(|()| CommandOutput {
+                    stdout: format!("Deleted local branch {local}."),
+                    ..CommandOutput::empty_success("git update-ref")
+                }),
+            WorktreeBranchDeletion::LocalAndRemote {
+                upstream,
+                expected_remote,
+            } => self.delete_local_and_remote_branch_with_output_impl(
+                local,
+                &upstream.remote,
+                &upstream.branch,
+                false,
+                expected_local,
+                expected_remote,
+            ),
+        };
+        let deleted = deleted.map_err(|error| {
+            let message = format!(
+                "Worktree '{}' was removed. Branch cleanup did not complete: {error}. Refresh the branch list before retrying.",
+                path.display(),
+            );
+            Error::new(ErrorKind::WorktreeCleanupPartial(message)).with_source(error)
+        })?;
+        Ok(CommandOutput::combine(
+            "Remove worktree and delete selected branches",
+            &[removed, deleted],
+        ))
     }
 
     /// Git's rule for `branch -d`: the tip must be in the branch's upstream,
@@ -1083,7 +1242,7 @@ impl GixRepo {
             "update-ref",
             "--stdin",
             "-m",
-            &format!("checkout: moving from {head_branch} to {name}"),
+            &Self::checkout_reflog_message(&head_branch, head.as_ref(), name, tip),
         ]);
         let snapshot = self.reopen_repo()?.into_sync();
         let workdir = self.spec.workdir.clone();
@@ -1139,8 +1298,20 @@ impl GixRepo {
                 "Finish the active Git operation before checking out the remote branch.".into(),
             )));
         }
-        let local_ref = crate::refs::view(&repo)?.find_exact(local_branch_ref_name(branch))?;
+        let refs = crate::refs::view(&repo)?;
+        let upstream = Upstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        };
+        let local_ref = refs.find_exact(local_branch_ref_name(branch))?;
         let Some(local_ref) = local_ref else {
+            if Self::local_branch_name_conflicts(&refs, branch)? {
+                let tracking = self.live_tracking_ref(&upstream, "git checkout")?;
+                let tip = resolve_branch_target_commit_id(&repo, &tracking)?;
+                return Ok(GraphRemoteCheckoutOutcome::NeedsTrackingName {
+                    remote_tip: CommitId(super::oid_to_arc_str(&tip)),
+                });
+            }
             self.checkout_remote_branch_impl(
                 remote,
                 branch,
@@ -1155,10 +1326,6 @@ impl GixRepo {
             ))));
         }
 
-        let upstream = Upstream {
-            remote: remote.to_owned(),
-            branch: branch.to_owned(),
-        };
         let tracking = self.live_tracking_ref(&upstream, "git checkout")?;
         let Some(context) =
             Self::remote_overwrite_context(&repo, &self.spec.workdir, &upstream, branch, &tracking)
@@ -1187,6 +1354,23 @@ impl GixRepo {
             ));
         }
         Ok(GraphRemoteCheckoutOutcome::CheckedOut)
+    }
+
+    fn local_branch_name_conflicts(refs: &crate::refs::RefsView<'_>, branch: &str) -> Result<bool> {
+        for (slash, _) in branch.match_indices('/') {
+            if refs
+                .find_exact(local_branch_ref_name(&branch[..slash]))?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        let prefix = format!("refs/heads/{branch}/");
+        Ok(refs
+            .prefixed(prefix.as_bytes())?
+            .next()
+            .transpose()?
+            .is_some())
     }
 
     fn run_post_checkout_hook(&self, old: Option<&CommitId>, new: &CommitId) -> Result<()> {
@@ -1287,9 +1471,11 @@ impl GixRepo {
             "update-ref",
             "--stdin",
             "-m",
-            &format!(
-                "checkout: moving from {} to {}",
-                expected.head_branch, expected.local_branch
+            &Self::checkout_reflog_message(
+                &expected.head_branch,
+                expected.head.as_ref(),
+                &expected.local_branch,
+                &expected.remote_tip,
             ),
         ]);
         let label = "git update-ref reviewed checkout";
@@ -1417,7 +1603,7 @@ impl GixRepo {
             )?;
         }
         let result = run(
-            &format!("checkout: moving from {} to {branch}", source.0),
+            &Self::checkout_reflog_message(&source.0, source.1.as_ref(), branch, target),
             format!("{verify_remote}option no-deref\nverify {local_ref} {target}\n{switch}"),
             Some(target),
             true,
@@ -1458,12 +1644,35 @@ impl GixRepo {
         Err(error)
     }
 
+    fn checkout_reflog_message(
+        from: &str,
+        old: Option<&CommitId>,
+        to: &str,
+        target: &CommitId,
+    ) -> String {
+        // Git derives @{-1} from checkout messages. Moving a branch tip in
+        // place is not a switch, and a detached source must name its old OID.
+        if from == to {
+            return format!("branch: updating {to} to {target}");
+        }
+        let previous = match (from, old) {
+            ("HEAD", Some(id)) => id.as_ref(),
+            _ => from,
+        };
+        format!("checkout: moving from {previous} to {to}")
+    }
+
     fn read_checkout_trees(
         repo: &gix::Repository,
         workdir: &Path,
         old: Option<&CommitId>,
         new: &CommitId,
     ) -> Result<()> {
+        // read-tree compares cached stat data. Refresh it as checkout does so
+        // touching a clean file does not block a real change to that path.
+        let mut refresh = git_workdir_cmd_for(workdir);
+        refresh.args(["update-index", "-q", "--refresh"]);
+        run_git_simple(refresh, "git update-index --refresh")?;
         let empty = gix::ObjectId::empty_tree(repo.object_hash()).to_string();
         let mut sync = git_workdir_cmd_for(workdir);
         sync.args([

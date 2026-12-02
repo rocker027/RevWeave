@@ -11,10 +11,10 @@ use gitcomet_core::domain::{
 use gitcomet_core::git_ops_trace::{self, GitOpTraceKind};
 use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::{
-    BlameLine, CancellationToken, CheckoutRemoteBranchMode, CommandOutput, CommitOperationOutcome,
-    ConflictFileStages, ConflictSide, ForcePushLease, GitHooks, GitRepository,
-    GraphRemoteCheckoutOutcome, InteractiveRebaseEntry, MergetoolResult, PullMode, RemoteUrlKind,
-    ResetMode, Result, RewordCommitOutcome, SafePushAfterCommitContext,
+    BlameLine, BranchWorktreeCleanup, CancellationToken, CheckoutRemoteBranchMode, CommandOutput,
+    CommitOperationOutcome, ConflictFileStages, ConflictSide, ForcePushLease, GitHooks,
+    GitRepository, GraphRemoteCheckoutOutcome, InteractiveRebaseEntry, MergetoolResult, PullMode,
+    RemoteUrlKind, ResetMode, Result, RewordCommitOutcome, SafePushAfterCommitContext,
     SafePushAfterCommitDecision, SafePushAfterCommitTarget, SequencerState, SubmoduleTrustDecision,
     SubmoduleTrustTarget, WorktreeCheckout,
 };
@@ -2055,6 +2055,11 @@ impl GitRepository for GixRepo {
     fn remove_worktree_with_output(&self, path: &Path) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
         self.remove_worktree_with_output_impl(path)
+    }
+
+    fn cleanup_branch_worktree(&self, cleanup: &BranchWorktreeCleanup) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.cleanup_branch_worktree_impl(cleanup)
     }
 
     fn force_remove_worktree_with_output(&self, path: &Path) -> Result<CommandOutput> {

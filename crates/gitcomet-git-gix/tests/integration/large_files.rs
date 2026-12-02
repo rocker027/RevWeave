@@ -2723,7 +2723,7 @@ fn lfs_silent_commands_announce_activity_and_can_be_cancelled() {
 }
 
 /// A binary committed raw while `.gitattributes` already routes it through
-/// LFS (git-lfs: "should have been a pointer"). GitComet reports it as git
+/// LFS (git-lfs: "should have been a pointer"). The backend reports it as Git
 /// does, never shows pointer text as its content, and staging it converts it.
 #[test]
 fn raw_file_committed_under_an_lfs_rule_matches_git_and_stages_as_a_pointer() {

@@ -6,6 +6,25 @@ use crate::msg::RepoCommandKind;
 use gitcomet_core::error::{Error, ErrorKind, GitFailureId};
 use gitcomet_core::services::CommandOutput;
 
+/// A later branch deletion can fail after the worktree directory was removed.
+pub(super) fn removed_path<'a>(
+    command: &'a RepoCommandKind,
+    result: &Result<CommandOutput, Error>,
+) -> Option<&'a std::path::PathBuf> {
+    match (command, result.as_ref().err().map(Error::kind)) {
+        (
+            RepoCommandKind::RemoveWorktree { path, .. }
+            | RepoCommandKind::ForceRemoveWorktree { path, .. },
+            None,
+        ) => Some(path),
+        (
+            RepoCommandKind::CleanupBranchWorktree { cleanup },
+            None | Some(ErrorKind::WorktreeCleanupPartial(_)),
+        ) => Some(&cleanup.path),
+        _ => None,
+    }
+}
+
 /// A plain removal Git refused for a reason `--force` overrides.
 pub(super) fn force_prompt(
     generation: u64,

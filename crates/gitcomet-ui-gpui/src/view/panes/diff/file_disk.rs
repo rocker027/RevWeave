@@ -22,8 +22,7 @@ pub(in crate::view) enum DiskSurface {
 pub(in crate::view) enum DiskCheckCause {
     /// The watcher (or window focus) reported a worktree write.
     WorktreeChanged,
-    /// A GitComet-run command that writes the checkout finished or is still
-    /// running.
+    /// A Git command started by the app writes the checkout and may still be running.
     GitOperation,
     /// The surface was out of sight (editor ↔ preview, another file, another
     /// repo tab, a restored buffer) while the disk may have moved.
@@ -35,7 +34,7 @@ impl DiskCheckCause {
         self == Self::GitOperation
     }
 
-    /// A clean surface catches up without asking: GitComet's own command
+    /// A clean surface catches up without asking after the app's own command
     /// (the diff pane follows it too), or a change the user never saw the
     /// old version of.
     fn follows_when_clean(self) -> bool {
@@ -62,7 +61,7 @@ pub(in crate::view) struct FileDiskNotice {
     pub(in crate::view) surface: DiskSurface,
     /// The disk state the notice describes; Dismiss adopts it.
     seen: DiskIdentity,
-    /// Attributed to a GitComet-run git command rather than another program.
+    /// The app's Git command triggered the change.
     pub(in crate::view) by_git_operation: bool,
     pub(in crate::view) deleted: bool,
 }

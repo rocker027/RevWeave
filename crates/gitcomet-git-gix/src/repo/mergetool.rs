@@ -31,7 +31,7 @@ impl GixRepo {
     ///    Repository-local configuration that decides *what gets executed* —
     ///    `merge.tool`/`merge.guitool` naming a tool outside git's built-in
     ///    table, `mergetool.<tool>.path`, and `mergetool.<tool>.cmd` — is
-    ///    blocked by default unless explicitly trusted via a GitComet global
+    ///    blocked by default unless explicitly trusted via the app's global
     ///    consent key.
     /// 2. Extracts conflict stages (`:1:`, `:2:`, `:3:`) into temp files.
     /// 3. Invokes the tool with the BASE, LOCAL, REMOTE and MERGED files, using

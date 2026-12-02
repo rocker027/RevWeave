@@ -1,0 +1,212 @@
+//! The finish workspace takes over the repository canvas until closed. Its draft
+//! belongs to the active checkout; confirmed runs remain owned by the store.
+use crate::view::*;
+use gitcomet_state::model::WorktreeFinishRunId;
+use std::path::PathBuf;
+
+mod queue;
+pub(in crate::view) mod setup;
+
+pub(in crate::view) struct VisibilityChanged;
+
+pub(in crate::view) struct WorktreeFinishView {
+    state: Arc<AppState>,
+    store: crate::view::pane_store::PaneStore,
+    pub(super) theme: AppTheme,
+    pub(in crate::view) route: Option<(RepoId, WorktreePopoverKind)>,
+    pub(in crate::view) worktree_finish_setup: Option<setup::SetupDraft>,
+    worktree_finish_squash_input: Entity<components::TextInput>,
+    pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
+    pub(in crate::view) selected_path: Option<PathBuf>,
+    agent_poll: Option<queue::AgentPoll>,
+    pub(in crate::view) focus: FocusHandle,
+    target_picker_focus: FocusHandle,
+    focus_return: Option<FocusHandle>,
+    window: gpui::AnyWindowHandle,
+    _subscriptions: [gpui::Subscription; 2],
+}
+
+impl gpui::EventEmitter<VisibilityChanged> for WorktreeFinishView {}
+
+impl WorktreeFinishView {
+    pub(super) fn new(
+        store: Arc<AppStore>,
+        model: Entity<AppUiModel>,
+        theme: AppTheme,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let state = model.read(cx).state.clone();
+        let make_input =
+            |placeholder: &'static str, window: &mut Window, cx: &mut gpui::Context<Self>| {
+                cx.new(|cx| {
+                    components::TextInput::new(
+                        components::TextInputOptions {
+                            placeholder: placeholder.into(),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            };
+        let language = crate::localization::Language::current(cx);
+        let squash_input = make_input(
+            language.text("Squash commit message", "壓縮提交訊息"),
+            window,
+            cx,
+        );
+        let filter_input = make_input(
+            language.text("Filter target branches…", "篩選目標分支…"),
+            window,
+            cx,
+        );
+        let subscriptions = [
+            cx.observe(&model, |this, model, cx| {
+                this.state = model.read(cx).state.clone();
+                let Some((repo_id, _)) = this.route.as_ref() else {
+                    return;
+                };
+                if Some(*repo_id) != this.state.active_repo
+                    || !this.state.repos.iter().any(|repo| repo.id == *repo_id)
+                {
+                    this.focus_return = None;
+                    this.close(cx);
+                    return;
+                }
+                setup::sync_pending_setup(this, cx);
+                cx.notify();
+            }),
+            cx.observe(&filter_input, |this, _, cx| {
+                if this.worktree_finish_setup.is_some() {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            state,
+            store: store.into(),
+            theme,
+            route: None,
+            worktree_finish_setup: None,
+            worktree_finish_squash_input: squash_input,
+            worktree_finish_target_filter_input: filter_input,
+            selected_path: None,
+            agent_poll: None,
+            focus: cx.focus_handle(),
+            target_picker_focus: cx.focus_handle(),
+            focus_return: None,
+            window: window.window_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(in crate::view) fn open(
+        &mut self,
+        repo_id: RepoId,
+        kind: WorktreePopoverKind,
+        focus_return: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.state.active_repo != Some(repo_id) {
+            return;
+        }
+        let was_open = self.route.is_some();
+        if was_open
+            && self
+                .route
+                .as_ref()
+                .is_some_and(|(id, old)| *id == repo_id && old == &kind)
+        {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        if !was_open {
+            self.focus_return = focus_return;
+        }
+        self.route = Some((repo_id, kind.clone()));
+        self.worktree_finish_setup = None;
+        self.selected_path = None;
+        self.agent_poll = None;
+        if let WorktreePopoverKind::FinishSetup {
+            preselected,
+            target,
+            mode,
+        } = kind
+        {
+            setup::prepare_setup_draft(self, repo_id, &preselected, target, mode, cx);
+        }
+        window.focus(&self.focus, cx);
+        if !was_open {
+            cx.emit(VisibilityChanged);
+        }
+        cx.notify();
+    }
+
+    fn open_queue(
+        &mut self,
+        repo_id: RepoId,
+        run_id: WorktreeFinishRunId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.route = Some((repo_id, WorktreePopoverKind::FinishQueue { run_id }));
+        self.worktree_finish_setup = None;
+        self.selected_path = None;
+        self.agent_poll = None;
+        cx.notify();
+    }
+
+    pub(in crate::view) fn close(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.route.take().is_none() {
+            return;
+        }
+        self.worktree_finish_setup = None;
+        self.selected_path = None;
+        self.agent_poll = None;
+        if let Some(focus) = self.focus_return.take() {
+            let handle = self.window;
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+            });
+        }
+        cx.emit(VisibilityChanged);
+        cx.notify();
+    }
+}
+
+impl Render for WorktreeFinishView {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let panel = match self.route.as_ref() {
+            Some((id, WorktreePopoverKind::FinishSetup { .. })) => setup::panel(self, *id, cx),
+            Some((id, WorktreePopoverKind::FinishQueue { run_id })) => {
+                queue::panel(self, *id, *run_id, cx)
+            }
+            _ => div(),
+        };
+        div()
+            .id("worktree_finish_workspace")
+            .debug_selector(|| "worktree_finish_workspace".into())
+            .key_context("WorktreeFinish")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if setup::handle_reorder_key(this, event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                {
+                    this.close(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(self.theme.colors.surface.canvas)
+            .child(panel)
+    }
+}

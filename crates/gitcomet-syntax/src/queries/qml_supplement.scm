@@ -2,7 +2,7 @@
 ;
 ; tree-sitter-qmljs extends tree-sitter-typescript's grammar, and its own
 ; tree-sitter.json builds the QML query as javascript + typescript + this file.
-; GitComet's typescript_highlights.scm already covers both JS and TS and compiles
+; RevWeave's typescript_highlights.scm already covers both JS and TS and compiles
 ; against this grammar, so this is wired as
 ; `with_supplement(TYPESCRIPT_HIGHLIGHTS_QUERY, <this>)`.
 ;

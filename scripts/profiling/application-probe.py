@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure GitComet and raw Git on disposable fixtures, outside test acceptance."""
+"""Measure RevWeave and raw Git on disposable fixtures, outside test acceptance."""
 
 import argparse
 import json

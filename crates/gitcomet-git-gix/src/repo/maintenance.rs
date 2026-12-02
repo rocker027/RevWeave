@@ -28,7 +28,7 @@ impl GixRepo {
 
     /// Only gc's thresholds count: since git 2.54 the default strategy's own
     /// checks ask after ~500 loose objects or one stale worktree, expecting to
-    /// run after every command, which GitComet turns off.
+    /// run after every command, which the app disables.
     pub(super) fn maintenance_needed_impl(&self) -> Result<bool> {
         // `is-needed` arrived in git 2.53; older git gets no recommendation.
         if current_git_runtime()

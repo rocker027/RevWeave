@@ -1545,5 +1545,5 @@ mod large_file_diff;
 mod markdown;
 mod shortcuts;
 mod status_footer;
-mod status_staging;
+pub(super) mod status_staging;
 mod text_encoding;

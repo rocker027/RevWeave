@@ -1157,7 +1157,7 @@ fn tag_file_changes_refresh_tags() {
     );
 }
 
-/// git-annex writes its keys database while GitComet reads status-related
+/// git-annex writes its keys database while the app reads status-related
 /// data, and every command touches locks, temp files and per-key location
 /// logs (paths seen under strace). Treating those writes as Git state changes
 /// re-ran the same reads forever.

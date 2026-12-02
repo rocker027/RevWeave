@@ -1,6 +1,6 @@
 [package]
 name = "gitcomet-ui-kit"
-description = "GitComet's GPUI foundations: runtime policy, appearance, theme, fonts, and components."
+description = "Reusable GPUI foundations for runtime policy, appearance, themes, fonts, and components."
 build = "build.rs"
 version.workspace = true
 edition.workspace = true

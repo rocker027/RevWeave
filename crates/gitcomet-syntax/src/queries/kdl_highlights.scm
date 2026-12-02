@@ -10,7 +10,7 @@
 ;
 ;   * `annotation_type` is gone -- every annotation is now `(type)`, so the
 ;     builtin-vs-user split goes with it. Restoring it would need `#any-of?`,
-;     and GitComet's highlighter does not evaluate text predicates, so the rule
+;     and RevWeave's highlighter does not evaluate text predicates, so the rule
 ;     would paint every annotation instead of the builtin ones.
 ;   * `node_children_comment` now wraps `node_children` rather than sitting
 ;     inside it, so `(node_children (node_children_comment))` never matches.

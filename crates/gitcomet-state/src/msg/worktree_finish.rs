@@ -23,7 +23,7 @@ pub enum WorktreeFinishMsg {
         target_branch: String,
         mode: FinishMode,
         sources: Vec<FinishSourceRequest>,
-        /// Paths currently hosting a running embedded GitComet terminal (supplied by UI).
+        /// Paths currently hosting a running embedded terminal (supplied by the UI).
         running_terminal_paths: Vec<PathBuf>,
     },
     /// Explicitly confirm a previewed run. Rejected if `fingerprint` does not match the current preview.
@@ -46,6 +46,14 @@ pub enum WorktreeFinishMsg {
     },
     /// Query Orca CLI availability and dynamically installed agents for the conflict site.
     LoadAgents { run_id: WorktreeFinishRunId },
+    /// Select the conflict worktree's preferred agent and open a chat to resolve the files.
+    ResolveWithAi {
+        run_id: WorktreeFinishRunId,
+        item: usize,
+        site: PathBuf,
+        stops: u32,
+        before_head: CommitId,
+    },
     /// Launch a dynamically discovered Orca agent in the exact conflict site worktree.
     DispatchAgent {
         run_id: WorktreeFinishRunId,
@@ -53,6 +61,14 @@ pub enum WorktreeFinishMsg {
     },
     /// Poll Orca session status for a dispatched agent (or trigger timeout check).
     PollAgent { run_id: WorktreeFinishRunId },
+    /// Background polling applies only to the conflict stop and session shown by the view.
+    PollAgentIfCurrent {
+        run_id: WorktreeFinishRunId,
+        item: usize,
+        site: PathBuf,
+        session_id: String,
+        stops: u32,
+    },
     /// Switch an active `AgentDispatched` item back to manual resolution without stopping the agent.
     SwitchToManual { run_id: WorktreeFinishRunId },
     /// Answer a `NeedsDecision` drift prompt (§5.4).
@@ -64,12 +80,12 @@ pub enum WorktreeFinishMsg {
     RetryCredential { run_id: WorktreeFinishRunId },
     /// Remove a finished or aborted run from `AppState`.
     Dismiss { run_id: WorktreeFinishRunId },
-    /// Update the set of worktree paths that currently have an active embedded GitComet terminal.
+    /// Update the set of worktree paths that currently have an active embedded terminal.
     UpdateRunningTerminals {
         run_id: WorktreeFinishRunId,
         paths: Vec<PathBuf>,
     },
-    /// Synchronize the live set of embedded GitComet terminal paths globally and across active runs (F9).
+    /// Synchronize the live set of embedded terminal paths globally and across active runs (F9).
     SyncRunningTerminals { paths: Vec<PathBuf> },
 }
 
@@ -79,10 +95,17 @@ pub struct StepSiteGuard {
     pub expected_common_dir: PathBuf,
     pub expected_branch: String,
     pub expected_head: Option<CommitId>,
+    pub expected_conflict_stop: Option<gitcomet_core::worktree_finish::FinishConflictStop>,
     /// True during `RebaseContinue` / `AbortRebase`, where Git detaches HEAD while rebasing.
     pub allow_detached_rebase: bool,
     pub require_clean_tracked: bool,
     pub require_no_operation: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AiConflictSite {
+    pub common_dir: PathBuf,
+    pub snapshot: FinishSnapshot,
 }
 
 /// Baseline conflict entries verified before Skip/Abort so post-conflict user data is preserved (F4).
@@ -161,6 +184,7 @@ pub enum WorktreeFinishInternalMsg {
         target_is_ancestor: Option<bool>,
     },
     RecheckLoaded {
+        request_id: u64,
         run_id: WorktreeFinishRunId,
         item: usize,
         snapshot: Result<FinishSnapshot, Error>,
@@ -169,6 +193,8 @@ pub enum WorktreeFinishInternalMsg {
     },
     AgentsLoaded {
         run_id: WorktreeFinishRunId,
+        /// Item and request that asked for automatic selection, if any.
+        select_for: Option<(usize, u64)>,
         availability: AgentDispatchAvailability,
         agents: Result<Vec<InstalledAgent>, Error>,
     },
@@ -177,6 +203,7 @@ pub enum WorktreeFinishInternalMsg {
         item: usize,
         agent_id: String,
         request_id: u64,
+        attempted: bool,
         result: Result<AgentLaunch, Error>,
     },
     AgentPolled {
@@ -288,6 +315,7 @@ pub enum WorktreeFinishEffect {
         auth: Option<StagedGitAuth>,
     },
     RecheckSite {
+        request_id: u64,
         run_id: WorktreeFinishRunId,
         origin_repo_id: RepoId,
         item: usize,
@@ -297,6 +325,7 @@ pub enum WorktreeFinishEffect {
     LoadAgents {
         run_id: WorktreeFinishRunId,
         site: PathBuf,
+        select_for: Option<(usize, u64)>,
     },
     LaunchAgent {
         run_id: WorktreeFinishRunId,
@@ -306,6 +335,8 @@ pub enum WorktreeFinishEffect {
         request_id: u64,
         prompt: String,
         retry_operation_id: Option<String>,
+        /// A default chat must still be in the reviewed repository and at the same conflict.
+        chat_guard: Option<Box<AiConflictSite>>,
     },
     PollAgent {
         run_id: WorktreeFinishRunId,

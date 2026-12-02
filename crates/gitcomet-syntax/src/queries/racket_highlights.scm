@@ -2,7 +2,7 @@
 ;
 ; tree-sitter-racket 0.24.7's queries/highlights.scm (MIT), edited to match the other
 ; Lisps here (Common Lisp, Scheme, Emacs Lisp, Janet). It was written for last
-; pattern wins, as GitComet resolves. The head-position keyword regex is verbatim.
+; pattern wins, as RevWeave resolves. The head-position keyword regex is verbatim.
 ; Edits:
 ;
 ;   * (character) and (boolean) were @constant.builtin, (regex) @string.special: now
@@ -18,7 +18,7 @@
 ;     names plain @variable, struct names @type, a named let's name @function,
 ;     and the module paths require/module+ name @namespace.
 ;   * `#;` comments: upstream's four hand-written levels became one
-;     @comment.discarded rule, which GitComet greys whole at any depth.
+;     @comment.discarded rule, which RevWeave greys whole at any depth.
 
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 

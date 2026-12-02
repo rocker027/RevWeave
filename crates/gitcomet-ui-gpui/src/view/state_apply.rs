@@ -117,7 +117,7 @@ fn command_completion_notice(
         _ => return entry.summary.clone(),
     };
 
-    // Translate GitComet's result template. Keep operands and Git output intact.
+    // Translate the app's result template. Keep operands and Git output intact.
     let prefixes: &[(&str, &str)] = if entry.kind == CommandLogKind::Pull {
         &[("Pull", "拉取")]
     } else {
@@ -930,6 +930,7 @@ impl GitCometView {
         self.drive_submodule_diff_bootstrap();
 
         if workspace_membership_changed {
+            gpui::AppContext::notify(cx, self.title_bar.entity_id());
             self.sync_workspace_and_registry(cx);
         }
 

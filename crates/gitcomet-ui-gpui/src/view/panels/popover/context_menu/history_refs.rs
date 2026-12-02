@@ -79,9 +79,8 @@ impl PopoverHost {
             self.first_history_ref_click = Some(clicked);
             return false;
         }
-        if first == Some(clicked)
-            && let Some(activation) = history_double_click_branch(repo, target)
-        {
+        if first == Some(clicked) {
+            let activation = history_double_click_branch(repo, target);
             self.activate_history_ref_branch(repo_id, activation, window, cx);
         }
         true
@@ -132,35 +131,24 @@ impl PopoverHost {
     fn activate_history_ref_branch(
         &mut self,
         repo_id: RepoId,
-        activation: HistoryBranchActivation,
+        activation: Option<HistoryBranchActivation>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        if !matches!(activation, HistoryBranchActivation::Open(_))
-            && self.state.worktree_finish_blocks_workdir_mutation(repo_id)
-        {
-            return;
+        let allowed = activation.filter(|activation| match activation {
+            HistoryBranchActivation::Open(_) => true,
+            HistoryBranchActivation::Checkout(branch)
+            | HistoryBranchActivation::Remote { branch, .. } => {
+                !self.state.worktree_finish_blocks_workdir_mutation(repo_id)
+                    && !self.state.worktree_finish_protects_branch(repo_id, branch)
+            }
+        });
+        let history = self.main_pane.read(cx).history_view.clone();
+        if history.update(cx, |history, cx| {
+            history.apply_history_branch_activation(repo_id, allowed, window, cx)
+        }) {
+            self.close_popover_and_restore_focus(window, cx);
         }
-        let action = match activation {
-            HistoryBranchActivation::Open(path) => ContextMenuAction::OpenRepo { path },
-            HistoryBranchActivation::Checkout(name) => {
-                if self.state.worktree_finish_protects_branch(repo_id, &name) {
-                    return;
-                }
-                ContextMenuAction::CheckoutBranch { repo_id, name }
-            }
-            HistoryBranchActivation::Remote { remote, branch } => {
-                if !self.state.worktree_finish_protects_branch(repo_id, &branch)
-                    && let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id)
-                {
-                    self.store
-                        .activate_graph_remote_branch(repo, remote, branch, window, cx);
-                    self.close_popover_and_restore_focus(window, cx);
-                }
-                return;
-            }
-        };
-        self.context_menu_activate_action(action, window, cx);
     }
 }
 

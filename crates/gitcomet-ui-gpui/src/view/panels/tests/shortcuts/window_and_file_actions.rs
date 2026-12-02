@@ -307,7 +307,10 @@ fn bottom_status_bar_branding_opens_discord_and_release_notes(cx: &mut gpui::Tes
         .expect("expected bottom status bar version bounds");
     cx.simulate_click(version_bounds.center(), Modifiers::default());
     draw_and_drain_test_window(cx);
-    assert!(cx.has_pending_prompt(), "expected the version to open the About prompt");
+    assert!(
+        cx.has_pending_prompt(),
+        "expected the version to open the About prompt"
+    );
     cx.simulate_prompt_answer("View Releases");
     draw_and_drain_test_window(cx);
     assert_eq!(
@@ -317,7 +320,7 @@ fn bottom_status_bar_branding_opens_discord_and_release_notes(cx: &mut gpui::Tes
 
     let brand_bounds = cx
         .debug_bounds("bottom_status_bar_brand")
-        .expect("expected the GitComet wordmark to be visible in the bottom bar");
+        .expect("expected the product wordmark to be visible in the bottom bar");
     assert!(
         version_bounds.origin.x > brand_bounds.origin.x,
         "expected the version number to sit at the bar's trailing end, right of the wordmark"
@@ -335,7 +338,7 @@ fn bottom_status_bar_brand_opens_the_website_and_shows_a_tooltip(cx: &mut gpui::
 
     let brand_bounds = cx
         .debug_bounds("bottom_status_bar_brand_link")
-        .expect("expected the GitComet mark and wordmark to share one link");
+        .expect("expected the product mark and wordmark to share one link");
     let brand_center = brand_bounds.center();
 
     cx.simulate_mouse_move(brand_center, None, Modifiers::default());

@@ -1,5 +1,5 @@
-//! B2: every entry point of the Finish setup dialog must open without reading the root view.
-//! The command palette (and any other root-side entry) opens the dialog while the root view is
+//! B2: every entry point of the Finish workspace must open without reading the root view.
+//! The command palette (and any other root-side entry) opens the workspace while the root view is
 //! being updated, where a root read is a GPUI double lease panic.
 
 use super::branch::wait_until;
@@ -16,18 +16,11 @@ fn finish_setup_selection(
     repo_id: RepoId,
 ) -> Vec<PathBuf> {
     cx.update(|_window, app| {
-        let host = view.read(app).popover_host.read(app);
-        assert!(
-            matches!(
-                host.popover_kind_for_tests(),
-                Some(PopoverKind::Repo {
-                    repo_id: open_repo_id,
-                    kind: RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup { .. }),
-                }) if open_repo_id == repo_id
-            ),
-            "the Finish setup dialog must be the open popover"
-        );
-        host.worktree_finish_setup
+        let root = view.read(app);
+        assert!(root.popover_host.read(app).popover_kind_for_tests().is_none());
+        let workspace = root.main_pane.read(app).worktree_finish.read(app);
+        assert!(matches!(&workspace.route, Some((id, WorktreePopoverKind::FinishSetup { .. })) if *id == repo_id));
+        workspace.worktree_finish_setup
             .as_ref()
             .expect("setup draft initialized")
             .rows
@@ -47,7 +40,7 @@ fn b2_command_palette_entry_opens_finish_setup_inside_root_view_update(
     let (view, cx) = open_view(cx, state);
 
     // Same call chain as the palette: `CommandPalette` updates the root view, which runs the
-    // command and opens the dialog through the popover host.
+    // command and opens the workspace through the popover host.
     cx.update(|window, app| {
         view.update(app, |this, cx| {
             this.execute_command("finish-worktrees", Some(window), cx);
@@ -61,6 +54,13 @@ fn b2_command_palette_entry_opens_finish_setup_inside_root_view_update(
         "the palette entry lists every worktree without preselecting one"
     );
     assert!(cx.debug_bounds("worktree_finish_confirm_go").is_some());
+    assert!(cx.debug_bounds("worktree_finish_workspace").is_some());
+    assert!(cx.debug_bounds("details_pane").is_none());
+    assert!(cx.debug_bounds("sidebar_pane").is_none());
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert!(cx.debug_bounds("worktree_finish_workspace").is_none());
+    assert!(cx.debug_bounds("sidebar_pane").is_some());
 }
 
 #[gpui::test]
@@ -173,4 +173,60 @@ fn b2_root_side_entry_previews_with_live_terminal_paths_inside_root_view_update(
                 && run.running_terminal_paths == vec![PathBuf::from(MAIN_WT)]
         })
     });
+}
+
+#[gpui::test]
+fn worktree_finish_banner_reopens_in_the_linked_checkout_and_closes_on_tab_switch(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{ItemOutcome, ItemPhase, RunPhase, WorktreeFinishRunId};
+
+    let origin = RepoId(1);
+    let linked = RepoId(2);
+    let run_id = WorktreeFinishRunId(7);
+    let mut linked_repo = repo_with_worktrees(linked);
+    linked_repo.spec.workdir = PathBuf::from(FEAT_A_WT);
+    let mut state = app_state_with_repo(linked_repo, linked);
+    Arc::make_mut(&mut state)
+        .repos
+        .push(repo_with_worktrees(origin));
+    Arc::make_mut(&mut state)
+        .worktree_finish_runs
+        .push(super::worktree_finish::sample_run(
+            origin,
+            run_id,
+            RunPhase::Finished,
+            ItemPhase::Done(ItemOutcome::NothingNew),
+        ));
+    let (view, cx) = open_view(cx, state.clone());
+    redraw(cx);
+    let center = cx
+        .debug_bounds("worktree_finish_banner")
+        .expect("linked checkout shows the batch")
+        .center();
+    cx.simulate_mouse_move(center, None, Default::default());
+    cx.simulate_mouse_down(center, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Left, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("worktree_finish_queue_rows").is_some());
+    cx.update(|_, app| {
+        assert_eq!(
+            view.read(app)
+                .main_pane
+                .read(app)
+                .worktree_finish
+                .read(app)
+                .route,
+            Some((linked, WorktreePopoverKind::FinishQueue { run_id }))
+        );
+    });
+    Arc::make_mut(&mut state).active_repo = Some(origin);
+    cx.update(|_, app| {
+        view.update(app, |root, cx| {
+            crate::view::test_support::push_test_state(root, state, cx)
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("worktree_finish_workspace").is_none());
+    assert!(cx.debug_bounds("worktree_finish_banner").is_some());
 }

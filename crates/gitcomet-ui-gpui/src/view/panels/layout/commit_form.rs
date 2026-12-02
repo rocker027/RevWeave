@@ -59,6 +59,7 @@ impl CommitOptions {
                 hooks,
                 stage_paths,
                 fixup_target: None,
+                identity: None,
             },
         }
     }
@@ -549,6 +550,9 @@ impl DetailsPaneView {
         let options = self.commit_options();
         let amend = options.amend;
         let language = Language::current(cx);
+        let signature = self.active_repo().and_then(|repo| {
+            crate::view::commit_profiles::active_signature(&repo.spec.workdir, cx)
+        });
         let scope_summary = self
             .active_repo()
             .map(|repo| Self::commit_scope_summary(repo, amend, language));
@@ -851,6 +855,23 @@ impl DetailsPaneView {
             .flex_col()
             .gap_2()
             .child(message_card)
+            .when_some(signature, |view, signature| {
+                let label = if amend {
+                    language.text("Committer", "提交者")
+                } else {
+                    language.text("Commit as", "提交身分")
+                };
+                view.child(
+                    div()
+                        .id("commit_profile_signature")
+                        .debug_selector(|| "commit_profile_signature".to_owned())
+                        .text_size(theme.ui_text(12.0))
+                        .text_color(theme.colors.foreground.secondary)
+                        .truncate()
+                        .child(format!("{label}  {signature}"))
+                        .gitcomet_tooltip(theme, signature.into()),
+                )
+            })
             .when_some(scope_summary, |view, summary| {
                 view.child(
                     div()

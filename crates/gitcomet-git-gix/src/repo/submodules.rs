@@ -454,6 +454,7 @@ fn nested_failure_prunes_subtree(kind: &ErrorKind) -> bool {
         | ErrorKind::Git(_) => true,
         ErrorKind::Cancelled
         | ErrorKind::RepositoryChanged
+        | ErrorKind::WorktreeCleanupPartial(_)
         | ErrorKind::BareConversionRecovery { .. } => false,
     }
 }

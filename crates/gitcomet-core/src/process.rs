@@ -63,7 +63,7 @@ pub struct GitVersion {
 }
 
 impl GitVersion {
-    /// Oldest git GitComet supports; older installs get an update notice.
+    /// Oldest supported Git version. Older installations get an update notice.
     pub const MINIMUM: Self = Self {
         major: 2,
         minor: 53,
@@ -382,7 +382,7 @@ pub fn refresh_git_runtime() -> GitRuntimeState {
 }
 
 /// Configure a background subprocess so it does not create a visible console
-/// window on Windows when GitComet is running as a GUI-subsystem app.
+/// window when the host runs as a Windows GUI application.
 pub fn configure_background_command(command: &mut std::process::Command) {
     #[cfg(target_os = "windows")]
     {
@@ -416,11 +416,11 @@ pub(crate) fn git_command_for_preference(preference: &GitExecutablePreference) -
     // Repository config must not enable `ext::`, which runs an arbitrary
     // command. Set in the one constructor so no call site can forget it.
     command.arg("-c").arg("protocol.ext.allow=never");
-    // No gc/repack behind a command: GitComet recommends maintenance and runs
+    // Disable automatic gc/repack. The app recommends maintenance and runs
     // it only when asked. An explicit `git maintenance run` ignores this.
     command.arg("-c").arg("maintenance.auto=false");
-    // GitComet reads Git's messages, so they must be English; a UTF-8
-    // charset keeps hooks and helpers from failing on non-ASCII text.
+    // The app parses Git's English messages. A UTF-8 character set keeps
+    // hooks and helpers from failing on non-ASCII text.
     let inherited: Vec<_> = std::env::vars_os().collect();
     for (name, value) in git_locale_env(&inherited, utf8_locale) {
         match value {
@@ -633,8 +633,8 @@ pub fn bytes_to_text_preserving_utf8(bytes: &[u8]) -> String {
 ///
 /// Deliberately not `eprintln!`, which panics when stderr cannot be written.
 /// Recovery and background diagnostics run on threads with no unwind guard;
-/// a release build sets `windows_subsystem = "windows"`, so a GitComet launched
-/// from Explorer has no stderr at all and a panic here would kill the very
+/// a release build sets `windows_subsystem = "windows"`, so launching the app
+/// from Explorer leaves it without stderr and a panic here would kill the very
 /// worker the recovery exists to keep alive.
 pub use gitcomet_base::write_stderr_line;
 

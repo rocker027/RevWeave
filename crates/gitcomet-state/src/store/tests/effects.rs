@@ -1282,6 +1282,7 @@ fn recv_until_action_finished(msg_rx: &std::sync::mpsc::Receiver<Msg>) -> (Vec<M
             msg,
             Msg::Internal(
                 crate::msg::InternalMsg::RepoActionFinished { .. }
+                    | crate::msg::InternalMsg::CheckoutUnchanged { .. }
                     | crate::msg::InternalMsg::RepoActionFinishedInWorktree { .. }
                     | crate::msg::InternalMsg::BranchAlreadyExists { .. }
             )

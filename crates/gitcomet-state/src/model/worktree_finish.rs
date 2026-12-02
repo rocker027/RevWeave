@@ -3,8 +3,8 @@
 use super::{Loadable, RepoId};
 use gitcomet_core::domain::CommitId;
 use gitcomet_core::worktree_finish::{
-    AgentDispatchAvailability, AgentSession, AgentSessionState, FinishSnapshot, InstalledAgent,
-    IntegrationPreview, TreeId, WorktreeEntryDigest,
+    AgentDispatchAvailability, AgentSession, AgentSessionState, FinishConflictStop, FinishSnapshot,
+    InstalledAgent, IntegrationPreview, TreeId, WorktreeEntryDigest,
 };
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -246,6 +246,14 @@ pub enum ItemPhase {
         before_head: CommitId,
         snapshot: FinishSnapshot,
     },
+    /// Discovering the preferred agent for this particular conflict stop.
+    SelectingAiAgent {
+        site: PathBuf,
+        stops: u32,
+        before_head: CommitId,
+        request_id: u64,
+        snapshot: FinishSnapshot,
+    },
     /// Launch request sent to the external agent dispatcher; blocks re-entrant launches (F5).
     AgentLaunching {
         site: PathBuf,
@@ -302,6 +310,7 @@ impl ItemPhase {
     pub fn conflict_site(&self) -> Option<&Path> {
         match self {
             Self::PausedConflict { site, .. }
+            | Self::SelectingAiAgent { site, .. }
             | Self::AgentLaunching { site, .. }
             | Self::AgentDispatched { site, .. }
             | Self::AwaitingReview { site, .. }
@@ -342,6 +351,8 @@ pub struct FinishSource {
     /// F4: exact index + worktree baseline captured when the conflict paused, used to ensure
     /// Skip/Abort preserves any user files or edits added after the conflict.
     pub conflict_baseline_entries: Option<Vec<WorktreeEntryDigest>>,
+    /// Original Git operation and stopped HEAD captured only by a queue step, never by Recheck.
+    pub conflict_stop: Option<FinishConflictStop>,
     /// Rebase squash range `(oldest, expected_head)` preserved for credential/signing retries.
     pub pending_squash_range: Option<(CommitId, CommitId)>,
     pub cleanup_disqualified: Option<CleanupBlocker>,
@@ -396,12 +407,14 @@ pub struct WorktreeFinishRun {
     pub agent_dispatch: AgentDispatchState,
     pub temp_worktree_kept_note: Option<String>,
     pub cleanup_agent_check_unverified: bool,
-    /// Paths that currently have a running embedded GitComet terminal (reported by UI).
+    /// Paths that currently have a running embedded terminal (reported by the UI).
     pub running_terminal_paths: Vec<PathBuf>,
     /// Item index to resume from upon `Confirm` (non-zero after mid-batch `RefreshPreview`, F8).
     pub resume_from: usize,
     /// Run-wide IDs distinguish launch receipts and manual poll replies across conflict stops.
     pub next_agent_request_id: u64,
+    /// Latest Git inspection for the current conflict. A new step or launch invalidates its reply.
+    pub pending_recheck_id: Option<u64>,
     pub last_error: Option<String>,
 }
 

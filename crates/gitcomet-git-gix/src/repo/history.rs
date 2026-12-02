@@ -1041,7 +1041,7 @@ impl GixRepo {
         };
 
         // Without an explicit parent `diff-tree` emits no merge diff and calls
-        // every merge empty. Only a merge pick GitComet started persists its
+        // every merge empty. Only a merge pick started by the app records its
         // parent; guessing one could hide a real hook or signing failure.
         let repo = self.repo();
         let parents = peel_commit(&repo, &stopped_on)?
@@ -1295,8 +1295,8 @@ impl GixRepo {
         // `git cherry-pick` refuses a merge commit without `-m`, but only
         // when the sequence reaches it: earlier picks are already committed
         // by then, and that mid-sequence stop leaves sequencer state the UI
-        // can neither continue nor abort. GitComet plans no mainline
-        // selection, so reject merges before launching any step.
+        // can neither continue nor abort. The planner has no mainline selection,
+        // so reject merges before launching any step.
         let repo = self.repo();
         for entry in entries {
             let commit = peel_commit(&repo, &entry.commit_id)?;

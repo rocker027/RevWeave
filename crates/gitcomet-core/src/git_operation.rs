@@ -88,7 +88,7 @@ pub enum GitOperationEvent {
         duration: Duration,
     },
     TransferProgress(TransferProgress),
-    /// Progress GitComet measured itself, for work git reports no meter for.
+    /// Progress measured by the app for work without a Git progress meter.
     Progress(crate::git_progress::GitProgressMeter),
 }
 

@@ -2,7 +2,7 @@
 ;
 ; tree-sitter-scheme 0.25.0's queries/highlights.scm (MIT), edited to match the other
 ; Lisps here (Common Lisp, Racket, Emacs Lisp, Janet). It was written for last pattern
-; wins, as GitComet resolves. Edits:
+; wins, as RevWeave resolves. Edits:
 ;
 ;   * (character) and (boolean) were @constant.builtin: now @character and @boolean.
 ;     `#(`, `#vu8(` and `#u8(` join the brackets. (dot) and datum labels stay
@@ -21,7 +21,7 @@
 ;     value names plain @variable, record types @type, a named let's name
 ;     @function, and library names @namespace.
 ;   * `#;` comments: upstream's plain @comment became @comment.discarded, which
-;     GitComet greys whole at any depth.
+;     RevWeave greys whole at any depth.
 
 ["(" ")" "[" "]" "#(" "#vu8(" "#u8("] @punctuation.bracket
 

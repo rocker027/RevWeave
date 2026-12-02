@@ -4845,7 +4845,7 @@ fn external_worktree_change_bumps_worktree_change_rev() {
     assert_eq!(rev(&state), before + 2);
     assert_eq!(
         state.repos[0].local_worktree_write_rev, 0,
-        "an external change is not a GitComet command"
+        "an external change must not be counted as an app command"
     );
 }
 

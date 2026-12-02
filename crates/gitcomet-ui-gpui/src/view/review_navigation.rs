@@ -44,6 +44,16 @@ pub(in crate::view) fn defer(
 
 impl GitCometView {
     pub(super) fn mounted_main_focus(&self, cx: &App) -> Option<FocusHandle> {
+        if self.finish_workspace_is_open(cx) {
+            return Some(
+                self.main_pane
+                    .read(cx)
+                    .worktree_finish
+                    .read(cx)
+                    .focus
+                    .clone(),
+            );
+        }
         match self.main_slot() {
             MainSlot::Document => return Some(self.repository_view_focus.clone()),
             MainSlot::Overlay(_) => return Some(self.canvas_overlay_focus.clone()),
@@ -70,7 +80,7 @@ impl GitCometView {
             MainPaneContent::Diff => {
                 Some(self.diff_renderer.read(cx).diff_panel_focus_handle.clone())
             }
-            MainPaneContent::InteractiveRebase => None,
+            MainPaneContent::InteractiveRebase | MainPaneContent::WorktreeFinish => None,
         }
     }
 
@@ -105,6 +115,7 @@ impl GitCometView {
         cx: &mut gpui::Context<Self>,
     ) {
         if self.view_mode != GitCometViewMode::Normal
+            || self.finish_workspace_is_open(cx)
             || self.background_hovers_blocked(cx)
             || self.focused_terminal_viewport(window, cx).is_some()
         {

@@ -274,6 +274,7 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
             crate::msg::worktree_checkout_label(checkout),
             path.display()
         ),
+        RepoCommandKind::CleanupBranchWorktree { cleanup } => cleanup.path.display().to_string(),
         RepoCommandKind::RemoveWorktree { path, .. }
         | RepoCommandKind::ForceRemoveWorktree { path, .. } => path.display().to_string(),
         RepoCommandKind::AddSubmodule {
@@ -391,6 +392,9 @@ fn schedule_repo_command_task<F>(
                         .then(|| super::super::repair_gate::git(root))
                         .transpose()?;
                     let _linked = match &command {
+                        RepoCommandKind::CleanupBranchWorktree { cleanup } => {
+                            Some(super::super::repair_gate::git(&cleanup.path)?)
+                        }
                         RepoCommandKind::AddWorktree { path, .. }
                         | RepoCommandKind::RemoveWorktree { path, .. }
                         | RepoCommandKind::ForceRemoveWorktree { path, .. } => {
@@ -2543,6 +2547,14 @@ pub(super) fn schedule(
             checkout,
             open_after,
         } => schedule_add_worktree(executor, repos, msg_tx, repo_id, path, checkout, open_after),
+        RepoCommandEffect::CleanupBranchWorktree { repo_id, cleanup } => {
+            let command = RepoCommandKind::CleanupBranchWorktree {
+                cleanup: cleanup.clone(),
+            };
+            schedule_repo_command(executor, repos, msg_tx, repo_id, command, move |repo| {
+                repo.cleanup_branch_worktree(&cleanup)
+            });
+        }
         RepoCommandEffect::RemoveWorktree {
             repo_id,
             path,

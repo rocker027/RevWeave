@@ -3,7 +3,7 @@
 //! `#[global_allocator]` replaces Rust's `GlobalAlloc` and nothing else. tree-sitter
 //! is C: its `ts_malloc` calls plain `malloc`, which the linker resolves to libc
 //! unless mimalloc is built to interpose the symbol -- and the `rustfs-mimalloc` crate
-//! does not do that by default. Left alone, a GitComet process runs two
+//! does not do that by default. Left alone, the application runs two
 //! allocators, with every subtree, parse stack and lexer buffer on libc's while
 //! the Rust side is on mimalloc.
 //!

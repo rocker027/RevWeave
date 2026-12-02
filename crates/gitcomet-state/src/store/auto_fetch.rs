@@ -644,7 +644,7 @@ impl Drop for AutoFetchCoordinator {
 }
 
 /// When git last fetched into the store `workdir` uses. Git rewrites
-/// FETCH_HEAD on every fetch, including ones run outside GitComet, but only in
+/// FETCH_HEAD on every fetch, including ones run outside the app, but only in
 /// the worktree that ran it, so a store fetched through a sibling counts too.
 fn last_fetch_time(workdir: &Path) -> Option<SystemTime> {
     let dot_git = workdir.join(".git");

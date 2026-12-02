@@ -363,7 +363,7 @@ fn a_command_needs_the_embedded_terminal_and_one_line(cx: &mut gpui::TestAppCont
 }
 
 /// A folder that is not there opens no terminal, which would start in
-/// GitComet's own folder instead, and the window says why.
+/// the app's working directory instead, and the window says why.
 #[gpui::test]
 fn a_terminal_is_not_opened_in_a_missing_folder(cx: &mut gpui::TestAppContext) {
     let (view, host, cx) = window_with_two_repositories(cx);

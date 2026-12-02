@@ -170,6 +170,7 @@ impl Msg {
             | Self::DeleteBranches { repo_id, .. }
             | Self::ExportPatch { repo_id, .. }
             | Self::AddWorktree { repo_id, .. }
+            | Self::CleanupBranchWorktree { repo_id, .. }
             | Self::RemoveWorktree { repo_id, .. }
             | Self::ForceRemoveWorktree { repo_id, .. }
             | Self::LoadLfsLocks { repo_id, .. }
@@ -275,6 +276,9 @@ impl Msg {
                             ..
                         }
                         | crate::model::BranchExistsPromptOperation::GraphRemoteBranch(_)
+                        | crate::model::BranchExistsPromptOperation::GraphRemoteNameConflict {
+                            ..
+                        }
                         | crate::model::BranchExistsPromptOperation::RetryRemoteOverwrite(_) => {
                             WorkingTree
                         }

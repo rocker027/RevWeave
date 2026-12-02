@@ -1,4 +1,4 @@
-//! Process launch for GitComet and applications built on its crates.
+//! Process launch for RevWeave and other applications built on these crates.
 //!
 //! [`AppLaunch`] installs the product identity, then crash logging, parses the
 //! command line, runs the caller's preparation hook, and runs the selected

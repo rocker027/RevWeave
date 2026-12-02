@@ -378,7 +378,7 @@ pub(super) fn configured_upstream_for(
     Some(Upstream { remote, branch })
 }
 
-/// Whether GitComet intentionally configured this upstream before the remote
+/// Whether the app intentionally configured this upstream before the remote
 /// branch existed. This distinguishes a future branch from a formerly-live
 /// upstream that disappeared and remains eligible for fetch cleanup.
 pub(super) fn configured_upstream_is_pending(reference: &crate::refs::Reference<'_>) -> bool {

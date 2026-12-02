@@ -7,7 +7,7 @@
 ;
 ; Local changes vs upstream:
 ;   - the single `@keyword` list is split. Control flow becomes
-;     `@keyword.control`, which GitComet renders semibold (see
+;     `@keyword.control`, which RevWeave renders semibold (see
 ;     syntax_highlight_style in ../build.rs); declarations and modifiers stay
 ;     `@keyword`. Upstream has no reason to care -- the distinction only exists
 ;     because this theme draws the two differently.

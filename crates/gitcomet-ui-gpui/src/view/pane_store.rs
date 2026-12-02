@@ -81,7 +81,7 @@ impl PaneStore {
         branch: String,
         window: &Window,
         cx: &mut App,
-    ) {
+    ) -> gpui::Task<()> {
         let repo_id = repo.id;
         let lifetime = repo.lifetime();
         let origin = repo.spec.workdir.clone();
@@ -135,7 +135,6 @@ impl PaneStore {
                 ));
             });
         })
-        .detach();
     }
 
     pub fn repository(

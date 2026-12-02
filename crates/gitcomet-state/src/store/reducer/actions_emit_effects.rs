@@ -952,6 +952,7 @@ fn command_may_change_large_file_support(command: &RepoCommandKind) -> bool {
         | RepoCommandKind::AppendGitignorePatterns { .. }
         | RepoCommandKind::ExportPatch { .. }
         | RepoCommandKind::AddWorktree { .. }
+        | RepoCommandKind::CleanupBranchWorktree { .. }
         | RepoCommandKind::RemoveWorktree { .. }
         | RepoCommandKind::ForceRemoveWorktree { .. }
         | RepoCommandKind::AddSubmodule { .. }
@@ -1172,7 +1173,8 @@ pub(super) fn repo_command_finished(
         RepoCommandKind::AddWorktree { .. }
             | RepoCommandKind::RemoveWorktree { .. }
             | RepoCommandKind::ForceRemoveWorktree { .. }
-    ) && result.is_ok();
+    ) && result.is_ok()
+        || matches!(&command, RepoCommandKind::CleanupBranchWorktree { .. });
     let refresh_submodules = matches!(
         &command,
         RepoCommandKind::AddSubmodule { .. }
@@ -1184,6 +1186,7 @@ pub(super) fn repo_command_finished(
     let command_succeeded = result.is_ok();
     let fetch_like_command = command.fetches_objects();
     let refresh_remote_branches = fetch_like_command
+        || command.deletes_worktree_remote_branch()
         || matches!(
             &command,
             RepoCommandKind::DeleteLocalAndRemoteBranch { .. }
@@ -1263,6 +1266,7 @@ pub(super) fn repo_command_finished(
             repo_state.bump_ops_rev();
         }
         RepoCommandKind::AddWorktree { .. }
+        | RepoCommandKind::CleanupBranchWorktree { .. }
         | RepoCommandKind::RemoveWorktree { .. }
         | RepoCommandKind::ForceRemoveWorktree { .. } => {
             repo_state.worktrees_in_flight = repo_state.worktrees_in_flight.saturating_sub(1);

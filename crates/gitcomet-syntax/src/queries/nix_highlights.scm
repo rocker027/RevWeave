@@ -42,7 +42,7 @@
 ;     subsumed by the generic rule, which now runs first and assigns the same kind.
 ;
 ; Two upstream constructs are kept verbatim and are inert here by design:
-;   - `(#is-not? local)` needs a locals query, which GitComet does not implement.
+;   - `(#is-not? local)` needs a locals query, which RevWeave does not implement.
 ;     tree-sitter routes unknown predicates to `general_predicates` rather than
 ;     failing to compile, so this neither breaks `Query::new` nor has any effect;
 ;     the builtin rules simply always fire. That is what we want -- `builtins`,

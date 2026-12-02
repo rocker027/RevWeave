@@ -1,5 +1,5 @@
-//! Undo and redo of GitComet's own ref-moving operations, for one run of the
-//! app: commits, creating and deleting branches, and soft resets.
+//! Undo and redo for operations that move refs during one app session,
+//! including commits, branch creation and deletion, and soft resets.
 //!
 //! Each entry records the refs an operation moved, with their values before
 //! and after. Undo writes the before values back in one `git update-ref`

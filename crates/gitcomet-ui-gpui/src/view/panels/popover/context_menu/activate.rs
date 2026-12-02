@@ -971,6 +971,7 @@ impl PopoverHost {
                             ),
                             stage_paths: Vec::new(),
                             fixup_target: Some(target),
+                            identity: None,
                         },
                     }),
                 }
@@ -1326,6 +1327,7 @@ impl PopoverHost {
                 let is_branch_delete = matches!(
                     &kind,
                     PopoverKind::BranchDeleteConfirm { .. }
+                        | PopoverKind::BranchWorktreeCleanupConfirm { .. }
                         | PopoverKind::Repo {
                             kind: RepoPopoverKind::Remote(
                                 RemotePopoverKind::DeleteBranchConfirm { .. }

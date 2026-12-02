@@ -262,25 +262,8 @@ impl OrcaCliDispatcher {
         prompt: &str,
         retry: Option<&str>,
     ) -> Result<Value, String> {
-        let mut launch_args = [
-            "agent",
-            "launch",
-            "--agent",
-            agent,
-            "--worktree",
-            selector,
-            "--surface",
-            "chat",
-            "--prompt",
-            prompt,
-            "--json",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        if let Some(id) = retry {
-            launch_args.extend(["--retry-launch".to_owned(), id.to_owned()]);
-        }
-        self.run_orca(&launch_args)
+        self.launch_chat_json(selector, agent, prompt, retry)
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn read_repair_turn(
@@ -329,10 +312,7 @@ impl OrcaCliDispatcher {
     pub(super) fn default_agent_id(&self, selector: &str) -> Result<String, String> {
         let args = ["agent", "installed", "--worktree", selector, "--json"].map(str::to_owned);
         let agents = parse_installed_agents(&self.run_orca(&args)?);
-        agents
-            .iter()
-            .find(|agent| agent.is_default)
-            .or_else(|| agents.first())
+        gitcomet_core::worktree_finish::preferred_agent(&agents)
             .map(|agent| agent.id.clone())
             .ok_or_else(|| "Orca 找不到已安裝的 agent。".to_string())
     }

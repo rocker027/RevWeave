@@ -67,8 +67,8 @@ pub fn render(kind: DiagramKind, source: &str) -> Result<DiagramOutput, String> 
     if source.trim().is_empty() {
         return Err("Empty diagram.".into());
     }
-    // A bug in GitComet's own steps is a render error too, but it keeps its
-    // crash report; the renderer's own panics arrive contained, as `Err`.
+    // A panic in the host's rendering steps produces a crash report and a
+    // render error. The renderer's own panics arrive here as `Err`.
     std::panic::catch_unwind(|| render_mermaid(kind, source.trim_start_matches('\u{feff}')))
         .map_err(|_| RENDER_FAILED.to_string())?
 }

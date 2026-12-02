@@ -1,7 +1,8 @@
 use gitcomet_core::domain::{CommitId, Upstream};
 use gitcomet_core::services::{
-    ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry, PullMode, RemoteUrlKind,
-    ResetMode, SafePushAfterCommitTarget, SubmoduleTrustTarget, WorktreeCheckout,
+    BranchWorktreeCleanup, ConflictSide, ForcePushLease, GitHooks, InteractiveRebaseEntry,
+    PullMode, RemoteUrlKind, ResetMode, SafePushAfterCommitTarget, SubmoduleTrustTarget,
+    WorktreeCheckout,
 };
 use std::path::PathBuf;
 
@@ -232,6 +233,9 @@ pub enum RepoCommandKind {
         checkout: WorktreeCheckout,
         open_after: bool,
     },
+    CleanupBranchWorktree {
+        cleanup: BranchWorktreeCleanup,
+    },
     RemoveWorktree {
         path: PathBuf,
         delete_branch: Option<String>,
@@ -327,7 +331,13 @@ impl RepoCommandKind {
                     | Self::RemoveRemote { .. }
                     | Self::SetRemoteUrl { .. }
             )
+            || self.deletes_worktree_remote_branch()
             || matches!(self, Self::LargeFile { command } if command.pulls() || command.pushes())
+    }
+
+    pub(crate) fn deletes_worktree_remote_branch(&self) -> bool {
+        matches!(self, Self::CleanupBranchWorktree { cleanup }
+            if matches!(cleanup.branches, gitcomet_core::services::WorktreeBranchDeletion::LocalAndRemote { .. }))
     }
 
     pub fn repository_requirement(&self) -> gitcomet_core::domain::RepositoryRequirement {
@@ -362,6 +372,7 @@ impl RepoCommandKind {
             | Self::SetRemoteUrl { .. }
             | Self::ExportPatch { .. }
             | Self::AddWorktree { .. }
+            | Self::CleanupBranchWorktree { .. }
             | Self::RemoveWorktree { .. }
             | Self::ForceRemoveWorktree { .. } => Repository,
             Self::Reset { mode, .. } => match mode {
@@ -415,9 +426,8 @@ impl RepoCommandKind {
         }
     }
 
-    /// Whether the command can rewrite files in the checkout, so a file that
-    /// changed under the view when it finished was GitComet's doing. Our own
-    /// editor save is not here: the view recognizes those bytes itself.
+    /// Whether this Git command can account for files changing in the checkout.
+    /// The view recognizes files saved by its own editor separately.
     pub fn writes_worktree(&self) -> bool {
         match self {
             Self::Pull { .. }
@@ -479,6 +489,7 @@ impl RepoCommandKind {
             | Self::SetRemoteUrl { .. }
             | Self::SaveWorktreeFile { .. }
             | Self::AddWorktree { .. }
+            | Self::CleanupBranchWorktree { .. }
             | Self::RemoveWorktree { .. }
             | Self::ForceRemoveWorktree { .. }
             | Self::StageHunk
@@ -575,6 +586,7 @@ impl RepoCommandKind {
             | Self::SetRemoteUrl { .. }
             | Self::SaveWorktreeFile { .. }
             | Self::AddWorktree { .. }
+            | Self::CleanupBranchWorktree { .. }
             | Self::RemoveWorktree { .. }
             | Self::ForceRemoveWorktree { .. }
             | Self::StageHunk
@@ -652,6 +664,7 @@ impl RepoCommandKind {
             Self::ExportPatch { .. } => "Export patch",
             Self::ApplyPatch { .. } => "Apply patch",
             Self::AddWorktree { .. } => "Add worktree",
+            Self::CleanupBranchWorktree { .. } => "Remove branch worktree",
             Self::RemoveWorktree { .. } | Self::ForceRemoveWorktree { .. } => "Remove worktree",
             Self::AddSubmodule { .. } => "Add submodule",
             Self::UpdateSubmodules { .. } => "Update submodules",

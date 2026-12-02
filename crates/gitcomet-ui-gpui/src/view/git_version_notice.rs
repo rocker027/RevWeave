@@ -8,7 +8,7 @@ const GIT_DOWNLOAD_LABEL: &str = "Download Git";
 /// the same runtime change; one notice is enough.
 static ANNOUNCED_OUTDATED_GIT: std::sync::Mutex<Option<GitVersion>> = std::sync::Mutex::new(None);
 
-/// The notice for a git older than GitComet supports, if `runtime` is one.
+/// The notice to show when the detected Git version is too old.
 pub(super) fn outdated_git_message(runtime: &GitRuntimeState) -> Option<(GitVersion, String)> {
     let version = runtime
         .version()

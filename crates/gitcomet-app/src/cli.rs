@@ -357,7 +357,7 @@ pub(crate) fn cli_command(about: &str) -> clap::Command {
         })
 }
 
-/// About text for GitComet's command line.
+/// Default description for the command-line help.
 pub const DEFAULT_ABOUT: &str = "Git GUI built with GPUI";
 
 // ── Environment lookup trait for testability ─────────────────────────

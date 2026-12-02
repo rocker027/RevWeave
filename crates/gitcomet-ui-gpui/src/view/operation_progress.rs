@@ -104,7 +104,7 @@ impl OperationProgress {
             .map_or("Starting…", |progress| &progress.title)
     }
 
-    /// `46%`, or `~46%` for a GitComet estimate.
+    /// `46%`, or `~46%` when the app estimates progress.
     pub(super) fn percent_label(&self) -> Option<String> {
         let progress = self.progress.as_ref()?;
         let percent = progress.percent?;

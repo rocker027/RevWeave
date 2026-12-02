@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-/// Confirms an enabled special remote through GitComet, as the user does
+/// Confirms an enabled special remote through the app, as the user does
 /// before git-annex 10.20261026+ uses a remote someone else configured.
 /// Older git-annex lists none to confirm.
 fn verify_special_remote(repo: &Path, name: &str) {
@@ -955,7 +955,7 @@ fn refresh_restages_files_left_stale_by_an_interrupted_command() {
 }
 
 /// git-annex restages at the end of a command; a failed or cancelled one
-/// can skip it, so GitComet restages after those unsuccessful commands.
+/// can skip it, so the backend restages after those unsuccessful commands.
 #[cfg(unix)]
 #[test]
 fn failed_annex_commands_still_restage() {

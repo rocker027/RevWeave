@@ -607,6 +607,9 @@ pub(in super::super) struct HistoryView {
     row_hover: Option<(usize, HistoryRowHoverArea)>,
     pub(in crate::view) history_branch_drag_click_suppressed: bool,
     pub(in crate::view) history_first_pointer_click: Option<HistoryPointerClick>,
+    // Dropping the task cancels its foreground continuation before it can open
+    // a worktree, report an error, or dispatch an older double-click.
+    pending_graph_branch_lookup: Option<gpui::Task<()>>,
     row_hover_scroll_position: f64,
     /// Exactly what we last handed the shared host, so we only ever retract
     /// our own tooltip and never one another surface has since set.
@@ -957,6 +960,7 @@ impl HistoryView {
                 || switched_repo
             {
                 this.history_first_pointer_click = None;
+                this.pending_graph_branch_lookup = None;
             }
             if switched_repo {
                 this.history_find_repo_changed();
@@ -1060,6 +1064,7 @@ impl HistoryView {
             row_hover: None,
             history_branch_drag_click_suppressed: false,
             history_first_pointer_click: None,
+            pending_graph_branch_lookup: None,
             row_hover_scroll_position: 0.0,
             row_hover_tooltip: None,
             notify_fingerprint: initial_fingerprint,

@@ -76,6 +76,7 @@ fn bare_worktree_commands_refuse_without_mutating_operation_counters() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
         },
         Msg::DropStash { repo_id, index: 0 },

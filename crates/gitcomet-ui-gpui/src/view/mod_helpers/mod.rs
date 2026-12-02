@@ -299,7 +299,7 @@ pub(in crate::view) fn push_request(
         return PushRequest::NotReady;
     };
     // Preserve Git's own detached-HEAD diagnostics; there is no local branch
-    // for which GitComet could offer to set an upstream.
+    // for which the app could offer to set an upstream.
     if head.is_empty() || head == "HEAD" {
         return PushRequest::Push;
     }

@@ -678,7 +678,7 @@ fn click_open_in_gitcomet(cx: &mut gpui::VisualTestContext) {
     });
     let entry = cx
         .debug_bounds("context_menu_open_in_gitcomet")
-        .expect("a local file link menu offers Open in GitComet")
+        .expect("a local file link menu offers an action to open the file in the app")
         .center();
     cx.simulate_mouse_move(entry, None, gpui::Modifiers::default());
     cx.simulate_mouse_down(entry, gpui::MouseButton::Left, gpui::Modifiers::default());
@@ -773,7 +773,7 @@ fn clicking_a_local_markdown_link_offers_open_in_gitcomet(cx: &mut gpui::TestApp
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "Open in GitComet must open the linked file as a content preview, got {navigated:?}"
+            "opening a local file link must show the linked file as a content preview, got {navigated:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

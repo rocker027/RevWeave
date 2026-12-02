@@ -325,10 +325,8 @@ impl GitCometView {
             .unwrap_or(gitcomet_extension_api::ViewTarget::History);
         self.bottom_status_bar
             .update(cx, |bar, cx| bar.set_active_view(active_view.clone(), cx));
-        let covered = match self.main_slot() {
-            MainSlot::Overlay(_) => true,
-            MainSlot::Document | MainSlot::View(_) | MainSlot::History => false,
-        };
+        let covered =
+            self.finish_workspace_is_open(cx) || matches!(self.main_slot(), MainSlot::Overlay(_));
         let enabled = !self.window_gated && navigation.is_none() && !covered;
         let slot = navigation.as_ref().and_then(|_| {
             let repo = self.active_repo()?;

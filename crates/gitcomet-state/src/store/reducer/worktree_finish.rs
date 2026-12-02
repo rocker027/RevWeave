@@ -17,8 +17,8 @@ use gitcomet_core::domain::CommitId;
 use gitcomet_core::error::Error;
 use gitcomet_core::path_utils::canonicalize_or_original;
 use gitcomet_core::worktree_finish::{
-    AgentDispatchAvailability, AgentLaunch, AgentSession, FinishOperation, FinishSnapshot,
-    FinishStepCommandOutput, IgnoredFilesFingerprint, InstalledAgent, TreeId,
+    AgentDispatchAvailability, AgentLaunch, AgentSession, ConflictOperation, FinishOperation,
+    FinishSnapshot, FinishStepCommandOutput, IgnoredFilesFingerprint, InstalledAgent, TreeId,
     conflict_resolution_prompt, default_merge_branch_message, default_squash_merge_message,
 };
 use std::collections::HashSet;
@@ -64,10 +64,39 @@ pub(super) fn reduce(
             keep_conflict_state,
         } => abort_remaining(state, run_id, keep_conflict_state),
         WorktreeFinishMsg::LoadAgents { run_id } => load_agents(state, run_id),
+        WorktreeFinishMsg::ResolveWithAi {
+            run_id,
+            item,
+            site,
+            stops,
+            before_head,
+        } => select_ai_agent(state, run_id, item, &site, stops, &before_head),
         WorktreeFinishMsg::DispatchAgent { run_id, agent_id } => {
-            dispatch_agent(inputs, state, run_id, agent_id)
+            dispatch_agent(inputs, state, run_id, agent_id, false)
         }
         WorktreeFinishMsg::PollAgent { run_id } => poll_agent(state, run_id),
+        WorktreeFinishMsg::PollAgentIfCurrent {
+            run_id,
+            item,
+            site,
+            session_id,
+            stops,
+        } => {
+            let current = state
+                .worktree_finish_runs
+                .iter()
+                .find(|run| run.id == run_id)
+                .filter(|run| run.phase == (RunPhase::Paused { current: item }))
+                .and_then(|run| run.sources.get(item));
+            if matches!(current.map(|src| &src.phase),
+                Some(ItemPhase::AgentDispatched { site: path, session_id: Some(id), stops: count, timed_out: false, agent_state, .. })
+                if *path == site && *id == session_id && *count == stops && !agent_state.as_ref().is_some_and(|status| status.triggers_recheck()))
+            {
+                poll_agent(state, run_id)
+            } else {
+                Vec::new()
+            }
+        }
         WorktreeFinishMsg::SwitchToManual { run_id } => switch_to_manual(state, run_id),
         WorktreeFinishMsg::ResolveDrift { run_id, choice } => resolve_drift(state, run_id, choice),
         WorktreeFinishMsg::RetryCredential { run_id } => retry_credential(state, run_id),
@@ -169,6 +198,7 @@ pub(super) fn reduce_internal(
             target_is_ancestor,
         ),
         WorktreeFinishInternalMsg::RecheckLoaded {
+            request_id,
             run_id,
             item,
             snapshot,
@@ -178,6 +208,7 @@ pub(super) fn reduce_internal(
             state,
             run_id,
             item,
+            request_id,
             snapshot,
             target_is_ancestor,
             rebased_range,
@@ -186,14 +217,18 @@ pub(super) fn reduce_internal(
             run_id,
             availability,
             agents,
-        } => agents_loaded(state, run_id, availability, agents),
+            select_for,
+        } => agents_loaded(inputs, state, run_id, select_for, availability, agents),
         WorktreeFinishInternalMsg::AgentLaunched {
             run_id,
             item,
             agent_id,
             request_id,
+            attempted,
             result,
-        } => agent_launched(inputs, state, run_id, item, agent_id, request_id, result),
+        } => agent_launched(
+            inputs, state, run_id, item, agent_id, request_id, attempted, result,
+        ),
         WorktreeFinishInternalMsg::AgentPolled {
             run_id,
             item,
@@ -288,6 +323,7 @@ fn preview(
             dispatched_agent: false,
             agent_receipt_unknown: false,
             pending_retry_operation_id: None,
+            conflict_stop: None,
             conflict_baseline_entries: None,
             pending_squash_range: None,
             cleanup_disqualified: None,
@@ -322,6 +358,7 @@ fn preview(
         running_terminal_paths,
         resume_from: 0,
         next_agent_request_id: 1,
+        pending_recheck_id: None,
         last_error: None,
     };
     state.worktree_finish_runs.push(run);
@@ -1073,6 +1110,7 @@ fn step_finished(
         // T-Q6: ignore stale completion for mismatched run/item/step.
         return Vec::new();
     }
+    run.pending_recheck_id = None;
 
     let site = execution_site(run, item);
     if let Some(reason) = precheck_violation {
@@ -1133,6 +1171,7 @@ fn step_finished(
                 );
             }
             if after.operation == FinishOperation::Merge {
+                run.sources[item].conflict_stop = after.conflict_stop.clone();
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 if !after.unmerged.is_empty() || !after.conflict_marker_paths.is_empty() {
                     run.sources[item].had_conflict = true;
@@ -1200,6 +1239,7 @@ fn step_finished(
             }
             if !after.unmerged.is_empty() || !after.conflict_marker_paths.is_empty() {
                 run.sources[item].had_conflict = true;
+                run.sources[item].conflict_stop = after.conflict_stop.clone();
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 run.sources[item].phase = ItemPhase::PausedConflict {
                     site,
@@ -1246,7 +1286,7 @@ fn step_finished(
             }
             if after.head == before_head && after.unmerged.is_empty() && after.staged_count > 0 {
                 if succeeded {
-                    // Clean squash merge -> commit via GitComet.
+                    // Commit the staged changes after a clean squash merge.
                     let message = resolved_squash_message(run, item);
                     let guard = build_step_guard(run, item, &FinishStep::SquashCommit);
                     run.sources[item].phase = ItemPhase::Running(FinishStep::SquashCommit);
@@ -1264,6 +1304,7 @@ fn step_finished(
                 } else if after.has_squash_msg {
                     // T-S6: non-zero exit with empty unmerged + SQUASH_MSG = rerere.autoUpdate staged resolution.
                     run.sources[item].had_conflict = true;
+                    run.sources[item].conflict_stop = after.conflict_stop.clone();
                     run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                     run.sources[item].phase = ItemPhase::AwaitingReview {
                         site,
@@ -1298,6 +1339,7 @@ fn step_finished(
                 run.target.locked_head = Some(commit.clone());
                 run.sources[item].result_head = source_locked;
                 run.sources[item].user_reviewed_resolution = true;
+                run.sources[item].conflict_stop = None;
                 run.sources[item].conflict_baseline_entries = None;
                 run.sources[item].phase = ItemPhase::Done(ItemOutcome::Merged { commit });
                 return advance_after_item(state, run_id, item);
@@ -1312,6 +1354,7 @@ fn step_finished(
         FinishStep::Rebase | FinishStep::RebaseContinue => {
             if after.operation == FinishOperation::Rebase {
                 run.sources[item].had_conflict = true;
+                run.sources[item].conflict_stop = after.conflict_stop.clone();
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 run.sources[item].conflict_stops =
                     run.sources[item].conflict_stops.saturating_add(1);
@@ -1337,6 +1380,7 @@ fn step_finished(
             {
                 let original_locked = run.sources[item].locked_head.clone();
                 let count = rebased_range.as_ref().map(|(_, c)| *c).unwrap_or(0);
+                run.sources[item].conflict_stop = None;
                 run.sources[item].conflict_baseline_entries = None;
                 if run.sources[item].squash
                     && let Some((oldest, c)) = rebased_range
@@ -1412,6 +1456,7 @@ fn step_finished(
                 && after.unmerged.is_empty()
                 && !after.has_squash_msg;
             if clean_abort {
+                run.sources[item].conflict_stop = None;
                 run.sources[item].conflict_baseline_entries = None;
                 let is_aborting_run = run
                     .sources
@@ -1454,6 +1499,7 @@ fn step_finished(
                 };
                 run.sources[item].had_conflict = false;
                 run.sources[item].user_reviewed_resolution = false;
+                run.sources[item].conflict_stop = None;
                 run.sources[item].conflict_baseline_entries = None;
                 run.phase = RunPhase::Paused { current: item };
                 return Vec::new();
@@ -1560,6 +1606,7 @@ fn verify_and_complete_squash_commit(
     let source_locked = run.sources[item].locked_head.clone();
     run.target.locked_head = Some(commit.clone());
     run.sources[item].result_head = source_locked;
+    run.sources[item].conflict_stop = None;
     run.sources[item].conflict_baseline_entries = None;
     run.sources[item].phase = ItemPhase::Done(ItemOutcome::Squashed {
         commit,
@@ -1578,7 +1625,7 @@ fn recheck(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> {
     // F5: never interrupt an in-flight AgentLaunching request with a Recheck transition.
     if matches!(
         run.sources.get(current).map(|s| &s.phase),
-        Some(ItemPhase::AgentLaunching { .. })
+        Some(ItemPhase::SelectingAiAgent { .. } | ItemPhase::AgentLaunching { .. })
     ) {
         return Vec::new();
     }
@@ -1592,7 +1639,11 @@ fn recheck(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> {
     let verify_rebase_target = (run.mode == FinishMode::RebaseOnto)
         .then(|| run.target.locked_head.clone())
         .flatten();
+    let request_id = run.next_agent_request_id;
+    run.next_agent_request_id = run.next_agent_request_id.saturating_add(1);
+    run.pending_recheck_id = Some(request_id);
     vec![Effect::WorktreeFinish(WorktreeFinishEffect::RecheckSite {
+        request_id,
         run_id,
         origin_repo_id: run.origin_repo_id,
         item: current,
@@ -1605,6 +1656,7 @@ fn recheck_loaded(
     state: &mut AppState,
     run_id: WorktreeFinishRunId,
     item: usize,
+    request_id: u64,
     snapshot: Result<FinishSnapshot, Error>,
     target_is_ancestor: Option<bool>,
     rebased_range: Option<(CommitId, usize)>,
@@ -1615,9 +1667,10 @@ fn recheck_loaded(
     let RunPhase::Paused { current } = run.phase else {
         return Vec::new();
     };
-    if current != item {
+    if current != item || run.pending_recheck_id != Some(request_id) {
         return Vec::new();
     }
+    run.pending_recheck_id = None;
 
     let (site, stops, before_head, leaving_unconfirmed_agent) = match &run.sources[item].phase {
         ItemPhase::PausedConflict {
@@ -1649,7 +1702,7 @@ fn recheck_loaded(
         }
         // F5: ignore RecheckLoaded if a launch is currently in flight so it cannot reset
         // AgentLaunching back to PausedConflict and open a duplicate dispatch window.
-        ItemPhase::AgentLaunching { .. } => return Vec::new(),
+        ItemPhase::SelectingAiAgent { .. } | ItemPhase::AgentLaunching { .. } => return Vec::new(),
         ItemPhase::NeedsDecision { site, .. } => {
             let bh = match run.mode {
                 FinishMode::MergeInto => run
@@ -1662,11 +1715,20 @@ fn recheck_loaded(
                     .clone()
                     .unwrap_or_else(|| CommitId("".into())),
             };
-            (site.clone(), 1, bh, false)
+            (
+                site.clone(),
+                run.sources[item].conflict_stops.max(1),
+                bh,
+                false,
+            )
         }
         _ => return Vec::new(),
     };
 
+    if leaving_unconfirmed_agent {
+        // Losing the active phase (including a drift/error decision) must not permit another launch.
+        run.sources[item].agent_receipt_unknown = true;
+    }
     let snap = match snapshot {
         Ok(snap) => snap,
         Err(err) => {
@@ -1703,12 +1765,20 @@ fn recheck_loaded(
     // Case 1: operation still in progress (including staged squash awaiting commit).
     let in_progress = snap.operation != FinishOperation::None || snap.has_staged_squash();
     if in_progress {
+        if !matches_original_conflict(run, item, &snap) {
+            let reason = "The Git operation or conflict stop changed. Inspect the worktree before continuing.";
+            run.sources[item].cleanup_disqualified =
+                Some(CleanupBlocker::DisqualifiedByDrift(reason.into()));
+            run.sources[item].phase = ItemPhase::NeedsDecision {
+                site,
+                drift: DriftKind::Unexpected {
+                    summary: reason.into(),
+                    snapshot: snap,
+                },
+            };
+            return Vec::new();
+        }
         if !snap.unmerged.is_empty() || !snap.conflict_marker_paths.is_empty() {
-            if leaving_unconfirmed_agent {
-                // F5: manual Recheck while a previously launched agent is still running or lacks
-                // an exact session receipt must lock out fresh duplicate launches.
-                run.sources[item].agent_receipt_unknown = true;
-            }
             run.sources[item].phase = ItemPhase::PausedConflict {
                 site,
                 stops,
@@ -1862,7 +1932,10 @@ fn skip_item(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> {
         return Vec::new();
     };
     // F5: never mutate/abort the conflict site while an agent launch is in flight.
-    if matches!(run.sources[current].phase, ItemPhase::AgentLaunching { .. }) {
+    if matches!(
+        run.sources[current].phase,
+        ItemPhase::SelectingAiAgent { .. } | ItemPhase::AgentLaunching { .. }
+    ) {
         return Vec::new();
     }
     let paused_head = match &run.sources[current].phase {
@@ -1926,8 +1999,12 @@ fn abort_remaining(
         _ => return Vec::new(),
     };
 
-    if !keep_conflict_state
-        && matches!(run.sources[current].phase, ItemPhase::AgentLaunching { .. })
+    if matches!(run.sources[current].phase, ItemPhase::AgentLaunching { .. })
+        || (!keep_conflict_state
+            && matches!(
+                run.sources[current].phase,
+                ItemPhase::SelectingAiAgent { .. }
+            ))
     {
         return Vec::new();
     }
@@ -1975,6 +2052,135 @@ fn abort_remaining(
     begin_cleanup_check(run)
 }
 
+/// Only Git steps initiated by the queue can establish the identity for a new stop.
+fn matches_original_conflict(run: &WorktreeFinishRun, item: usize, snap: &FinishSnapshot) -> bool {
+    let source = &run.sources[item];
+    let Some(stop) = &snap.conflict_stop else {
+        return false;
+    };
+    if Some(stop) != source.conflict_stop.as_ref() || snap.head.as_ref() != Some(&stop.head) {
+        return false;
+    }
+    match (&stop.operation, run.mode, source.squash) {
+        (ConflictOperation::Merge { source: merged }, FinishMode::MergeInto, false) => {
+            snap.operation == FinishOperation::Merge
+                && snap.has_merge_head
+                && Some(merged) == source.locked_head.as_ref()
+                && snap.head == run.target.locked_head
+                && !snap.detached
+                && snap.branch.as_deref() == Some(run.target.branch.as_str())
+        }
+        (
+            ConflictOperation::Squash {
+                source: squashed, ..
+            },
+            FinishMode::MergeInto,
+            true,
+        ) => {
+            source.locked_head.as_ref() == Some(squashed)
+                && matches!(
+                    snap.operation,
+                    FinishOperation::SquashMergeConflict | FinishOperation::None
+                )
+                && snap.has_squash_msg
+                && !snap.has_merge_head
+                && snap.head == run.target.locked_head
+                && !snap.detached
+                && snap.branch.as_deref() == Some(run.target.branch.as_str())
+        }
+        (
+            ConflictOperation::Rebase {
+                branch_ref,
+                original,
+                onto,
+                ..
+            },
+            FinishMode::RebaseOnto,
+            _,
+        ) => {
+            snap.operation == FinishOperation::Rebase
+                && snap.detached
+                && snap.branch.is_none()
+                && branch_ref.strip_prefix("refs/heads/") == Some(source.branch.as_str())
+                && Some(original) == source.locked_head.as_ref()
+                && Some(onto) == run.target.locked_head.as_ref()
+        }
+        _ => false,
+    }
+}
+
+fn select_ai_agent(
+    state: &mut AppState,
+    run_id: WorktreeFinishRunId,
+    item: usize,
+    expected_site: &Path,
+    expected_stops: u32,
+    expected_head: &CommitId,
+) -> Vec<Effect> {
+    let Some(run) = find_run_mut(state, run_id) else {
+        return Vec::new();
+    };
+    let RunPhase::Paused { current } = run.phase else {
+        return Vec::new();
+    };
+    if item != current {
+        return Vec::new();
+    }
+    let source = &run.sources[current];
+    let ItemPhase::PausedConflict {
+        site,
+        stops,
+        before_head,
+        snapshot,
+    } = &source.phase
+    else {
+        return Vec::new();
+    };
+    if site != expected_site
+        || *stops != expected_stops
+        || before_head != expected_head
+        || source.agent_receipt_unknown
+        || (snapshot.unmerged.is_empty() && snapshot.conflict_marker_paths.is_empty())
+    {
+        return Vec::new();
+    }
+    if site.to_str().is_none()
+        || snapshot
+            .unmerged
+            .iter()
+            .chain(&snapshot.conflict_marker_paths)
+            .any(|path| path.to_str().is_none())
+    {
+        run.agent_dispatch.last_error =
+            Some("AI requires UTF-8 paths for the worktree and conflict files.".into());
+        return Vec::new();
+    }
+    if !matches_original_conflict(run, item, snapshot) || snapshot.dirty_entries.is_none() {
+        run.agent_dispatch.last_error = Some(
+            "Cannot verify this conflict stop and its files. Inspect the worktree manually.".into(),
+        );
+        return Vec::new();
+    }
+    let site = site.clone();
+    let request_id = run.next_agent_request_id;
+    run.next_agent_request_id = run.next_agent_request_id.saturating_add(1);
+    run.pending_recheck_id = None;
+    run.sources[current].phase = ItemPhase::SelectingAiAgent {
+        site: site.clone(),
+        stops: *stops,
+        before_head: before_head.clone(),
+        request_id,
+        snapshot: snapshot.clone(),
+    };
+    run.agent_dispatch.installed = Loadable::NotLoaded;
+    run.agent_dispatch.last_error = None;
+    vec![Effect::WorktreeFinish(WorktreeFinishEffect::LoadAgents {
+        run_id,
+        site,
+        select_for: Some((current, request_id)),
+    })]
+}
+
 fn load_agents(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
@@ -1982,29 +2188,70 @@ fn load_agents(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect>
     let RunPhase::Paused { current } = run.phase else {
         return Vec::new();
     };
+    if !matches!(run.sources[current].phase, ItemPhase::PausedConflict { .. }) {
+        return Vec::new();
+    }
     let site = execution_site(run, current);
     run.agent_dispatch.installed = Loadable::Loading;
     run.agent_dispatch.last_error = None;
     vec![Effect::WorktreeFinish(WorktreeFinishEffect::LoadAgents {
         run_id,
         site,
+        select_for: None,
     })]
 }
 
 fn agents_loaded(
+    inputs: &ReducerInputs,
     state: &mut AppState,
     run_id: WorktreeFinishRunId,
+    select_for: Option<(usize, u64)>,
     availability: AgentDispatchAvailability,
     agents: Result<Vec<InstalledAgent>, Error>,
 ) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
     };
+    if let Some((item, request)) = select_for {
+        if run.phase != (RunPhase::Paused { current: item }) {
+            return Vec::new();
+        }
+        let ItemPhase::SelectingAiAgent {
+            site,
+            stops,
+            before_head,
+            request_id,
+            snapshot,
+        } = &run.sources[item].phase
+        else {
+            return Vec::new();
+        };
+        if *request_id != request {
+            return Vec::new();
+        }
+        run.sources[item].phase = ItemPhase::PausedConflict {
+            site: site.clone(),
+            stops: *stops,
+            before_head: before_head.clone(),
+            snapshot: snapshot.clone(),
+        };
+    } else if !run.agent_dispatch.installed.is_loading() {
+        return Vec::new();
+    }
     run.agent_dispatch.availability = Some(availability);
     match agents {
         Ok(list) => {
+            let selected = gitcomet_core::worktree_finish::preferred_agent(&list)
+                .map(|agent| agent.id.clone());
             run.agent_dispatch.installed = Loadable::Ready(list);
             run.agent_dispatch.last_error = None;
+            if select_for.is_some() {
+                if let Some(agent_id) = selected {
+                    return dispatch_agent(inputs, state, run_id, agent_id, true);
+                }
+                run.agent_dispatch.last_error =
+                    Some("No Orca agent is installed for this worktree.".into());
+            }
         }
         Err(err) => {
             let msg = err.to_string();
@@ -2020,6 +2267,7 @@ fn dispatch_agent(
     state: &mut AppState,
     run_id: WorktreeFinishRunId,
     agent_id: String,
+    chat: bool,
 ) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
@@ -2050,13 +2298,23 @@ fn dispatch_agent(
         (FinishMode::MergeInto, true) => "squash merge",
         (FinishMode::RebaseOnto, _) => "rebase",
     };
-    let prompt = conflict_resolution_prompt(&site, op_label, &snapshot.unmerged);
+    let mut paths = snapshot.unmerged.clone();
+    paths.extend_from_slice(&snapshot.conflict_marker_paths);
+    paths.sort();
+    paths.dedup();
+    let prompt = conflict_resolution_prompt(&site, op_label, &paths);
+    let chat_guard = chat.then(|| {
+        Box::new(crate::msg::AiConflictSite {
+            common_dir: run.common_dir.clone(),
+            snapshot: snapshot.clone(),
+        })
+    });
     let request_id = run.next_agent_request_id;
     run.next_agent_request_id = run.next_agent_request_id.saturating_add(1);
-    run.sources[current].dispatched_agent = true;
     run.agent_dispatch.last_error = None;
     // F5: transition synchronously into AgentLaunching BEFORE returning effect so re-entrant
     // DispatchAgent calls are rejected immediately.
+    run.pending_recheck_id = None;
     run.sources[current].phase = ItemPhase::AgentLaunching {
         site: site.clone(),
         stops,
@@ -2074,6 +2332,7 @@ fn dispatch_agent(
         request_id,
         prompt,
         retry_operation_id: None,
+        chat_guard,
     })]
 }
 
@@ -2084,6 +2343,7 @@ fn agent_launched(
     item: usize,
     agent_id: String,
     request_id: u64,
+    attempted: bool,
     result: Result<AgentLaunch, Error>,
 ) -> Vec<Effect> {
     let Some(run) = find_run_mut(state, run_id) else {
@@ -2112,6 +2372,7 @@ fn agent_launched(
 
     match result {
         Ok(launch) => {
+            run.sources[item].dispatched_agent = true;
             // D5 / F5: only record exact session_id returned in the launch receipt. If session_id
             // is missing, mark receipt unknown so no duplicate launch can be issued.
             let receipt_missing_session = launch.session_id.is_none();
@@ -2143,8 +2404,15 @@ fn agent_launched(
         }
         Err(err) => {
             let err_str = err.to_string();
-            let definitely_not_started = err_str.contains("Orca CLI executable was not found");
+            let definitely_not_started = !attempted
+                || matches!(
+                    err.kind(),
+                    gitcomet_core::error::ErrorKind::Unsupported(
+                        super::super::orca_dispatcher::ORCA_CLI_NOT_FOUND
+                    )
+                );
             if !definitely_not_started {
+                run.sources[item].dispatched_agent = true;
                 // F5: launch may have succeeded on the Orca host before failing/losing reply;
                 // lock out fresh re-dispatch and record any `--retry-launch <operationId>`.
                 run.sources[item].agent_receipt_unknown = true;
@@ -2177,12 +2445,16 @@ fn poll_agent(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Effect> 
     };
     let ItemPhase::AgentDispatched {
         site,
+        session_id: Some(_),
         pending_poll_id,
         ..
     } = &mut run.sources[current].phase
     else {
         return Vec::new();
     };
+    if pending_poll_id.is_some() {
+        return Vec::new();
+    }
     let request_id = run.next_agent_request_id;
     run.next_agent_request_id = run.next_agent_request_id.saturating_add(1);
     *pending_poll_id = Some(request_id);
@@ -2211,12 +2483,7 @@ fn agent_polled(
     if current != item {
         return Vec::new();
     }
-    let origin_repo_id = run.origin_repo_id;
-    let verify_rebase_target = (run.mode == FinishMode::RebaseOnto)
-        .then(|| run.target.locked_head.clone())
-        .flatten();
     let ItemPhase::AgentDispatched {
-        site,
         session_id,
         launched_at,
         last_polled_at,
@@ -2257,13 +2524,7 @@ fn agent_polled(
     }
 
     if matched.state.triggers_recheck() {
-        return vec![Effect::WorktreeFinish(WorktreeFinishEffect::RecheckSite {
-            run_id,
-            origin_repo_id,
-            item,
-            site: site.clone(),
-            verify_rebase_target,
-        })];
+        return recheck(state, run_id);
     }
     Vec::new()
 }
@@ -2285,6 +2546,7 @@ fn switch_to_manual(state: &mut AppState, run_id: WorktreeFinishRunId) -> Vec<Ef
     else {
         return Vec::new();
     };
+    run.pending_recheck_id = None;
     // F5: the previously launched agent is NOT killed when switching to manual; block launching
     // a second overlapping agent on the same conflict stop.
     run.sources[current].agent_receipt_unknown = true;
@@ -2426,6 +2688,7 @@ fn resolve_drift(
             // launch had an uncertain receipt so no overlapping duplicate agent can be dispatched.
             run.sources[current].had_conflict = false;
             run.sources[current].user_reviewed_resolution = false;
+            run.sources[current].conflict_stop = None;
             run.sources[current].conflict_baseline_entries = None;
             start_item_preflight(run, current)
         }
@@ -2460,6 +2723,7 @@ fn resolve_drift(
                 src.had_conflict = false;
                 src.conflict_stops = 0;
                 src.user_reviewed_resolution = false;
+                src.conflict_stop = None;
                 src.conflict_baseline_entries = None;
                 src.pending_squash_range = None;
                 src.cleanup_disqualified = None;
@@ -3015,6 +3279,15 @@ fn build_step_guard(run: &WorktreeFinishRun, item: usize, step: &FinishStep) -> 
         expected_common_dir: run.common_dir.clone(),
         expected_branch,
         expected_head,
+        expected_conflict_stop: matches!(
+            step,
+            FinishStep::AbortItem
+                | FinishStep::RebaseContinue
+                | FinishStep::ConcludeMerge
+                | FinishStep::SquashCommit
+        )
+        .then(|| run.sources[item].conflict_stop.clone())
+        .flatten(),
         allow_detached_rebase,
         require_clean_tracked,
         require_no_operation,

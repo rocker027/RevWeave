@@ -15,6 +15,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub(super) const ORCA_CLI_NOT_FOUND: &str = "Orca CLI executable was not found";
+const CLI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_ASSISTANT_MESSAGE_CHARS: usize = 280;
 
 /// Production dispatcher that delegates to the local `orca` CLI.
@@ -90,6 +92,34 @@ impl OrcaCliDispatcher {
         self.run_json(&args, Some(cancellation))
     }
 
+    pub(super) fn launch_chat_json(
+        &self,
+        selector: &str,
+        agent: &str,
+        prompt: &str,
+        retry: Option<&str>,
+    ) -> Result<Value> {
+        let mut launch_args = [
+            "agent",
+            "launch",
+            "--agent",
+            agent,
+            "--worktree",
+            selector,
+            "--surface",
+            "chat",
+            "--prompt",
+            prompt,
+            "--json",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(id) = retry {
+            launch_args.extend(["--retry-launch".to_owned(), id.to_owned()]);
+        }
+        self.run_json(&launch_args, None)
+    }
+
     fn resolve_executable(&self) -> Option<PathBuf> {
         if let Some(path) = &self.override_executable {
             return path.is_file().then(|| path.clone());
@@ -111,9 +141,7 @@ impl OrcaCliDispatcher {
             token.check_cancelled()?;
         }
         let Some(exe) = self.resolve_executable() else {
-            return Err(Error::new(ErrorKind::Backend(
-                "Orca CLI executable was not found".to_string(),
-            )));
+            return Err(Error::new(ErrorKind::Unsupported(ORCA_CLI_NOT_FOUND)));
         };
 
         let mut command = Command::new(&exe);
@@ -223,7 +251,10 @@ impl AgentDispatcher for OrcaCliDispatcher {
             selector,
             "--json".to_string(),
         ];
-        let json = self.run_json(&args, Some(cancellation))?;
+        let json = self
+            .for_local_repair()
+            .with_timeout_and_stdout_limit(CLI_TIMEOUT, usize::MAX)
+            .run_json(&args, Some(cancellation))?;
         Ok(parse_installed_agents(&json))
     }
 
@@ -250,7 +281,16 @@ impl AgentDispatcher for OrcaCliDispatcher {
             args.push("--retry-launch".to_string());
             args.push(op_id.to_string());
         }
-        let json = self.run_json(&args, None)?;
+        let json = self.for_local_repair().run_json(&args, None)?;
+        Ok(parse_agent_launch(&json))
+    }
+
+    fn launch_chat(&self, workspace: &Path, agent_id: &str, prompt: &str) -> Result<AgentLaunch> {
+        let selector = format!("path:{}", workspace.display());
+        let json = self
+            .for_local_repair()
+            .with_timeout(CLI_TIMEOUT)
+            .launch_chat_json(&selector, agent_id, prompt, None)?;
         Ok(parse_agent_launch(&json))
     }
 
@@ -260,7 +300,10 @@ impl AgentDispatcher for OrcaCliDispatcher {
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentSession>> {
         Ok(parse_agent_sessions(
-            &self.session_inventory(workspace, cancellation)?,
+            &self
+                .for_local_repair()
+                .with_timeout_and_stdout_limit(CLI_TIMEOUT, usize::MAX)
+                .session_inventory(workspace, cancellation)?,
         ))
     }
 

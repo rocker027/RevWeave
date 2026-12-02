@@ -1513,6 +1513,7 @@ fn summarize_command(
             RepoCommandKind::AppendGitattributesRule { .. } => "Update .gitattributes",
             RepoCommandKind::ExportPatch { .. } | RepoCommandKind::ApplyPatch { .. } => "Patch",
             RepoCommandKind::AddWorktree { .. }
+            | RepoCommandKind::CleanupBranchWorktree { .. }
             | RepoCommandKind::RemoveWorktree { .. }
             | RepoCommandKind::ForceRemoveWorktree { .. } => "Worktree",
             RepoCommandKind::AddSubmodule { .. }
@@ -1921,6 +1922,20 @@ fn summarize_command(
             path.display(),
             crate::msg::worktree_checkout_label(checkout)
         ),
+        RepoCommandKind::CleanupBranchWorktree { cleanup } => {
+            use gitcomet_core::services::WorktreeBranchDeletion;
+            let path = cleanup.path.display();
+            match &cleanup.branches {
+                WorktreeBranchDeletion::Keep => format!("Worktree removed → {path}"),
+                WorktreeBranchDeletion::Local => {
+                    format!("Removed worktree {path} and local branch {}", cleanup.local)
+                }
+                WorktreeBranchDeletion::LocalAndRemote { upstream, .. } => format!(
+                    "Removed worktree {path}, local branch {} and remote branch {}/{}",
+                    cleanup.local, upstream.remote, upstream.branch
+                ),
+            }
+        }
         RepoCommandKind::RemoveWorktree { path, .. } => {
             format!("Worktree removed → {}", path.display())
         }

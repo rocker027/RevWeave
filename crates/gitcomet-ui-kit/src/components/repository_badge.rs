@@ -9,7 +9,7 @@ const REPOSITORY_BADGE_FONT_SIZE_PX: f32 = 8.5;
 const REPOSITORY_BADGE_RADIUS_PX: f32 = 4.0;
 const REPOSITORY_BEHIND_PADDING_X_PX: f32 = 3.0;
 
-/// Prefer word/camel-case boundaries (`GitComet`, `git-comet` -> `GC`), then
+/// Prefer word/camel-case boundaries (`RevWeave`, `rev-weave` -> `RW`), then
 /// fill from the remaining letters so a single-word name still gets two
 /// characters (`repository` -> `RE`).
 pub fn repository_initials(name: &str) -> String {

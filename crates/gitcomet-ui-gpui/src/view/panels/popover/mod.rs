@@ -25,6 +25,7 @@ pub(in crate::view) use context_menu::compare_with_mark_label;
 #[cfg(test)]
 pub(in crate::view) use context_menu::fixup_target_blocker_for_test;
 mod branch_delete_confirm;
+mod branch_worktree_cleanup;
 mod create_branch_from_ref_prompt;
 mod create_tag_prompt;
 mod delete_branches_confirm;
@@ -84,8 +85,6 @@ mod unsaved_file_edits_confirm;
 mod upstream_picker;
 mod worktree_add_prompt;
 mod worktree_badge_picker;
-mod worktree_finish_queue;
-mod worktree_finish_setup;
 mod worktree_picker;
 mod worktree_remove_confirm;
 
@@ -439,9 +438,6 @@ pub(in super::super) struct PopoverHost {
     /// "Also delete local branch" in the open Remove-worktree dialog; off on every open.
     worktree_remove_delete_branch: bool,
     worktree_remove_delete_branch_focus_handle: FocusHandle,
-    worktree_finish_setup: Option<worktree_finish_setup::SetupDraft>,
-    worktree_finish_squash_input: Entity<components::TextInput>,
-    worktree_finish_target_filter_input: Entity<components::TextInput>,
     checkout_remote_branch_focus: DialogFocus,
     stash_message_input: Entity<components::TextInput>,
     stash_focus: DialogFocus,
@@ -768,6 +764,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
             | PopoverKind::BranchExistsPrompt { .. }
             | PopoverKind::ForceDeleteBranchConfirm(_)
             | PopoverKind::BranchDeleteConfirm { .. }
+            | PopoverKind::BranchWorktreeCleanupConfirm { .. }
             | PopoverKind::DeleteBranchesConfirm { .. }
             | PopoverKind::ForceRemoveWorktreeConfirm(_)
             | PopoverKind::DiscardChangesConfirm { .. }
@@ -792,11 +789,7 @@ fn popover_is_confirm_dialog(kind: &PopoverKind) -> bool {
                 ..
             }
             | PopoverKind::Repo {
-                kind: RepoPopoverKind::Worktree(
-                    WorktreePopoverKind::RemoveConfirm { .. }
-                        | WorktreePopoverKind::FinishSetup { .. }
-                        | WorktreePopoverKind::FinishQueue { .. },
-                ),
+                kind: RepoPopoverKind::Worktree(WorktreePopoverKind::RemoveConfirm { .. },),
                 ..
             }
             | PopoverKind::Repo {
@@ -1104,9 +1097,7 @@ fn popover_anchor_corner(kind: &PopoverKind) -> Anchor {
                     WorktreePopoverKind::AddPrompt
                     | WorktreePopoverKind::OpenPicker
                     | WorktreePopoverKind::RemovePicker
-                    | WorktreePopoverKind::RemoveConfirm { .. }
-                    | WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. },
+                    | WorktreePopoverKind::RemoveConfirm { .. },
                 ),
             ..
         }
@@ -1197,7 +1188,8 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         PopoverKind::CreateBranchFromRefPrompt { .. }
         | PopoverKind::RenameBranchPrompt { .. }
         | PopoverKind::CheckoutRemoteBranchPrompt { .. }
-        | PopoverKind::BranchDeleteConfirm { .. } => Some(DIALOG_540_WIDTH),
+        | PopoverKind::BranchDeleteConfirm { .. }
+        | PopoverKind::BranchWorktreeCleanupConfirm { .. } => Some(DIALOG_540_WIDTH),
         PopoverKind::StashDropConfirm { .. }
         | PopoverKind::DeleteTagConfirm { .. }
         | PopoverKind::DiscardAllConfirm { .. }
@@ -1246,7 +1238,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
                     | WorktreePopoverKind::FinishQueue { .. },
                 ),
             ..
-        } => Some(PopoverWidthSpec::range(640.0, 540.0, 760.0)),
+        } => None, // Routed to the main pane.
         PopoverKind::ForceRemoveWorktreeConfirm(_) => Some(DIALOG_460_WIDTH),
         PopoverKind::PullReconcilePrompt { .. } | PopoverKind::AddToGitignorePrompt { .. } => {
             Some(DIALOG_440_WIDTH)

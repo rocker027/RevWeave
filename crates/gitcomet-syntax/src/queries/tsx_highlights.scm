@@ -1,7 +1,7 @@
 ; Derived from
 ; gpui-component/crates/ui/src/highlighter/languages/typescript/highlights.scm
 ; (Apache-2.0). Local additions preserve JSX and richer TypeScript diff
-; highlighting in GitComet.
+; highlighting in RevWeave.
 
 ; Variables
 (identifier) @variable

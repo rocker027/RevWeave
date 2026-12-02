@@ -18,7 +18,7 @@
 ; captures at the same depth.
 ;
 ; A `lang` the alias table does not know (`lang="stylus"`) injects nothing, which
-; is how the rest of GitComet treats an unrecognised language name.
+; is how the rest of RevWeave treats an unrecognised language name.
 
 ; <script>...</script>
 ((script_element

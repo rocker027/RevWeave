@@ -21,11 +21,16 @@ pub(super) fn model(
             _ => None,
         })
         .collect();
+    // A linked branch exposes the four cleanup choices together, including deleting only
+    // the remote. Unlinked refs retain their regular Delete group.
+    let has_worktree_cleanup = source.items.iter().any(|item| matches!(item,
+        ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+            ContextMenuAction::OpenPopover { kind: PopoverKind::BranchWorktreeCleanupConfirm { .. } })));
     let mut buckets: [Vec<usize>; 5] = Default::default();
     for (index, item) in source.items.iter().enumerate() {
         match item {
             ContextMenuItem::Entry { action, .. } => {
-                if let Some(group) = action_group(action) {
+                if let Some(group) = action_group(action, has_worktree_cleanup) {
                     buckets[group as usize].push(index);
                 } else {
                     append_item(&mut result, &source, index);
@@ -121,7 +126,10 @@ fn append_item(result: &mut ContextMenuModel, source: &ContextMenuModel, old: us
     }
 }
 
-fn action_group(action: &ContextMenuAction) -> Option<HistoryActionGroup> {
+fn action_group(
+    action: &ContextMenuAction,
+    has_worktree_cleanup: bool,
+) -> Option<HistoryActionGroup> {
     use HistoryActionGroup::*;
     match action {
         ContextMenuAction::BrowseRepositoryAtCommit { .. }
@@ -155,6 +163,11 @@ fn action_group(action: &ContextMenuAction) -> Option<HistoryActionGroup> {
         | ContextMenuAction::DeleteTag { .. }
         | ContextMenuAction::DeleteRemoteTag { .. } => Some(Delete),
         ContextMenuAction::OpenPopover { kind } => match kind {
+            PopoverKind::BranchWorktreeCleanupConfirm { .. } => None,
+            PopoverKind::Repo {
+                kind: RepoPopoverKind::Remote(RemotePopoverKind::DeleteBranchConfirm { .. }),
+                ..
+            } if has_worktree_cleanup => None,
             PopoverKind::BranchDeleteConfirm { .. }
             | PopoverKind::ForceDeleteBranchConfirm(_)
             | PopoverKind::Repo {

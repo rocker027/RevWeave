@@ -1,6 +1,6 @@
 [package]
 name = "gitcomet-extension-api"
-description = "The contract between the GitComet host and compiled-in extensions."
+description = "The contract between the host application and compiled-in extensions."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

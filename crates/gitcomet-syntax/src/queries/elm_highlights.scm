@@ -4,14 +4,14 @@
 ; ca581c3436fc2b236847f5b739ebc263739e5ca6 (Apache-2.0). Not the crate's own
 ; queries/highlights.scm (tree-sitter-elm 5.9.4, MIT): that one uses TextMate
 ; scope names (`@storage.type.elm`, `@union.elm`, `@meta.import.elm`, `@char.elm`)
-; that GitComet does not map, so types, constructors, imports and chars were plain.
+; that RevWeave does not map, so types, constructors, imports and chars were plain.
 ;
 ; Edits, each marked `GitComet:` below:
 ;   * the doc-comment rule's `#lua-match?` -> `#match?`. Unevaluated, it made every
 ;     `{- -}` comment a doc comment.
 ;   * `(string_escape)` -> `@string.escape` in strings and chars; upstream gave it
 ;     the plain string/char colour.
-;   * the `_` wildcard: `@character.special` -> `@punctuation.special`. GitComet
+;   * the `_` wildcard: `@character.special` -> `@punctuation.special`. RevWeave
 ;     maps `character` to the string colour.
 
 [

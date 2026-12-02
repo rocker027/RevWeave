@@ -240,8 +240,7 @@ pub(crate) fn push_row(
 /// Trim the whitespace a picture leaves behind when it is lifted out of the
 /// line, keeping spans and picture offsets on the characters they described.
 ///
-/// `## <img/> GitComet` puts a space between the tag and the word; without this
-/// the heading would start with that gap.
+/// In `## <img/> Title`, removing the tag leaves a leading space before the title.
 pub(crate) fn trim_around_inline_images(
     text: String,
     spans: Vec<MarkdownInlineSpan>,

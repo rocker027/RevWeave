@@ -7,7 +7,7 @@
 
 use gitcomet_core::domain::{Remote, RemoteBranch};
 
-/// The forge URL shapes GitComet knows how to generate.
+/// The forge URL formats supported by the permalink builder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ForgeKind {
     GitHub,
@@ -157,7 +157,7 @@ pub(super) struct RemoteWebPage {
 }
 
 impl RemoteWebPage {
-    /// The page without its scheme, e.g. `github.com/Auto-Explore/GitComet`.
+    /// The page without its scheme, e.g. `github.com/rocker027/RevWeave`.
     pub(super) fn display_address(&self) -> &str {
         self.url
             .split_once("://")

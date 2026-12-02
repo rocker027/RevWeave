@@ -338,7 +338,7 @@
 ] @nospell
 
 ; Math
-; GitComet: @markup.math -> @markup.raw. GitComet resolves `markup.math` to
+; GitComet: @markup.math -> @markup.raw. RevWeave resolves `markup.math` to
 ; `markup`, which renders uncoloured, so formulas read as prose.
 [
   (displayed_equation)
@@ -349,7 +349,7 @@
   (_) @markup.raw)
 
 ; GitComet: verbatim and code-listing bodies are literal text. nvim injects a
-; language into the code ones instead; GitComet has no LaTeX injection query.
+; language into the code ones instead; RevWeave has no LaTeX injection query.
 (verbatim_environment
   verbatim: (comment) @markup.raw)
 

@@ -1,11 +1,12 @@
 use crate::model::{AppState, RepoId};
 use crate::msg::{Msg, RepoExternalChange, StoreEvent};
+use gitcomet_core::commit_identity::{CommitIdentity, CommitIdentityResolver};
 use gitcomet_core::path_utils::canonicalize_or_original;
 use gitcomet_core::services::{GitBackend, GitRepository};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock, mpsc};
@@ -284,14 +285,7 @@ fn selection_index_builds_for_test() -> usize {
 
 /// Per-message scratch context for the store worker loop: the shared handles
 /// for the reduce-then-handle skeleton plus the effect dispatch machinery.
-#[cfg(test)]
-static EMPTY_TEST_COMMIT_IDENTITY: std::sync::LazyLock<
-    Arc<RwLock<Option<gitcomet_core::commit_identity::CommitIdentityResolver>>>,
-> = std::sync::LazyLock::new(|| Arc::new(RwLock::new(None)));
-
 struct WorkerLoopContext<'a> {
-    commit_identity:
-        &'a Arc<RwLock<Option<gitcomet_core::commit_identity::CommitIdentityResolver>>>,
     thread_state: &'a Arc<RwLock<Arc<AppState>>>,
     active_repo_id: &'a Arc<AtomicU64>,
     event_tx: &'a smol::channel::Sender<StoreEvent>,
@@ -598,20 +592,7 @@ impl WorkerLoopContext<'_> {
             Arc::clone(self.backend),
         );
 
-        for mut effect in effects {
-            if let crate::msg::Effect::Commit {
-                repo_id, identity, ..
-            } = &mut effect
-            {
-                let resolver = self
-                    .commit_identity
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let (Some(resolver), Some(repo)) = (resolver, repos.repository(repo_id)) {
-                    *identity = resolver(&repo.spec().workdir);
-                }
-            }
+        for effect in effects {
             gitcomet_core::op_trace::record_current(
                 gitcomet_core::op_trace::Stage::EffectQueued,
                 repo_load_trace::effect_name(&effect),
@@ -719,7 +700,7 @@ impl std::fmt::Debug for WatchLease {
 }
 
 pub struct AppStore {
-    commit_identity: Arc<RwLock<Option<gitcomet_core::commit_identity::CommitIdentityResolver>>>,
+    commit_identities: Arc<CommitIdentitySources>,
     state: Arc<RwLock<Arc<AppState>>>,
     /// Count of reducer passes that published state; see
     /// [`AppStore::snapshot_with_publication`].
@@ -727,6 +708,23 @@ pub struct AppStore {
     msg_tx: StoreWorkerSender,
     public_lifetime: Arc<StorePublicLifetime>,
     backend: Arc<dyn GitBackend>,
+}
+
+#[derive(Default)]
+struct CommitIdentitySources {
+    profile: RwLock<Option<CommitIdentityResolver>>,
+    extension: RwLock<Option<CommitIdentityResolver>>,
+}
+
+impl CommitIdentitySources {
+    fn extension_identity(&self, path: &Path) -> Option<CommitIdentity> {
+        let resolver = self
+            .extension
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        resolver.and_then(|resolve| resolve(path))
+    }
 }
 
 struct StorePublicLifetime {
@@ -755,7 +753,7 @@ impl Clone for AppStore {
     fn clone(&self) -> Self {
         Self {
             state: Arc::clone(&self.state),
-            commit_identity: Arc::clone(&self.commit_identity),
+            commit_identities: Arc::clone(&self.commit_identities),
             publication: Arc::clone(&self.publication),
             msg_tx: self.msg_tx.clone(),
             public_lifetime: Arc::clone(&self.public_lifetime),
@@ -885,12 +883,12 @@ impl AppStore {
         // Coalesced "state changed" notifications: at most one pending.
         let (event_tx, event_rx) = smol::channel::bounded::<StoreEvent>(1);
 
-        let commit_identity = Arc::new(RwLock::new(None));
-        let thread_commit_identity = Arc::clone(&commit_identity);
         let thread_state = Arc::clone(&state);
         let thread_msg_tx = msg_tx.clone();
         let publication = Arc::new(AtomicU64::new(0));
         let thread_publication = Arc::clone(&publication);
+        let commit_identities = Arc::new(CommitIdentitySources::default());
+        let worker_commit_identities = Arc::clone(&commit_identities);
         #[cfg(any(test, feature = "test-support"))]
         let worker_receipt = thread_msg_tx.test_tasks.task();
 
@@ -1016,6 +1014,14 @@ impl AppStore {
                     continue;
                 }
 
+                // Extensions can perform I/O. Resolve the fallback on this worker
+                // before the reducer retains the request for a credential retry.
+                if let Msg::Commit { repo_id, request } = &mut msg
+                    && request.identity.is_none()
+                    && let Some(repo) = repos.repository(repo_id)
+                {
+                    request.identity = worker_commit_identities.extension_identity(&repo.spec().workdir);
+                }
                 thread_msg_tx.refresh_open_preferences(&mut msg);
 
                 // Effects scheduled while handling this message inherit its
@@ -1114,7 +1120,6 @@ impl AppStore {
                 }
 
                 let mut worker_ctx = WorkerLoopContext {
-                    commit_identity: &thread_commit_identity,
                     thread_state: &thread_state,
                     active_repo_id: &active_repo_id,
                     event_tx: &event_tx,
@@ -1323,7 +1328,7 @@ impl AppStore {
 
         (
             Self {
-                commit_identity,
+                commit_identities,
                 state,
                 publication,
                 msg_tx: msg_tx.clone(),
@@ -1334,21 +1339,31 @@ impl AppStore {
         )
     }
 
-    /// Installs a resolver for this store only. Resolved identities are copied
-    /// into effects, so a queued operation cannot inherit a later window's
-    /// selection. Calling this does not write Git configuration.
-    pub fn set_commit_identity_resolver(
-        &self,
-        resolver: Option<gitcomet_core::commit_identity::CommitIdentityResolver>,
-    ) {
+    /// Supplies the extension identity when this repository has no selected profile.
+    pub fn set_commit_identity_resolver(&self, resolver: Option<CommitIdentityResolver>) {
         *self
-            .commit_identity
+            .commit_identities
+            .extension
             .write()
             .unwrap_or_else(|e| e.into_inner()) = resolver;
     }
 
-    /// Synchronously updates the live set of worktree paths hosting open embedded GitComet
-    /// terminals and notifies active Worktree Finish runs (F9).
+    /// The identity supplied by the window's extension for this worktree.
+    pub fn extension_commit_identity(&self, path: &Path) -> Option<CommitIdentity> {
+        self.commit_identities.extension_identity(path)
+    }
+
+    /// Supplies the built-in profile for a worktree path, scoped to this store.
+    pub fn set_commit_profile_resolver(&self, resolver: Option<CommitIdentityResolver>) {
+        *self
+            .commit_identities
+            .profile
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = resolver;
+    }
+
+    /// Synchronously updates the live set of worktree paths hosting open embedded terminals
+    /// and notifies active Worktree Finish runs (F9).
     pub fn set_running_terminal_paths(&self, paths: Vec<std::path::PathBuf>) {
         *self
             .msg_tx
@@ -1401,7 +1416,27 @@ impl AppStore {
         run()
     }
 
-    pub fn dispatch(&self, msg: Msg) {
+    pub fn dispatch(&self, mut msg: Msg) {
+        // Capture the selected profile before a queued submit can see a later
+        // selection. Credential retries replay the captured request directly.
+        if let Msg::Commit { repo_id, request } = &mut msg {
+            let profile = self
+                .commit_identities
+                .profile
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if request.identity.is_none()
+                && let Some(resolve) = profile
+                && let Some(repo) = self
+                    .snapshot()
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == *repo_id)
+            {
+                request.identity = resolve(&repo.spec.workdir);
+            }
+        }
         #[cfg(any(test, feature = "test-support"))]
         if matches!(
             &msg,

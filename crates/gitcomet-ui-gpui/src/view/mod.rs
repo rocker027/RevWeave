@@ -256,6 +256,7 @@ pub(crate) mod command_shortcuts;
 mod commands;
 mod commit_message_hover;
 mod commit_message_text;
+mod commit_profiles;
 mod commit_signature;
 pub(crate) mod components;
 mod conflict_markers;

@@ -792,6 +792,19 @@ fn appearance_page_owns_themes_fonts_scale_and_density_in_search() {
     );
 }
 
+#[test]
+fn general_search_finds_the_current_cli_and_its_upstream_alias() {
+    let product = gitcomet_core::identity::ProductIdentity::revweave();
+    let cli = product.executable_name();
+    for query in ["RevWeave", "gitcomet"] {
+        assert!(
+            SettingsCategory::General.matches_query_for_cli(query, cli),
+            "{query}"
+        );
+    }
+    assert!(!SettingsCategory::Terminal.matches_query_for_cli("revweave", cli));
+}
+
 /// Custom and newly bundled themes are found by name without a hand-kept list.
 #[test]
 fn appearance_search_finds_every_theme_by_name() {

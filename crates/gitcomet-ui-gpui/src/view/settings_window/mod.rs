@@ -500,6 +500,7 @@ impl SettingsCategory {
     fn search_haystack(self) -> &'static str {
         match self {
             Self::General => {
+                // Keep the upstream CLI name searchable alongside the current product's CLI.
                 "general date format external code editor date timezone \
                  command line cli gitcomet open repository window integrations"
             }
@@ -566,6 +567,10 @@ impl SettingsCategory {
     }
 
     fn matches_query(self, query: &str) -> bool {
+        self.matches_query_for_cli(query, gitcomet_core::identity::current().executable_name())
+    }
+
+    fn matches_query_for_cli(self, query: &str, executable_name: &str) -> bool {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return true;
@@ -577,6 +582,7 @@ impl SettingsCategory {
             return true;
         }
         self.search_haystack().contains(query.as_str())
+            || (self == Self::General && executable_name.to_lowercase().contains(query.as_str()))
             || self
                 .label(Language::TraditionalChinese)
                 .to_lowercase()

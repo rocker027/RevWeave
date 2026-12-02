@@ -38,7 +38,7 @@ pub(super) enum Completion {
         /// Members whose fetch configuration now puts them in another group.
         regrouped: Vec<(PathBuf, GroupKey)>,
         /// Each workdir's tracking stamp, to catch a checkout, reset, fetch or
-        /// upstream change made outside GitComet that no watcher reported.
+        /// upstream change made outside the app that no watcher reported.
         tracking: Vec<(PathBuf, u64)>,
     },
 }

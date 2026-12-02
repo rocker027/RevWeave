@@ -245,7 +245,7 @@ pub enum AnnexUnusedKind {
     Temporary,
 }
 
-/// Adjusted-branch modes GitComet offers (`git annex adjust --<mode>`).
+/// Supported adjusted-branch modes (`git annex adjust --<mode>`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AnnexAdjustMode {
     Unlock,
@@ -410,7 +410,7 @@ pub enum LargeFileCommand {
     AnnexPush {
         content: bool,
     },
-    /// Pull then push. Never commits: GitComet owns commits.
+    /// Pull then push. The app handles commits separately.
     AnnexSync {
         content: bool,
     },

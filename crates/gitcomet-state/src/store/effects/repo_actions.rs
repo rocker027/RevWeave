@@ -48,11 +48,9 @@ fn spawn_repo_action(
                 Err(error) => {
                     send_or_log(
                         &msg_tx,
-                        Msg::Internal(InternalMsg::RepoActionFinished {
-                            repo_id,
-                            action,
-                            result: Err(error),
-                        }),
+                        Msg::Internal(InternalMsg::repo_action_not_started(
+                            repo_id, action, None, error,
+                        )),
                     );
                     return;
                 }
@@ -67,11 +65,12 @@ fn spawn_repo_action(
         move |msg_tx| {
             send_or_log(
                 &msg_tx,
-                Msg::Internal(InternalMsg::RepoActionFinished {
+                Msg::Internal(InternalMsg::repo_action_not_started(
                     repo_id,
                     action,
-                    result: Err(missing_repo_error(repo_id)),
-                }),
+                    None,
+                    missing_repo_error(repo_id),
+                )),
             );
         },
     );
@@ -349,37 +348,43 @@ fn schedule_branch_action(
         move |repo, msg_tx| {
             let operation =
                 GitOperationTask::start(repo_id, action.hook_activity_label(), context, &msg_tx);
-            let (host, result, ran) = {
+            let mut ran = false;
+            let (host, result) = {
                 let _scope = operation.attach();
+                let run = |handle: &dyn GitRepository| {
+                    ran = true;
+                    run(handle)
+                };
                 match branch_action_host(&*repo, &branch, &redirect) {
-                    Err(err) => (BranchActionHost::Here, Err(err), false),
-                    Ok(BranchActionHost::Here) => (BranchActionHost::Here, run(&*repo), true),
+                    Err(err) => (BranchActionHost::Here, Err(err)),
+                    Ok(BranchActionHost::Here) => (BranchActionHost::Here, run(&*repo)),
                     Ok(BranchActionHost::OtherWorktree(path)) => {
-                        let (result, ran) = match redirect {
+                        let result = match redirect {
                             WorktreeRedirect::OpenOnly { .. } => {
-                                (Ok(BranchActionOutcome::Completed), false)
+                                Ok(BranchActionOutcome::AlreadyCheckedOut)
                             }
                             WorktreeRedirect::RunThere {
                                 ref approved_workdir,
-                            } => (
-                                super::super::repair_gate::git(&path).and_then(|_target| {
-                                    let handle = open_worktree_holding_branch(
-                                        &*backend, &*repo, &path, &branch,
-                                    )?;
-                                    if approved_workdir
-                                        .as_ref()
-                                        .is_some_and(|approved| &handle.spec().workdir != approved)
-                                    {
-                                        return Err(changed_graph_worktree());
-                                    }
-                                    run(&*handle)
-                                }),
-                                true,
-                            ),
+                            } => super::super::repair_gate::git(&path).and_then(|_target| {
+                                let handle = open_worktree_holding_branch(
+                                    &*backend, &*repo, &path, &branch,
+                                )?;
+                                if approved_workdir
+                                    .as_ref()
+                                    .is_some_and(|approved| &handle.spec().workdir != approved)
+                                {
+                                    return Err(changed_graph_worktree());
+                                }
+                                run(&*handle)
+                            }),
                         };
-                        (BranchActionHost::OtherWorktree(path), result, ran)
+                        (BranchActionHost::OtherWorktree(path), result)
                     }
                 }
+            };
+            let worktree_path = match host {
+                BranchActionHost::Here => None,
+                BranchActionHost::OtherWorktree(path) => Some(path),
             };
             let result = match result {
                 Ok(BranchActionOutcome::NeedsChoice(prompt)) => {
@@ -387,15 +392,12 @@ fn schedule_branch_action(
                     return;
                 }
                 Ok(BranchActionOutcome::AlreadyCheckedOut) => {
-                    let worktree_path = match host {
-                        BranchActionHost::Here => None,
-                        BranchActionHost::OtherWorktree(path) => Some(path),
-                    };
                     operation.finish(
                         crate::model::GitOperationOuterOutcome::Succeeded,
-                        InternalMsg::GraphRemoteAlreadyCheckedOut {
+                        InternalMsg::CheckoutUnchanged {
                             repo_id,
-                            worktree_path,
+                            action,
+                            result: Ok(worktree_path),
                         },
                     );
                     return;
@@ -407,20 +409,21 @@ fn schedule_branch_action(
                 send_refresh_branches_on_success(&msg_tx, repo_id, &result);
             }
             let outcome = GitOperationTask::outcome(&result);
-            let message = match host {
-                BranchActionHost::Here => InternalMsg::RepoActionFinished {
+            let message = match (worktree_path, result) {
+                (path, Err(error)) if !ran => {
+                    InternalMsg::repo_action_not_started(repo_id, action, path, error)
+                }
+                (None, result) => InternalMsg::RepoActionFinished {
                     repo_id,
                     action,
                     result,
                 },
-                BranchActionHost::OtherWorktree(worktree_path) => {
-                    InternalMsg::RepoActionFinishedInWorktree {
-                        repo_id,
-                        action,
-                        worktree_path,
-                        result,
-                    }
-                }
+                (Some(worktree_path), result) => InternalMsg::RepoActionFinishedInWorktree {
+                    repo_id,
+                    action,
+                    worktree_path,
+                    result,
+                },
             };
             operation.finish(outcome, message);
         },
@@ -521,6 +524,18 @@ pub(super) fn schedule_checkout_remote_branch(
                             name: context.local_branch.clone(),
                             target: format!("{remote}/{branch}"),
                             operation: BranchExistsPromptOperation::GraphRemoteBranch(context),
+                        }))
+                    }
+                    GraphRemoteCheckoutOutcome::NeedsTrackingName { remote_tip } => {
+                        Ok(BranchActionOutcome::NeedsChoice(BranchExistsPromptState {
+                            repo_id,
+                            target: format!("{remote}/{branch}"),
+                            name: branch,
+                            operation: BranchExistsPromptOperation::GraphRemoteNameConflict {
+                                remote,
+                                workdir: repo.spec().workdir.clone(),
+                                remote_tip,
+                            },
                         }))
                     }
                 };
@@ -1196,13 +1211,13 @@ pub(super) fn schedule_commit(
     msg_tx: StoreWorkerSender,
     repo_id: RepoId,
     request: crate::model::CommitRequest,
-    identity: Option<gitcomet_core::commit_identity::CommitIdentity>,
     auth: Option<StagedGitAuth>,
 ) {
     let context = commit_context(&request.message, request.hooks);
     let (message, amend, hooks) = (request.message.clone(), request.amend, request.hooks);
     let stage_paths = request.stage_paths.clone();
     let fixup_target = request.fixup_target.clone();
+    let identity = request.identity.clone();
     schedule_repo_action_with_result(
         executor,
         repos,

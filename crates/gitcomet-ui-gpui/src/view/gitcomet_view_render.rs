@@ -601,8 +601,9 @@ impl Render for GitCometView {
                 |this, action: &crate::app::ActivateRepositoryTab, window, cx| {
                     cx.stop_propagation();
                     let digit = action.index + 1;
-                    let resolver_shown =
-                        digit <= 3 && this.diff_renderer.read(cx).is_conflict_resolver_active();
+                    let resolver_shown = digit <= 3
+                        && !this.finish_workspace_is_open(cx)
+                        && this.diff_renderer.read(cx).is_conflict_resolver_active();
                     if !resolver_shown {
                         this.activate_repo_tab_at(action.index, cx);
                         return;

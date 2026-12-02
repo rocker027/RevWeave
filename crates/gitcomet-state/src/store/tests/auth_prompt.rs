@@ -431,6 +431,7 @@ fn commit_finished_auth_error_uses_pending_retry_and_clears_it() {
         hooks: gitcomet_core::services::GitHooks::Run,
         stage_paths: Vec::new(),
         fixup_target: None,
+        identity: None,
     });
 
     reduce(
@@ -445,6 +446,7 @@ fn commit_finished_auth_error_uses_pending_retry_and_clears_it() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
             repo_id,
             result: Err(auth_error(
@@ -468,6 +470,7 @@ fn commit_finished_auth_error_uses_pending_retry_and_clears_it() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             }
         }
     );
@@ -486,6 +489,7 @@ fn commit_amend_finished_auth_error_uses_pending_retry_with_amend() {
         hooks: gitcomet_core::services::GitHooks::Skip,
         stage_paths: Vec::new(),
         fixup_target: None,
+        identity: None,
     });
 
     reduce(
@@ -500,6 +504,7 @@ fn commit_amend_finished_auth_error_uses_pending_retry_with_amend() {
                 hooks: gitcomet_core::services::GitHooks::Skip,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
             repo_id,
             result: Err(auth_error(
@@ -523,6 +528,7 @@ fn commit_amend_finished_auth_error_uses_pending_retry_with_amend() {
                 hooks: gitcomet_core::services::GitHooks::Skip,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             }
         }
     );
@@ -543,6 +549,7 @@ fn commit_auth_retry_replays_the_failed_commit_not_the_latest_one() {
         hooks: gitcomet_core::services::GitHooks::Skip,
         stage_paths: Vec::new(),
         fixup_target: None,
+        identity: None,
     };
     state.repos[0].pending.commit_retry = Some(CommitRequest {
         message: "second".to_string(),
@@ -551,6 +558,7 @@ fn commit_auth_retry_replays_the_failed_commit_not_the_latest_one() {
         hooks: gitcomet_core::services::GitHooks::Run,
         stage_paths: Vec::new(),
         fixup_target: None,
+        identity: None,
     });
 
     reduce(
@@ -591,6 +599,7 @@ fn commit_auth_retry_does_not_stage_again() {
         hooks: gitcomet_core::services::GitHooks::Run,
         stage_paths: vec![std::path::PathBuf::from("a.txt")],
         fixup_target: None,
+        identity: None,
     };
     let effects = reduce(
         &mut repos,
@@ -875,6 +884,7 @@ fn submit_auth_prompt_replays_commit_and_commit_amend() {
                 hooks: gitcomet_core::services::GitHooks::Run,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
         },
     });
@@ -906,6 +916,7 @@ fn submit_auth_prompt_replays_commit_and_commit_amend() {
             hooks: gitcomet_core::services::GitHooks::Run,
             stage_paths: Vec::new(),
             fixup_target: None,
+            identity: None,
         })
     );
 
@@ -924,6 +935,7 @@ fn submit_auth_prompt_replays_commit_and_commit_amend() {
                 hooks: gitcomet_core::services::GitHooks::Skip,
                 stage_paths: Vec::new(),
                 fixup_target: None,
+                identity: None,
             },
         },
     });
@@ -958,6 +970,7 @@ fn submit_auth_prompt_replays_commit_and_commit_amend() {
             hooks: gitcomet_core::services::GitHooks::Skip,
             stage_paths: Vec::new(),
             fixup_target: None,
+            identity: None,
         })
     );
 }

@@ -339,7 +339,7 @@ impl DiffRenderer {
         //     `f2`/`f3`, so the chord is free here — and jumping to the next
         //     open conflict is exactly what you want *while* editing the
         //     merged result, which is why it is not left outside.
-        //   * GitComet's Ctrl+Home/End resolver bindings are intentionally NOT
+        //   * The Ctrl+Home/End resolver bindings are intentionally NOT
         //     handled here, so the editor keeps them for cursor movement.
         if self
             .conflict_resolver_input
@@ -1061,7 +1061,7 @@ impl DiffRenderer {
             };
         }
 
-        // GitComet resolver navigation: Ctrl+Home/End jump to the first/last
+        // Resolver navigation: Ctrl+Home/End jump to the first/last
         // delta. (Previous/next *unresolved* conflict is Shift+F2/F3, handled
         // above — Ctrl+PgUp/PgDn belongs to the repository tabs.)
         if !handled

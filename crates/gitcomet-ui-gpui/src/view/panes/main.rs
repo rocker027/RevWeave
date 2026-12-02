@@ -12,11 +12,13 @@ pub(in crate::view) enum MainPaneContent {
     History,
     Diff,
     InteractiveRebase,
+    WorktreeFinish,
 }
 
 pub(crate) struct MainPaneView {
     pub(in crate::view) diff_renderer: Entity<DiffRenderer>,
     pub(in crate::view) history_view: Entity<HistoryView>,
+    pub(in crate::view) worktree_finish: Entity<super::worktree_finish::WorktreeFinishView>,
     state: Arc<AppState>,
     store: Arc<AppStore>,
     root_view: WeakEntity<GitCometView>,
@@ -74,6 +76,20 @@ impl MainPaneView {
                 cx,
             )
         });
+        let worktree_finish = cx.new(|cx| {
+            super::worktree_finish::WorktreeFinishView::new(
+                store.clone(),
+                ui_model.clone(),
+                theme,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &worktree_finish,
+            |_, _, _: &super::worktree_finish::VisibilityChanged, cx| cx.notify(),
+        )
+        .detach();
         let subscription = cx.observe(&ui_model, |this, model, cx| {
             let next = model.read(cx).state.clone();
             let changed =
@@ -97,6 +113,7 @@ impl MainPaneView {
         Self {
             diff_renderer,
             history_view,
+            worktree_finish,
             state,
             store,
             root_view,
@@ -169,7 +186,9 @@ impl MainPaneView {
         self.state.repos.iter().find(|repo| repo.id == id)
     }
     pub(in crate::view) fn active_content(&self, cx: &App) -> MainPaneContent {
-        if self.diff_renderer.read(cx).rendered_diff_target().is_some() {
+        if self.worktree_finish.read(cx).route.is_some() {
+            MainPaneContent::WorktreeFinish
+        } else if self.diff_renderer.read(cx).rendered_diff_target().is_some() {
             MainPaneContent::Diff
         } else if self.active_repo().is_some_and(|repo| {
             repo.interactive_rebase_setup.is_some() || repo.interactive_cherry_pick_setup.is_some()
@@ -215,6 +234,10 @@ impl MainPaneView {
     }
     pub(in crate::view) fn set_theme(&mut self, theme: AppTheme, cx: &mut gpui::Context<Self>) {
         self.theme = theme;
+        self.worktree_finish.update(cx, |view, cx| {
+            view.theme = theme;
+            cx.notify();
+        });
         self.history_view
             .update(cx, |view, cx| view.set_theme(theme, cx));
         cx.notify();
@@ -515,6 +538,7 @@ impl Render for MainPaneView {
             }
         });
         match content {
+            MainPaneContent::WorktreeFinish => self.worktree_finish.clone().into_any_element(),
             MainPaneContent::History => self.history_view.clone().into_any_element(),
             MainPaneContent::Diff => self.diff_renderer.clone().into_any_element(),
             MainPaneContent::InteractiveRebase => {

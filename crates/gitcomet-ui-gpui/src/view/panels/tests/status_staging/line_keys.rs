@@ -53,6 +53,9 @@ enum Focus {
     /// Nothing inside the window's view tree, so the key only reaches the
     /// diff through the window-wide fallback.
     Detached,
+    /// The finish workspace covers the outlined diff, with focus outside
+    /// both panes so that the key reaches the window-wide fallback.
+    WorktreeFinish,
     /// The status file list, as after clicking a file there.
     StatusList,
     /// The commit message field: its own text input.
@@ -320,7 +323,23 @@ fn press_with(
                     .clone();
                 window.focus(&handle, app);
             }
-            Focus::Detached => {
+            Focus::Detached | Focus::WorktreeFinish => {
+                if focus == Focus::WorktreeFinish {
+                    view.read(app).popover_host.clone().update(app, |host, cx| {
+                        host.open_popover_centered(
+                            PopoverKind::worktree(
+                                REPO,
+                                WorktreePopoverKind::FinishSetup {
+                                    preselected: Vec::new(),
+                                    target: None,
+                                    mode: None,
+                                },
+                            ),
+                            window,
+                            cx,
+                        );
+                    });
+                }
                 let handle = app.focus_handle();
                 window.focus(&handle, app);
             }
@@ -435,6 +454,12 @@ fn press_with(
         _ => {}
     }
     draw_and_drain_test_window(cx);
+    if focus == Focus::WorktreeFinish {
+        assert!(
+            cx.debug_bounds("worktree_finish_workspace").is_some(),
+            "{case}"
+        );
+    }
     cx.update(|window, app| {
         let pane = view.read(app).diff_renderer.read(app);
         let outlined = pane.live_focused_change_block().is_some();
@@ -937,6 +962,26 @@ fn line_keys_from_the_file_list_act_on_the_opened_block(cx: &mut gpui::TestAppCo
     assert!(!pressed.acted, "U from the file list discards nothing");
     assert!(!pressed.asked, "nor asks to");
     assert_eq!(pressed.worktree, EDITED);
+}
+
+#[gpui::test]
+fn worktree_finish_blocks_line_keys_on_the_covered_diff(cx: &mut gpui::TestAppContext) {
+    for (area, key, expected_index) in [
+        (DiffArea::Unstaged, "s", BASE),
+        (DiffArea::Staged, "u", EDITED),
+    ] {
+        let pressed = press(
+            cx,
+            area,
+            DiffViewMode::Inline,
+            Select::Navigated(0),
+            Focus::WorktreeFinish,
+            key,
+        );
+        assert!(!pressed.acted, "{area:?} {key}: Git must stay idle");
+        assert_eq!(pressed.index, expected_index, "{area:?} {key}");
+        assert_eq!(pressed.worktree, EDITED);
+    }
 }
 
 /// A mouse selection made after F3 removes the outline and is what the keys

@@ -140,7 +140,7 @@ impl FsEventFixture {
     }
 
     /// Setup: the scenario's disk writes. The editor or checkout makes them,
-    /// not GitComet, so benchmarks keep them outside the timed status refresh.
+    /// so benchmarks keep those external writes outside the timed status refresh.
     pub fn apply_mutation(&self) -> FsEventMutation {
         let (files, reverted) = match &self.scenario {
             FsEventScenario::SingleFileSave { .. } => (1, false),
@@ -907,7 +907,7 @@ impl ClipboardFixture {
 
 /// Synthetic network benchmark scenarios.
 ///
-/// GitComet currently only exposes structured long-running progress state for
+/// The app currently only exposes structured long-running progress state for
 /// clone operations, so these fixtures reuse the real clone-progress reducer
 /// path (`Msg::CloneRepo` + `InternalMsg::CloneRepoProgress`) while modeling a
 /// fetch-style remote operation on top of it.
