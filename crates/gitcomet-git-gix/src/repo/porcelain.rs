@@ -173,6 +173,10 @@ fn cannot_force_update_branch_error(command: &str, branch: &str, worktree: &Path
     )))
 }
 
+fn contained_deletion_error(detail: String) -> Error {
+    Error::new(ErrorKind::Backend(detail))
+}
+
 /// Delete `refs/heads/<name>` and its config; the caller checked no worktree holds it.
 fn delete_local_branch_ref_and_config(repo: &gix::Repository, name: &str) -> Result<()> {
     let ref_name = local_branch_ref_name(name);
@@ -1048,6 +1052,71 @@ impl GixRepo {
             Some(1) => Ok(None),
             _ => Err(git_command_failed_error(&label, output)),
         }
+    }
+
+    /// Re-proves, at delete time, everything the branch status view measured:
+    /// the tip is unchanged, nothing holds the branch, and the base still
+    /// contains the tip. The final `update-ref` compares the tip once more.
+    pub(super) fn delete_branch_contained_in_impl(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+        base_ref: &str,
+    ) -> Result<()> {
+        validate_ref_like_arg(name, "branch name")?;
+        validate_hex_commit_id(expected_tip)?;
+        let local_ref = format!("refs/heads/{name}");
+        self.check_deletion_base(&local_ref, base_ref)?;
+        if self.ref_is_symbolic(&local_ref)? {
+            return Err(contained_deletion_error(format!(
+                "'{name}' is a symbolic ref. Delete it from the branch menu instead."
+            )));
+        }
+        if let Some(holding) = branch_in_use_except(&self.reopen_repo()?, name, None, true)? {
+            return Err(contained_deletion_error(format!(
+                "'{name}' is used by worktree '{}'.",
+                holding.display_path().display()
+            )));
+        }
+        let tip = self
+            .verified_commit(&local_ref)?
+            .ok_or_else(|| contained_deletion_error(format!("'{name}' no longer exists.")))?;
+        if tip != *expected_tip {
+            return Err(contained_deletion_error(format!(
+                "'{name}' changed since its status was measured. Refresh and review it again."
+            )));
+        }
+        let base = self.verified_commit(base_ref)?.ok_or_else(|| {
+            contained_deletion_error(format!("The base '{base_ref}' no longer exists."))
+        })?;
+        if !self.commit_is_ancestor(&tip, &base)? {
+            return Err(contained_deletion_error(format!(
+                "'{name}' is not contained in '{base_ref}' any more."
+            )));
+        }
+        self.delete_checked_local_ref(name, expected_tip)
+    }
+
+    fn check_deletion_base(&self, local_ref: &str, base_ref: &str) -> Result<()> {
+        if !gitcomet_core::branch_status::is_branch_base_ref(base_ref) {
+            return Err(contained_deletion_error(format!(
+                "The base '{base_ref}' is not a full local or remote branch ref."
+            )));
+        }
+        validate_ref_like_arg(base_ref, "base ref")?;
+        if base_ref == local_ref {
+            return Err(contained_deletion_error(
+                "A branch cannot be deleted while it is the base.".to_owned(),
+            ));
+        }
+        // A symbolic base can resolve to the branch being deleted, which
+        // would then "contain" itself and lose its commits.
+        if self.ref_is_symbolic(base_ref)? {
+            return Err(contained_deletion_error(format!(
+                "The base '{base_ref}' is a symbolic ref. Choose the branch it points to."
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn delete_branch_force_impl(&self, name: &str) -> Result<()> {

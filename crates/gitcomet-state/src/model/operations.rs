@@ -283,3 +283,24 @@ pub struct TagPushPreviewState {
     pub cancellation: gitcomet_core::services::CancellationToken,
     pub result: Loadable<Arc<gitcomet_core::tag_push::TagPushPreview>>,
 }
+
+/// What a branch status measurement covers: the base and each branch tip.
+#[derive(Clone, Debug)]
+pub struct BranchStatusRequest {
+    pub base_ref: String,
+    pub base_tip: gitcomet_core::domain::CommitId,
+    pub branches: Vec<(String, gitcomet_core::domain::CommitId)>,
+}
+
+/// One measurement of the local branches against a base. A newer request
+/// cancels the older one; a result is kept only for its own generation.
+#[derive(Clone, Debug)]
+pub struct BranchStatusState {
+    /// Full ref name of the base, as deletion re-reads it.
+    pub base_ref: String,
+    /// The base commit the counts were measured from.
+    pub base_tip: gitcomet_core::domain::CommitId,
+    pub generation: u64,
+    pub cancellation: gitcomet_core::services::CancellationToken,
+    pub result: Loadable<Arc<Vec<gitcomet_core::branch_status::BranchBaseStatus>>>,
+}

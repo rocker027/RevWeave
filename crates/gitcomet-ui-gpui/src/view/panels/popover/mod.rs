@@ -1235,7 +1235,8 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
             kind:
                 RepoPopoverKind::Worktree(
                     WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. },
+                    | WorktreePopoverKind::FinishQueue { .. }
+                    | WorktreePopoverKind::BranchStatus,
                 ),
             ..
         } => None, // Routed to the main pane.

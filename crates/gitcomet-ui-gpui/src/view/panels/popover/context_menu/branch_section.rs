@@ -47,6 +47,18 @@ fn model_for_section_with_finish(
         }),
     });
 
+    if section == BranchSection::Local {
+        items.push(ContextMenuItem::Entry {
+            label: language.text("Branch status…", "分支狀況…").into(),
+            icon: Some("icons/git_branch.svg".into()),
+            shortcut: None,
+            disabled: false,
+            action: Box::new(ContextMenuAction::OpenPopover {
+                kind: PopoverKind::worktree(repo_id, WorktreePopoverKind::BranchStatus),
+            }),
+        });
+    }
+
     if section == BranchSection::Remote {
         items.push(ContextMenuItem::Entry {
             label: language.text("Add remote…", "新增遠端…").into(),

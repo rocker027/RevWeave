@@ -457,7 +457,7 @@ impl GixRepo {
         Ok(Comparison::new(base, files))
     }
 
-    fn merge_base_impl(&self, a: &CommitId, b: &CommitId) -> Result<Option<CommitId>> {
+    pub(super) fn merge_base_impl(&self, a: &CommitId, b: &CommitId) -> Result<Option<CommitId>> {
         let repo = self.repo();
         let a = resolve_commit(&repo, a)?;
         let b = resolve_commit(&repo, b)?;

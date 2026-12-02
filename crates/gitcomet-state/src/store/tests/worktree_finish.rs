@@ -3711,6 +3711,20 @@ fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and
             names: vec!["unrelated".to_string(), "main".to_string()],
             force: true,
         },
+        Msg::DeleteBranchesContainedIn {
+            repo_id: view_id,
+            base_ref: "refs/heads/view".to_string(),
+            branches: vec![
+                (
+                    "unrelated".to_string(),
+                    cid(&git_stdout(&main, &["rev-parse", "HEAD"])),
+                ),
+                (
+                    "feat".to_string(),
+                    cid(&git_stdout(&main, &["rev-parse", "HEAD"])),
+                ),
+            ],
+        },
         Msg::PruneMergedBranches { repo_id: view_id },
         Msg::CheckoutBranch {
             repo_id: view_id,

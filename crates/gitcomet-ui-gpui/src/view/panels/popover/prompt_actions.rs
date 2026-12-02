@@ -203,7 +203,8 @@ impl PopoverHost {
                         worktree_remove_confirm::panel(self, repo_id, path, branch, cx)
                     }
                     WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. } => {
+                    | WorktreePopoverKind::FinishQueue { .. }
+                    | WorktreePopoverKind::BranchStatus => {
                         unreachable!("worktree finish opens in the repository canvas")
                     }
                 },

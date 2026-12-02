@@ -388,6 +388,15 @@ pub(crate) const COMMANDS: &[CommandEntry] = &[
         needs: Needs::WorkingTree,
     },
     CommandEntry {
+        id: Command::BranchStatus.id(),
+        label: "Branch Status…",
+        shortcut: Shortcut::None,
+        category: "Branch",
+        keywords: "base compare merged ahead behind cleanup delete local branches",
+        requires_repo: true,
+        needs: Needs::Nothing,
+    },
+    CommandEntry {
         id: Command::PruneMergedBranches.id(),
         label: "Prune Merged Branches",
         shortcut: Shortcut::None,

@@ -168,6 +168,8 @@ impl Msg {
             | Self::RedoGitOperation { repo_id }
             | Self::ForceDeleteBranch { repo_id, .. }
             | Self::DeleteBranches { repo_id, .. }
+            | Self::DeleteBranchesContainedIn { repo_id, .. }
+            | Self::LoadBranchStatus { repo_id, .. }
             | Self::ExportPatch { repo_id, .. }
             | Self::AddWorktree { repo_id, .. }
             | Self::CleanupBranchWorktree { repo_id, .. }

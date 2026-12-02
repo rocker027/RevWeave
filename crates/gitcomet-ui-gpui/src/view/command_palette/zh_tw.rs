@@ -18,6 +18,7 @@ pub(super) fn title(command: Command) -> &'static str {
         Command::Rebase => "變基至",
         Command::Merge => "合併至目前分支",
         Command::PruneMergedBranches => "清理已合併分支",
+        Command::BranchStatus => "分支狀況…",
         Command::AbortMerge => "中止合併",
         Command::ContinueRebase => "繼續變基、揀選提交或還原提交",
         Command::AbortRebase => "中止變基、揀選提交或還原提交",

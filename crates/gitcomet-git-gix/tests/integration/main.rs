@@ -17,6 +17,7 @@ mod backend;
 mod background_fetch;
 mod bisect;
 mod blame;
+mod branch_status;
 mod cherry_pick;
 mod commit_signature;
 mod comparison;

@@ -968,6 +968,21 @@ pub enum Msg {
         names: Vec<String>,
         force: bool,
     },
+    /// Deletes each `(name, tip)` from a branch status measurement only while
+    /// the branch is unchanged and still contained in `base_ref`.
+    DeleteBranchesContainedIn {
+        repo_id: RepoId,
+        base_ref: String,
+        branches: Vec<(String, CommitId)>,
+    },
+    /// Measures `branches` against `base_tip`, superseding any earlier request.
+    LoadBranchStatus {
+        repo_id: RepoId,
+        base_ref: String,
+        base_tip: CommitId,
+        branches: Vec<(String, CommitId)>,
+        cancellation: gitcomet_core::services::CancellationToken,
+    },
     CloneRepo {
         url: String,
         dest: PathBuf,
@@ -1553,6 +1568,12 @@ pub enum InternalMsg {
         mode: gitcomet_core::tag_push::TagPushMode,
         generation: u64,
         result: gitcomet_core::services::Result<gitcomet_core::tag_push::TagPushPreview>,
+    },
+    BranchStatusLoaded {
+        repo_id: RepoId,
+        generation: u64,
+        result:
+            gitcomet_core::services::Result<Vec<gitcomet_core::branch_status::BranchBaseStatus>>,
     },
     GitOperationStarted {
         repo_id: RepoId,

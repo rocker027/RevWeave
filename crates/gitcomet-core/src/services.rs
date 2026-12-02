@@ -1447,6 +1447,31 @@ pub trait GitRepository: Send + Sync {
             "force branch deletion is not implemented for this backend",
         )))
     }
+    /// Deletes local branch `name` only while its tip is still `expected_tip`
+    /// and that tip is still reachable from the full ref `base_ref`, re-read
+    /// now rather than trusted from an earlier status measurement.
+    fn delete_branch_contained_in(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+        _base_ref: &str,
+    ) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "base-checked branch deletion is not implemented for this backend",
+        )))
+    }
+    /// Measures each `(name, tip)` against `base`. Order follows `branches`.
+    fn branch_base_statuses(
+        &self,
+        _base: &CommitId,
+        _branches: &[(String, CommitId)],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::branch_status::BranchBaseStatus>> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "branch status is not implemented for this backend",
+        )))
+    }
     fn checkout_branch(&self, name: &str) -> Result<()>;
     fn checkout_graph_remote_branch(
         &self,

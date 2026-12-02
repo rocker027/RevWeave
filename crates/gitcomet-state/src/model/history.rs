@@ -659,6 +659,13 @@ impl RepoState {
         })
     }
 
+    /// The branch status view's saved base ref, from the shared preferences.
+    pub fn branch_status_base(&self) -> Option<&str> {
+        self.shared_preferences
+            .as_ref()
+            .and_then(|snapshot| snapshot.preferences.branch_status_base.as_deref())
+    }
+
     /// The remote branches the history graph shows: the loaded ones, without
     /// the hidden remotes'.
     pub fn history_remote_branches_iter(&self) -> impl Iterator<Item = &RemoteBranch> {

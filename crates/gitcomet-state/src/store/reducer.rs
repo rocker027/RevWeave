@@ -272,6 +272,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::LoadReflog { .. }
             | Msg::LoadRecentCommitMessages { .. }
             | Msg::PreviewTagPush { .. }
+            | Msg::LoadBranchStatus { .. }
             | Msg::LoadHoverCommitMessage { .. }
             | Msg::ResolveCommitLookup { .. }
             | Msg::RetryFileHistory { .. }
@@ -315,6 +316,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::DeleteBranch { .. }
             | Msg::ForceDeleteBranch { .. }
             | Msg::DeleteBranches { .. }
+            | Msg::DeleteBranchesContainedIn { .. }
             | Msg::CloneRepo { .. }
             | Msg::ExportPatch { .. }
             | Msg::ApplyPatch { .. }
@@ -1024,6 +1026,19 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
             if names
                 .iter()
                 .any(|name| state.worktree_finish_protects_branch(*repo_id, name))
+            {
+                return Some(*repo_id);
+            }
+            state
+                .worktree_finish_blocks_workdir_mutation(*repo_id)
+                .then_some(*repo_id)
+        }
+        Msg::DeleteBranchesContainedIn {
+            repo_id, branches, ..
+        } => {
+            if branches
+                .iter()
+                .any(|(name, _)| state.worktree_finish_protects_branch(*repo_id, name))
             {
                 return Some(*repo_id);
             }
@@ -1958,6 +1973,21 @@ fn reduce_inner(
                 force,
             }]
         }
+        Msg::DeleteBranchesContainedIn {
+            repo_id,
+            base_ref,
+            branches,
+        } => {
+            if branches.is_empty() {
+                return Vec::new();
+            }
+            begin_local_action(state, repo_id);
+            vec![Effect::DeleteBranchesContainedIn {
+                repo_id,
+                base_ref,
+                branches,
+            }]
+        }
         Msg::CloneRepo { url, dest } => repo_management::clone_repo(state, url, dest),
         Msg::AbortCloneRepo { dest } => repo_management::abort_clone_repo(state, dest),
         Msg::ExportPatch {
@@ -2333,6 +2363,22 @@ fn reduce_inner(
             request,
             cancellation,
         } => loads::preview_tag_push(state, repo_id, request, cancellation),
+        Msg::LoadBranchStatus {
+            repo_id,
+            base_ref,
+            base_tip,
+            branches,
+            cancellation,
+        } => loads::load_branch_status(
+            state,
+            repo_id,
+            crate::model::BranchStatusRequest {
+                base_ref,
+                base_tip,
+                branches,
+            },
+            cancellation,
+        ),
         Msg::Push { repo_id } => match annex_takeover(inputs, repos, state, repo_id, false) {
             Some(effects) => effects,
             None => actions_emit_effects::push(repos, state, repo_id),

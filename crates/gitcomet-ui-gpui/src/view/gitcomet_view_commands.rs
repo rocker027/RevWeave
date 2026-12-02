@@ -854,6 +854,17 @@ impl GitCometView {
                     self.open_popover_centered(kind, window, cx);
                 }
             }
+            Command::BranchStatus => {
+                if let Some(repo_id) = self.active_repo_id()
+                    && let Some(window) = window
+                {
+                    self.open_popover_centered(
+                        PopoverKind::worktree(repo_id, WorktreePopoverKind::BranchStatus),
+                        window,
+                        cx,
+                    );
+                }
+            }
             Command::FinishWorktrees => {
                 if let Some(repo_id) = self.active_repo_id()
                     && let Some(window) = window

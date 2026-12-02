@@ -1903,7 +1903,8 @@ impl PopoverHost {
             kind:
                 RepoPopoverKind::Worktree(
                     finish @ (WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. }),
+                    | WorktreePopoverKind::FinishQueue { .. }
+                    | WorktreePopoverKind::BranchStatus),
                 ),
         } = &kind
         {

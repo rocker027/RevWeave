@@ -4,6 +4,7 @@ use crate::view::*;
 use gitcomet_state::model::WorktreeFinishRunId;
 use std::path::PathBuf;
 
+pub(in crate::view) mod branch_status;
 mod queue;
 pub(in crate::view) mod setup;
 
@@ -15,6 +16,7 @@ pub(in crate::view) struct WorktreeFinishView {
     pub(super) theme: AppTheme,
     pub(in crate::view) route: Option<(RepoId, WorktreePopoverKind)>,
     pub(in crate::view) worktree_finish_setup: Option<setup::SetupDraft>,
+    pub(in crate::view) branch_status: Option<branch_status::BranchStatusDraft>,
     worktree_finish_squash_input: Entity<components::TextInput>,
     pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
     pub(in crate::view) selected_path: Option<PathBuf>,
@@ -75,10 +77,13 @@ impl WorktreeFinishView {
                     return;
                 }
                 setup::sync_pending_setup(this, cx);
+                if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
+                    branch_status::sync(this, repo_id);
+                }
                 cx.notify();
             }),
             cx.observe(&filter_input, |this, _, cx| {
-                if this.worktree_finish_setup.is_some() {
+                if this.worktree_finish_setup.is_some() || this.branch_status.is_some() {
                     cx.notify();
                 }
             }),
@@ -89,6 +94,7 @@ impl WorktreeFinishView {
             theme,
             route: None,
             worktree_finish_setup: None,
+            branch_status: None,
             worktree_finish_squash_input: squash_input,
             worktree_finish_target_filter_input: filter_input,
             selected_path: None,
@@ -127,8 +133,13 @@ impl WorktreeFinishView {
         }
         self.route = Some((repo_id, kind.clone()));
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
+        if kind == WorktreePopoverKind::BranchStatus {
+            self.branch_status = Some(branch_status::BranchStatusDraft::default());
+            branch_status::sync(self, repo_id);
+        }
         if let WorktreePopoverKind::FinishSetup {
             preselected,
             target,
@@ -152,6 +163,7 @@ impl WorktreeFinishView {
     ) {
         self.route = Some((repo_id, WorktreePopoverKind::FinishQueue { run_id }));
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
         cx.notify();
@@ -162,6 +174,7 @@ impl WorktreeFinishView {
             return;
         }
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
         if let Some(focus) = self.focus_return.take() {
@@ -179,6 +192,7 @@ impl Render for WorktreeFinishView {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let panel = match self.route.as_ref() {
             Some((id, WorktreePopoverKind::FinishSetup { .. })) => setup::panel(self, *id, cx),
+            Some((id, WorktreePopoverKind::BranchStatus)) => branch_status::panel(self, *id, cx),
             Some((id, WorktreePopoverKind::FinishQueue { run_id })) => {
                 queue::panel(self, *id, *run_id, cx)
             }

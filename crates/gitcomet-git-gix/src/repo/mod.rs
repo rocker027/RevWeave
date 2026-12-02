@@ -57,6 +57,7 @@ pub(crate) mod bare;
 mod bare_lifecycle;
 mod bisect;
 mod blame;
+mod branch_status;
 mod comparison;
 mod config;
 mod conflict_stages;
@@ -1338,6 +1339,26 @@ impl GitRepository for GixRepo {
     fn delete_branch_force(&self, name: &str) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.delete_branch_force_impl(name)
+    }
+
+    fn delete_branch_contained_in(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+        base_ref: &str,
+    ) -> Result<()> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_contained_in_impl(name, expected_tip, base_ref)
+    }
+
+    fn branch_base_statuses(
+        &self,
+        base: &CommitId,
+        branches: &[(String, CommitId)],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::branch_status::BranchBaseStatus>> {
+        let _operation = self.operation_lease()?;
+        self.branch_base_statuses_impl(base, branches, cancellation)
     }
 
     fn checkout_branch(&self, name: &str) -> Result<()> {

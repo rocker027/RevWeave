@@ -49,6 +49,7 @@ commands! {
     Rebase => "rebase",
     Merge => "merge",
     PruneMergedBranches => "prune-merged-branches",
+    BranchStatus => "branch-status",
     AbortMerge => "abort-merge",
     ContinueRebase => "continue-rebase",
     AbortRebase => "abort-rebase",
@@ -174,6 +175,7 @@ impl Command {
             | Self::DeleteTag
             | Self::RenameBranch
             | Self::PruneMergedBranches
+            | Self::BranchStatus
             // Bare git-annex repositories pull through git-annex; `Needs::Pull` decides.
             | Self::Pull
             | Self::Push

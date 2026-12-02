@@ -695,7 +695,7 @@ impl GixRepo {
         }
     }
 
-    fn rev_list_left_right_count(
+    pub(super) fn rev_list_left_right_count(
         &self,
         target: &CommitId,
         source: &CommitId,
@@ -725,7 +725,7 @@ impl GixRepo {
         Ok((behind, ahead))
     }
 
-    fn commit_tree_id(
+    pub(super) fn commit_tree_id(
         &self,
         commit: &CommitId,
         cancellation: &CancellationToken,
@@ -739,7 +739,7 @@ impl GixRepo {
         Ok((!sha.is_empty()).then(|| TreeId::from(sha)))
     }
 
-    fn merge_tree_result(
+    pub(super) fn merge_tree_result(
         &self,
         target: &str,
         source: &CommitId,
