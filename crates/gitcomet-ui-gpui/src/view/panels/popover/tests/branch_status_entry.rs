@@ -89,7 +89,7 @@ fn open_branch_status_follows_shared_base_after_a_local_pick(cx: &mut gpui::Test
     }
 }
 
-fn measured_branch_status_state(repo_id: RepoId) -> Arc<AppState> {
+fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<AppState> {
     use gitcomet_core::branch_status::BranchBaseStatus;
     use gitcomet_core::domain::{Branch, CommitId, RefMetadata, RemoteBranch};
     use gitcomet_state::model::{BranchStatusState, Loadable};
@@ -97,7 +97,7 @@ fn measured_branch_status_state(repo_id: RepoId) -> Arc<AppState> {
 
     let commit = |fill: char| CommitId(Arc::from(fill.to_string().repeat(40)));
     let mut repo = repo_with_worktrees(repo_id);
-    repo.branches = Loadable::Ready(Arc::new(vec![
+    let mut branches = vec![
         Branch {
             name: "main".into(),
             target: commit('a'),
@@ -116,40 +116,58 @@ fn measured_branch_status_state(repo_id: RepoId) -> Arc<AppState> {
             upstream: None,
             divergence: None,
         },
-    ]));
+    ];
     repo.remote_branches = Loadable::Ready(Arc::new(vec![RemoteBranch {
         remote: "origin".into(),
         name: "main".into(),
         target: commit('a'),
     }]));
+    let mut statuses = vec![
+        BranchBaseStatus {
+            name: "contained-topic".into(),
+            tip: commit('b'),
+            ahead: 0,
+            behind: 3,
+            likely_squashed: false,
+        },
+        BranchBaseStatus {
+            name: "diverged-topic".into(),
+            tip: commit('c'),
+            ahead: 2,
+            behind: 4,
+            likely_squashed: false,
+        },
+        BranchBaseStatus {
+            name: "main".into(),
+            tip: commit('a'),
+            ahead: 0,
+            behind: 0,
+            likely_squashed: false,
+        },
+    ];
+    for i in 0..extra_contained {
+        let name = format!("topic-{i:02}");
+        branches.push(Branch {
+            name: name.clone(),
+            target: commit('b'),
+            upstream: None,
+            divergence: None,
+        });
+        statuses.push(BranchBaseStatus {
+            name,
+            tip: commit('b'),
+            ahead: 0,
+            behind: 3,
+            likely_squashed: false,
+        });
+    }
+    repo.branches = Loadable::Ready(Arc::new(branches));
     repo.branch_status = Some(BranchStatusState {
         base_ref: "refs/remotes/origin/main".into(),
         base_tip: commit('a'),
         generation: 1,
         cancellation: Default::default(),
-        result: Loadable::Ready(Arc::new(vec![
-            BranchBaseStatus {
-                name: "contained-topic".into(),
-                tip: commit('b'),
-                ahead: 0,
-                behind: 3,
-                likely_squashed: false,
-            },
-            BranchBaseStatus {
-                name: "diverged-topic".into(),
-                tip: commit('c'),
-                ahead: 2,
-                behind: 4,
-                likely_squashed: false,
-            },
-            BranchBaseStatus {
-                name: "main".into(),
-                tip: commit('a'),
-                ahead: 0,
-                behind: 0,
-                likely_squashed: false,
-            },
-        ])),
+        result: Loadable::Ready(Arc::new(statuses)),
     });
     let mut metadata = FxHashMap::default();
     metadata.insert(
@@ -169,7 +187,7 @@ fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_conf
     cx: &mut gpui::TestAppContext,
 ) {
     let repo_id = RepoId(1);
-    let (view, cx) = open_view(cx, measured_branch_status_state(repo_id));
+    let (view, cx) = open_view(cx, measured_branch_status_state(repo_id, 0));
 
     cx.update(|window, app| {
         view.update(app, |this, cx| {
@@ -260,4 +278,47 @@ fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_conf
     cx.simulate_click(clean_center, gpui::Modifiers::default());
     redraw(cx);
     assert!(cx.debug_bounds("branch_status_confirm").is_some());
+}
+
+#[gpui::test]
+fn branch_status_arrow_keys_reveal_the_selected_row(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(cx, measured_branch_status_state(repo_id, 24));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx);
+        });
+    });
+    redraw(cx);
+
+    let viewport = cx.debug_bounds("branch_status_list").unwrap();
+    assert!(
+        cx.debug_bounds("branch_status_row_topic-23")
+            .is_none_or(|row| row.top() >= viewport.bottom())
+    );
+
+    for (key, expected, selector) in [
+        ("down", "topic-23", "branch_status_row_topic-23"),
+        ("up", "main", "branch_status_row_main"),
+    ] {
+        cx.simulate_keystrokes(&[key; 25].join(" "));
+        redraw(cx);
+        cx.update(|_, app| {
+            let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+            assert_eq!(
+                workspace
+                    .branch_status
+                    .as_ref()
+                    .unwrap()
+                    .selected
+                    .as_deref(),
+                Some(expected)
+            );
+        });
+        let row = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+            "{expected} should be fully visible: {row:?} in {viewport:?}"
+        );
+    }
 }

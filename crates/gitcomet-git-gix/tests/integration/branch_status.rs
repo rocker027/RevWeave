@@ -608,6 +608,27 @@ fn a_contained_check_failure_keeps_the_worktree() {
 }
 
 #[test]
+fn an_ignored_nested_worktree_is_kept_with_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, linked, expected) = repo_with_held_topic(dir.path());
+    let exclude = git_stdout(&linked, &["rev-parse", "--git-path", "info/exclude"]);
+    fs::write(linked.join(exclude), "build/\n").unwrap();
+    let nested = linked.join("build/child");
+    run_git(
+        &repo,
+        &["worktree", "add", "--detach", nested.to_str().unwrap()],
+    );
+    let note = nested.join("notes.txt");
+    fs::write(&note, "keep my edits").unwrap();
+
+    let error = delete_with_worktree(&repo, &expected, None, &linked).unwrap_err();
+
+    assert!(error.contains(nested.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read_to_string(note).unwrap(), "keep my edits");
+    assert!(branch_exists(&repo, "topic"));
+}
+
+#[test]
 fn git_ignored_files_are_removed_with_the_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let (repo, linked, expected) = repo_with_held_topic(dir.path());
@@ -630,7 +651,8 @@ fn unique_commits_list_only_what_the_base_lacks_newest_first() {
     let repo = init_repo(dir.path());
     let fork = tip(&repo, "main");
     run_git(&repo, &["checkout", "-q", "-b", "topic"]);
-    commit_file(&repo, "one.txt", "1\n", "topic one");
+    run_git(&repo, &["config", "i18n.logOutputEncoding", "Big5"]);
+    commit_file(&repo, "one.txt", "1\n", "中文提交");
     commit_file(&repo, "two.txt", "2\n", "topic two \u{1e} odd byte");
     run_git(&repo, &["checkout", "-q", "main"]);
     commit_file(&repo, "main.txt", "m\n", "main moves on");
@@ -642,7 +664,7 @@ fn unique_commits_list_only_what_the_base_lacks_newest_first() {
 
     assert_eq!(listed.merge_base, Some(fork));
     let summaries: Vec<&str> = listed.commits.iter().map(|c| c.summary.as_ref()).collect();
-    assert_eq!(summaries, ["topic two \u{1e} odd byte", "topic one"]);
+    assert_eq!(summaries, ["topic two \u{1e} odd byte", "中文提交"]);
     assert_eq!(listed.commits[0].id, tip(&repo, "topic"));
 
     let limited = open(&repo)

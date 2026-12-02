@@ -46,7 +46,7 @@ pub(in crate::view) fn panel(
 }
 
 fn split_body(
-    this: &WorktreeFinishView,
+    this: &mut WorktreeFinishView,
     repo_id: RepoId,
     measured: &Measured,
     cx: &mut gpui::Context<WorktreeFinishView>,

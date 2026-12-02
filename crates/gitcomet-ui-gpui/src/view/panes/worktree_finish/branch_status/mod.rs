@@ -27,6 +27,8 @@ pub(in crate::view) struct BranchStatusDraft {
     pub collapsed: BTreeSet<BranchBaseState>,
     pub checked: BTreeSet<String>,
     pub selected: Option<String>,
+    /// Reveal the keyboard selection once the list has its rendered child order.
+    reveal_selection: bool,
     pub base_picker_anchor: Option<gpui::Point<gpui::Pixels>>,
     /// The branch whose context menu is open, and where it opened.
     pub row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -258,6 +260,7 @@ fn step_row_selection(
         return false;
     };
     draft.selected = Some(next);
+    draft.reveal_selection = true;
     commits::sync(this, repo_id);
     cx.notify();
     true

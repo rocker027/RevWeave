@@ -66,6 +66,7 @@ impl GixRepo {
         cmd.args([
             "log",
             "-z",
+            "--encoding=UTF-8",
             "--no-show-signature",
             "--no-color",
             UNIQUE_COMMIT_FORMAT,

@@ -619,6 +619,19 @@ impl GixRepo {
                 "Git-ignored files changed or could not be verified before removal.".into(),
             )));
         }
+        // Git can recursively remove a registered child inside an ignored directory.
+        let root = canonicalize_or_original(path.to_path_buf());
+        if let Some(child) = self
+            .list_worktrees_impl()?
+            .into_iter()
+            .find(|worktree| worktree.path != root && worktree.path.starts_with(&root))
+        {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Cannot remove worktree '{}': it contains registered worktree '{}'.",
+                root.display(),
+                child.path.display()
+            ))));
+        }
         // Never passes `--force` and never deletes the branch ref.
         self.remove_worktree_with_output_impl(path)
     }

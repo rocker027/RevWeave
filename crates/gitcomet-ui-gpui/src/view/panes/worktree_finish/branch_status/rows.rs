@@ -112,7 +112,7 @@ pub(super) fn state_color(theme: AppTheme, state: BranchBaseState) -> gpui::Rgba
 /// Groups in display order, each with a collapsible header, honoring both the
 /// state filter chip and the keyword filter input.
 pub(super) fn list(
-    this: &WorktreeFinishView,
+    this: &mut WorktreeFinishView,
     repo_id: RepoId,
     measured: &Measured,
     cx: &mut gpui::Context<WorktreeFinishView>,
@@ -134,7 +134,15 @@ pub(super) fn list(
         .flex()
         .flex_col()
         .gap_0p5();
-    let mut rendered_groups = 0usize;
+    let reveal_selection = this
+        .branch_status
+        .as_mut()
+        .is_some_and(|draft| std::mem::take(&mut draft.reveal_selection));
+    let selected = this
+        .branch_status
+        .as_ref()
+        .and_then(|draft| draft.selected.as_deref());
+    let mut child_index = 0;
     for state in BranchBaseState::ALL {
         if filter.is_some_and(|active| active != state) {
             continue;
@@ -147,7 +155,7 @@ pub(super) fn list(
         if group.is_empty() {
             continue;
         }
-        rendered_groups += 1;
+        child_index += 1; // The group header is also a scrollable child.
         let collapsed = this
             .branch_status
             .as_ref()
@@ -157,11 +165,15 @@ pub(super) fn list(
         ));
         if !collapsed {
             for status in group {
+                if reveal_selection && selected == Some(status.name.as_str()) {
+                    this.branch_status_list_scroll.scroll_to_item(child_index);
+                }
+                child_index += 1;
                 container = container.child(row(this, repo_id, &measured.base.refname, status, cx));
             }
         }
     }
-    if rendered_groups == 0 {
+    if child_index == 0 {
         container = container.child(empty_filter_state(this, repo_id, cx));
     }
     container
