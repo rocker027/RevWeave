@@ -1346,7 +1346,7 @@ impl GitRepository for GixRepo {
         name: &str,
         expected_tip: &CommitId,
         base_ref: &str,
-    ) -> Result<()> {
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
         let _operation = self.operation_lease()?;
         self.delete_branch_contained_in_impl(name, expected_tip, base_ref)
     }

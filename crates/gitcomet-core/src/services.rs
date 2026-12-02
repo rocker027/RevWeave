@@ -1455,7 +1455,7 @@ pub trait GitRepository: Send + Sync {
         _name: &str,
         _expected_tip: &CommitId,
         _base_ref: &str,
-    ) -> Result<()> {
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
         Err(Error::new(ErrorKind::Unsupported(
             "base-checked branch deletion is not implemented for this backend",
         )))

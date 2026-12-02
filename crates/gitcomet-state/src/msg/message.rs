@@ -728,6 +728,9 @@ pub enum Msg {
     LoadRemoteTags {
         repo_id: RepoId,
     },
+    RefreshRemoteBranches {
+        repo_id: RepoId,
+    },
     RefreshBranches {
         repo_id: RepoId,
     },

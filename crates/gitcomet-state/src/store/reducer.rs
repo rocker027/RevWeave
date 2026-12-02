@@ -285,6 +285,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::LoadSubmodule { .. }
             | Msg::LoadTags { .. }
             | Msg::LoadRemoteTags { .. }
+            | Msg::RefreshRemoteBranches { .. }
             | Msg::RefreshBranches { .. }
             | Msg::LoadFileBrowser { .. }
             | Msg::OpenFileContent { .. }
@@ -1626,6 +1627,7 @@ fn reduce_inner(
         Msg::LoadSubmodules { repo_id } => effects::load_submodules(state, repo_id),
         Msg::LoadTags { repo_id } => effects::load_tags(state, repo_id),
         Msg::LoadRemoteTags { repo_id } => effects::load_remote_tags(state, repo_id),
+        Msg::RefreshRemoteBranches { repo_id } => effects::refresh_remote_branches(state, repo_id),
         Msg::RefreshBranches { repo_id } => effects::refresh_branches(state, repo_id),
         Msg::LoadFileBrowser { repo_id, source } => {
             effects::load_file_browser(state, repo_id, source)

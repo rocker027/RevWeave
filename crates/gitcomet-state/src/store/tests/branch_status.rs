@@ -177,3 +177,24 @@ fn deletion_forwards_the_measured_tips_and_base_unchanged() {
     assert_eq!(base_ref, "refs/remotes/origin/main");
     assert_eq!(sent, &branches);
 }
+
+#[test]
+fn refresh_retries_failed_remote_tracking_refs_without_fetching() {
+    let repo_id = RepoId(1);
+    let (mut repos, mut state) = open_repo(repo_id);
+    state.repos[0].open = Loadable::Ready(());
+    state.repos[0].set_remote_branches(Loadable::Error("read failed".into()));
+    let effects = reduce(
+        &mut repos,
+        &AtomicU64::new(1),
+        &mut state,
+        Msg::RefreshRemoteBranches { repo_id },
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::References(
+            crate::msg::ReferenceEffect::LoadRemoteBranches { .. }
+        )]
+    ));
+    assert!(state.repos[0].remote_branches.is_loading());
+}

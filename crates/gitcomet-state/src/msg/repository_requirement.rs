@@ -141,6 +141,7 @@ impl Msg {
             | Self::LoadSubmodules { repo_id, .. }
             | Self::LoadTags { repo_id, .. }
             | Self::LoadRemoteTags { repo_id, .. }
+            | Self::RefreshRemoteBranches { repo_id }
             | Self::RefreshBranches { repo_id, .. }
             | Self::LoadFileBrowser { repo_id, .. }
             | Self::ToggleFileBrowserDir { repo_id, .. }

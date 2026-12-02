@@ -17,8 +17,8 @@ pub(in crate::view) use panel::panel;
 /// View-local choices; the measurement itself lives in the store.
 #[derive(Clone, Debug, Default)]
 pub(in crate::view) struct BranchStatusDraft {
-    /// The base picked in this session before its preference write echoes back.
-    pub chosen_base: Option<String>,
+    /// Measurement identity for the current selection and confirmation.
+    selection_key: Option<u64>,
     pub filter: Option<BranchBaseState>,
     pub checked: BTreeSet<String>,
     pub selected: Option<String>,
@@ -28,19 +28,26 @@ pub(in crate::view) struct BranchStatusDraft {
     pub requested_key: Option<u64>,
 }
 
-/// The base this view measures against: the session pick, else the saved
-/// preference, else a trunk default.
+impl BranchStatusDraft {
+    fn reconcile_selection(&mut self, key: Option<u64>) {
+        if self.selection_key != key {
+            self.selection_key = key;
+            self.checked.clear();
+            self.confirm_open = false;
+        }
+    }
+}
+
+/// Follow the shared repository preference, falling back to a trunk default.
 pub(in crate::view) fn current_base(
     this: &WorktreeFinishView,
     repo_id: RepoId,
 ) -> Option<model::BaseChoice> {
     let repo = model::repo_by_id(&this.state, repo_id)?;
-    let draft = this.branch_status.as_ref()?;
-    let saved = draft
-        .chosen_base
-        .as_deref()
-        .or_else(|| repo.branch_status_base());
-    Some(model::choose_base(&model::base_options(repo), saved))
+    Some(model::choose_base(
+        &model::base_options(repo),
+        repo.branch_status_base(),
+    ))
 }
 
 /// Loads missing inputs and re-measures whenever the base or any branch tip
@@ -53,15 +60,23 @@ pub(in crate::view) fn sync(this: &mut WorktreeFinishView, repo_id: RepoId) {
     // until Refresh: retrying on every model change would loop on the error.
     let reload_branches = matches!(repo.branches, Loadable::NotLoaded);
     let reload_worktrees = matches!(repo.worktrees, Loadable::NotLoaded);
-    let request = match current_base(this, repo_id) {
+    let reload_remote = matches!(repo.remote_branches, Loadable::NotLoaded);
+    let base = current_base(this, repo_id);
+    let request = match base {
         Some(model::BaseChoice::Ready(base)) => {
             let tips = model::local_tips(repo);
             Some((model::request_key(&base, &tips), base, tips))
         }
         _ => None,
     };
+    if let Some(draft) = this.branch_status.as_mut() {
+        draft.reconcile_selection(request.as_ref().map(|(key, _, _)| *key));
+    }
     if reload_branches {
         this.store.dispatch(Msg::RefreshBranches { repo_id });
+    }
+    if reload_remote {
+        this.store.dispatch(Msg::RefreshRemoteBranches { repo_id });
     }
     if reload_worktrees {
         this.store.dispatch(Msg::LoadWorktrees { repo_id });
@@ -96,7 +111,6 @@ pub(in crate::view) fn choose_base(
     refname: String,
 ) {
     if let Some(draft) = this.branch_status.as_mut() {
-        draft.chosen_base = Some(refname.clone());
         draft.checked.clear();
         draft.confirm_open = false;
         draft.base_picker_anchor = None;
@@ -105,7 +119,6 @@ pub(in crate::view) fn choose_base(
         repo_id,
         update: RepositoryPreferenceUpdate::BranchStatusBase(Some(refname)),
     });
-    sync(this, repo_id);
 }
 
 /// Sends the checked branches with the tips they were measured at; the
@@ -126,4 +139,22 @@ pub(in crate::view) fn delete_checked(this: &mut WorktreeFinishView, repo_id: Re
         base_ref: batch.base_ref,
         branches: batch.branches,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_measurement_invalidates_the_open_confirmation() {
+        let mut draft = BranchStatusDraft::default();
+        draft.reconcile_selection(Some(1));
+        draft.checked.insert("topic".into());
+        draft.confirm_open = true;
+        draft.reconcile_selection(Some(1));
+        assert!(draft.confirm_open);
+        draft.reconcile_selection(Some(2));
+        assert!(draft.checked.is_empty());
+        assert!(!draft.confirm_open);
+    }
 }

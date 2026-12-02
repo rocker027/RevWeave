@@ -2,6 +2,7 @@
 //! ones the measurement showed as contained.
 
 use super::*;
+use gitcomet_core::branch_status::BranchDeletionOutcome;
 use gitcomet_core::domain::CommitId;
 use gitcomet_core::services::CancellationToken;
 
@@ -76,20 +77,23 @@ pub(in crate::store::effects) fn schedule_delete_branches_contained_in(
 }
 
 fn delete_each_contained(
-    mut delete: impl FnMut(&str, &CommitId, &str) -> Result<(), Error>,
+    mut delete: impl FnMut(&str, &CommitId, &str) -> Result<BranchDeletionOutcome, Error>,
     base_ref: &str,
     branches: &[(String, CommitId)],
 ) -> Result<(), Error> {
     let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut warnings = Vec::new();
     for (name, tip) in branches {
-        if let Err(error) = delete(name, tip, base_ref) {
-            if matches!(error.kind(), ErrorKind::Cancelled) {
-                return Err(error);
+        match delete(name, tip, base_ref) {
+            Ok(BranchDeletionOutcome::Deleted) => {}
+            Ok(BranchDeletionOutcome::ConfigurationCleanupFailed(reason)) => {
+                warnings.push(format!("{name}: {reason}"));
             }
-            skipped.push((name.clone(), error.to_string()));
+            Err(error) if matches!(error.kind(), ErrorKind::Cancelled) => return Err(error),
+            Err(error) => skipped.push((name.clone(), error.to_string())),
         }
     }
-    match contained_deletion_failure(branches.len(), &skipped) {
+    match contained_deletion_failure(branches.len(), &skipped, &warnings) {
         Some(message) => Err(Error::new(ErrorKind::Backend(message))),
         None => Ok(()),
     }
@@ -97,8 +101,12 @@ fn delete_each_contained(
 
 /// One line per skipped branch with its own reason: the reasons differ
 /// (moved, in use, no longer contained), and each needs a different fix.
-fn contained_deletion_failure(total: usize, skipped: &[(String, String)]) -> Option<String> {
-    if skipped.is_empty() {
+fn contained_deletion_failure(
+    total: usize,
+    skipped: &[(String, String)],
+    warnings: &[String],
+) -> Option<String> {
+    if skipped.is_empty() && warnings.is_empty() {
         return None;
     }
     let deleted = total - skipped.len();
@@ -107,10 +115,17 @@ fn contained_deletion_failure(total: usize, skipped: &[(String, String)]) -> Opt
         .iter()
         .map(|(name, reason)| format!("{name}: {}", reason.trim()))
         .collect();
-    Some(format!(
-        "Deleted {deleted} of {total} {noun}. Skipped {}",
-        reasons.join("; ")
-    ))
+    let mut message = format!("Deleted {deleted} of {total} {noun}.");
+    if !skipped.is_empty() {
+        message.push_str(&format!(" Skipped {}", reasons.join("; ")));
+    }
+    if !warnings.is_empty() {
+        message.push_str(&format!(
+            " Configuration cleanup failed for {}",
+            warnings.join("; ")
+        ));
+    }
+    Some(message)
 }
 
 #[cfg(test)]
@@ -119,7 +134,7 @@ mod tests {
 
     #[test]
     fn no_skips_means_success() {
-        assert_eq!(contained_deletion_failure(3, &[]), None);
+        assert_eq!(contained_deletion_failure(3, &[], &[]), None);
     }
 
     #[test]
@@ -132,7 +147,7 @@ mod tests {
             ("b".to_owned(), "'b' is used by worktree '/w'.\n".to_owned()),
         ];
 
-        let message = contained_deletion_failure(3, &skipped).unwrap();
+        let message = contained_deletion_failure(3, &skipped, &[]).unwrap();
 
         assert_eq!(
             message,
@@ -163,7 +178,7 @@ mod tests {
                 if name == refuse {
                     return Err(Error::new(ErrorKind::Backend(format!("'{name}' moved."))));
                 }
-                Ok(())
+                Ok(BranchDeletionOutcome::Deleted)
             },
             "refs/remotes/origin/main",
             &batch(),
@@ -185,6 +200,24 @@ mod tests {
         );
         assert!(error.to_string().contains("Deleted 2 of 3"));
         assert!(error.to_string().contains("b: 'b' moved."));
+    }
+
+    #[test]
+    fn cleanup_failure_counts_as_deleted() {
+        let error = delete_each_contained(
+            |_, _, _| {
+                Ok(BranchDeletionOutcome::ConfigurationCleanupFailed(
+                    "write failed".into(),
+                ))
+            },
+            "refs/heads/main",
+            &batch()[..1],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Deleted 1 of 1 branch."));
+        assert!(error.contains("a: write failed"));
+        assert!(!error.contains("Skipped"));
     }
 
     #[test]

@@ -93,6 +93,7 @@ fn header(
                     draft.requested_key = None;
                 }
                 this.store.dispatch(Msg::RefreshBranches { repo_id });
+                this.store.dispatch(Msg::RefreshRemoteBranches { repo_id });
                 this.store.dispatch(Msg::LoadWorktrees { repo_id });
                 super::sync(this, repo_id);
                 cx.notify();

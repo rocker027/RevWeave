@@ -2,6 +2,13 @@
 
 use crate::domain::CommitId;
 
+/// A successful ref deletion can still leave its branch configuration behind.
+#[derive(Debug, Eq, PartialEq)]
+pub enum BranchDeletionOutcome {
+    Deleted,
+    ConfigurationCleanupFailed(String),
+}
+
 /// A local branch measured against the base commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BranchBaseStatus {

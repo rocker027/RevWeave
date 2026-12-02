@@ -1348,6 +1348,20 @@ pub(super) fn load_stashes(state: &mut AppState, repo_id: RepoId) -> Vec<Effect>
     )
 }
 
+pub(super) fn refresh_remote_branches(state: &mut AppState, repo_id: RepoId) -> Vec<Effect> {
+    request_open_repo_lane(
+        state,
+        repo_id,
+        LoadKind::RemoteBranches,
+        |repo, loading| {
+            if repo.remote_branches.ready().is_none() {
+                repo.set_remote_branches(loading);
+            }
+        },
+        Effect::References(ReferenceEffect::LoadRemoteBranches { repo_id }),
+    )
+}
+
 pub(super) fn refresh_branches(state: &mut AppState, repo_id: RepoId) -> Vec<Effect> {
     let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id) else {
         return Vec::new();

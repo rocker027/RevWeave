@@ -49,6 +49,12 @@ fn repo_with_contained_topic(root: &Path) -> std::path::PathBuf {
 fn delete(repo: &Path, name: &str, expected: &CommitId, base: &str) -> Result<(), String> {
     open(repo)
         .delete_branch_contained_in(name, expected, base)
+        .map(|outcome| {
+            assert_eq!(
+                outcome,
+                gitcomet_core::branch_status::BranchDeletionOutcome::Deleted
+            )
+        })
         .map_err(|error| error.to_string())
 }
 
@@ -67,6 +73,35 @@ fn contained_branch_is_deleted_with_its_config_section() {
             .status
             .success()
     );
+}
+
+#[test]
+fn locked_config_reports_cleanup_failure_after_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_contained_topic(dir.path());
+    run_git(&repo, &["config", "branch.topic.remote", "origin"]);
+    fs::write(repo.join(".git/config.lock"), b"").unwrap();
+    let result = open(&repo)
+        .delete_branch_contained_in("topic", &tip(&repo, "topic"), "refs/heads/main")
+        .unwrap();
+    assert!(matches!(
+        result,
+        gitcomet_core::branch_status::BranchDeletionOutcome::ConfigurationCleanupFailed(_)
+    ));
+    assert!(!branch_exists(&repo, "topic"));
+    assert_eq!(
+        git_stdout(&repo, &["config", "branch.topic.remote"]),
+        "origin"
+    );
+}
+
+#[test]
+fn locked_base_aborts_the_entire_deletion_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_contained_topic(dir.path());
+    fs::write(repo.join(".git/refs/heads/main.lock"), b"").unwrap();
+    assert!(delete(&repo, "topic", &tip(&repo, "topic"), "refs/heads/main").is_err());
+    assert!(branch_exists(&repo, "topic"));
 }
 
 #[test]

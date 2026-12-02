@@ -189,7 +189,15 @@ fn delete_local_branch_ref_and_config(repo: &gix::Repository, name: &str) -> Res
 }
 
 fn delete_local_branch_config_section(repo: &gix::Repository, branch: &str) -> Result<()> {
-    edit_local_config(repo, |config| {
+    remove_branch_config(repo, branch, LocalConfigEditPolicy::BestEffortCleanup)
+}
+
+fn remove_branch_config(
+    repo: &gix::Repository,
+    branch: &str,
+    policy: LocalConfigEditPolicy,
+) -> Result<()> {
+    edit_local_config_with_policy(repo, policy, |config| {
         let mut removed = false;
         while config
             .remove_section("branch", Some(branch.into()))
@@ -197,7 +205,7 @@ fn delete_local_branch_config_section(repo: &gix::Repository, branch: &str) -> R
         {
             removed = true;
         }
-        removed
+        Ok(removed)
     })
 }
 
@@ -1062,7 +1070,7 @@ impl GixRepo {
         name: &str,
         expected_tip: &CommitId,
         base_ref: &str,
-    ) -> Result<()> {
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
         validate_ref_like_arg(name, "branch name")?;
         validate_hex_commit_id(expected_tip)?;
         let local_ref = format!("refs/heads/{name}");
@@ -1094,7 +1102,20 @@ impl GixRepo {
                 "'{name}' is not contained in '{base_ref}' any more."
             )));
         }
-        self.delete_checked_local_ref(name, expected_tip)
+        let commands = format!(
+            "verify {base_ref}\0{}\0option no-deref\0delete {local_ref}\0{}\0",
+            base.as_ref(),
+            expected_tip.as_ref(),
+        );
+        let repo = self.reopen_repo()?;
+        crate::refs::transaction(&repo, commands.into_bytes(), None)?;
+        use gitcomet_core::branch_status::BranchDeletionOutcome;
+        Ok(
+            match remove_branch_config(&repo, name, LocalConfigEditPolicy::Required) {
+                Ok(()) => BranchDeletionOutcome::Deleted,
+                Err(error) => BranchDeletionOutcome::ConfigurationCleanupFailed(error.to_string()),
+            },
+        )
     }
 
     fn check_deletion_base(&self, local_ref: &str, base_ref: &str) -> Result<()> {
