@@ -414,36 +414,4 @@ fn step_selection_clamps_within_visible_rows() {
     assert_eq!(step_selection(&[], Some("first"), true), None);
 }
 
-#[test]
-fn finishable_worktree_allows_ahead_or_diverged_worktree_unless_base_or_finishing() {
-    let mut repo = repo(
-        vec![
-            branch("ahead-wt", 'a'),
-            branch("contained-wt", 'b'),
-            branch("base-wt", 'c'),
-        ],
-        &[],
-    );
-    repo.worktrees = Loadable::Ready(Arc::new(vec![
-        worktree("/tmp/ahead-wt", "ahead-wt", 'a'),
-        worktree("/tmp/contained-wt", "contained-wt", 'b'),
-        worktree("/tmp/base-wt", "base-wt", 'c'),
-    ]));
-    let state = AppState::test_default();
-    let base = "refs/heads/base-wt";
-
-    assert_eq!(
-        finishable_worktree(&state, &repo, base, &status("ahead-wt", 'a', 2, 0)),
-        Some("/tmp/ahead-wt".into())
-    );
-    assert_eq!(
-        finishable_worktree(&state, &repo, base, &status("contained-wt", 'b', 0, 3)),
-        None
-    );
-    assert_eq!(
-        finishable_worktree(&state, &repo, base, &status("base-wt", 'c', 1, 0)),
-        None
-    );
-}
-
 mod remote;

@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 mod commits;
 mod confirm;
+mod fast_forward;
+pub(in crate::view) mod finish_action;
 mod inspector;
 mod kind_icon;
 pub(in crate::view) mod model;
@@ -45,6 +47,8 @@ pub(in crate::view) struct BranchStatusDraft {
         gitcomet_core::domain::CommitId,
         gitcomet_core::domain::CommitId,
     )>,
+    /// A merge or rebase waiting for the worktree it asked for.
+    pub pending_finish: Option<finish_action::PendingFinish>,
 }
 
 impl BranchStatusDraft {
@@ -324,6 +328,7 @@ pub(in crate::view) fn choose_base(
         draft.checked.clear();
         draft.confirm_open = false;
         draft.base_picker_anchor = None;
+        draft.pending_finish = None;
     }
     this.store.dispatch(Msg::UpdateRepositoryPreference {
         repo_id,

@@ -253,6 +253,25 @@ pub(in crate::view) fn prepare_setup_draft(
     trigger_preview_if_needed(this);
 }
 
+/// Ticks "remove folder" for the selected source at `path`, a worktree made
+/// only for this finish.
+pub(in crate::view) fn remove_source_after(this: &mut WorktreeFinishView, path: &std::path::Path) {
+    let wanted = canonicalize_or_original(path.to_path_buf());
+    let Some(draft) = this.worktree_finish_setup.as_mut() else {
+        return;
+    };
+    let mut changed = false;
+    for row in draft.rows.iter_mut().filter(|row| {
+        row.selected && !row.is_primary && canonicalize_or_original(row.path.clone()) == wanted
+    }) {
+        row.remove_after = true;
+        changed = true;
+    }
+    if changed {
+        trigger_preview_if_needed(this);
+    }
+}
+
 fn move_source(
     this: &mut WorktreeFinishView,
     index: usize,

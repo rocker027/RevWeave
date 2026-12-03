@@ -559,27 +559,6 @@ pub(in crate::view) fn upstream_info(
     ))
 }
 
-pub(in crate::view) fn finishable_worktree(
-    state: &AppState,
-    repo: &RepoState,
-    base_refname: &str,
-    status: &BranchBaseStatus,
-) -> Option<PathBuf> {
-    if !matches!(
-        status.state(),
-        BranchBaseState::Ahead | BranchBaseState::Diverged
-    ) {
-        return None;
-    }
-    if matches!(
-        row_lock(state, repo, base_refname, status),
-        Some(RowLock::Base | RowLock::Finishing)
-    ) {
-        return None;
-    }
-    holding_worktree(repo, &status.name).map(std::path::Path::to_path_buf)
-}
-
 #[cfg(test)]
 mod tests;
 

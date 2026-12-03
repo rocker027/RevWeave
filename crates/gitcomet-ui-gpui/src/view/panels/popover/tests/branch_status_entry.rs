@@ -322,3 +322,88 @@ fn branch_status_arrow_keys_reveal_the_selected_row(cx: &mut gpui::TestAppContex
         );
     }
 }
+
+#[gpui::test]
+fn rebasing_a_branch_without_a_worktree_opens_the_finish_once_its_worktree_is_listed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::view::test_support::push_test_state;
+    use gitcomet_core::domain::Worktree;
+    use gitcomet_state::model::{FinishMode, Loadable};
+
+    let repo_id = RepoId(1);
+    let state = measured_branch_status_state(repo_id, 0);
+    let (view, cx) = open_view(cx, state.clone());
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx);
+        });
+    });
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.clone();
+        workspace.update(app, |this, cx| {
+            this.branch_status_filter_input
+                .update(cx, |input, cx| input.set_text("diverged", cx));
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_merge").is_some());
+    let rebase = cx.debug_bounds("branch_status_rebase").unwrap().center();
+    cx.simulate_click(rebase, gpui::Modifiers::default());
+    redraw(cx);
+
+    let pending = cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        workspace
+            .branch_status
+            .as_ref()
+            .and_then(|draft| draft.pending_finish.clone())
+            .expect("the finish waits for its worktree")
+    });
+    assert_eq!(pending.branch, "diverged-topic");
+    assert_eq!(
+        pending.target, "main",
+        "the local branch of the origin/main base"
+    );
+    assert_eq!(pending.mode, FinishMode::RebaseOnto);
+    assert!(cx.debug_bounds("branch_status_finish_wait").is_some());
+
+    let mut repo = state.repos[0].clone();
+    let mut trees = repo.worktrees.ready().unwrap().to_vec();
+    trees.push(Worktree {
+        path: pending.path.clone(),
+        bare: false,
+        head: None,
+        branch: Some("diverged-topic".into()),
+        detached: false,
+    });
+    repo.worktrees = Loadable::Ready(Arc::new(trees));
+    let listed = app_state_with_repo(repo, repo_id);
+    cx.update(|_, app| view.update(app, |this, cx| push_test_state(this, listed, cx)));
+    redraw(cx);
+
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        assert_eq!(
+            workspace.route,
+            Some((
+                repo_id,
+                WorktreePopoverKind::FinishSetup {
+                    preselected: vec![pending.path.clone()],
+                    target: Some("main".into()),
+                    mode: Some(FinishMode::RebaseOnto),
+                }
+            ))
+        );
+        let setup = workspace.worktree_finish_setup.as_ref().expect("setup");
+        let source = setup
+            .rows
+            .iter()
+            .find(|row| row.path == pending.path)
+            .expect("the new worktree is a source");
+        assert!(source.selected, "preselected");
+        assert!(source.remove_after, "the folder made for the finish goes");
+        assert_eq!(setup.target_branch, "main");
+    });
+}

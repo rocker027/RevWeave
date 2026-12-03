@@ -387,9 +387,10 @@ fn actions_bar(
     cx: &mut gpui::Context<WorktreeFinishView>,
 ) -> gpui::Div {
     let theme = this.theme;
-    let language = Language::current(cx);
-    let finish_path = repo.and_then(|repo| {
-        model::finishable_worktree(&this.state, repo, &measured.base.refname, status)
+    let finish = repo
+        .map(|repo| super::finish_action::buttons(this, repo_id, &measured.base, status, repo, cx));
+    let fast_forward = repo.and_then(|repo| {
+        super::fast_forward::button(this, repo_id, &measured.base, status, repo, cx)
     });
     div()
         .pt_2()
@@ -399,27 +400,6 @@ fn actions_bar(
         .flex_wrap()
         .gap_2()
         .child(super::row_menu::reveal_button(this, repo_id, status, cx))
-        .when_some(finish_path, |bar, path| {
-            bar.child(
-                components::Button::new(
-                    "branch_status_finish",
-                    language.text("Finish worktree…", "前往工作樹收尾…"),
-                )
-                .style(components::ButtonStyle::Outlined)
-                .on_click(theme, cx, move |this, _, window, cx| {
-                    this.open(
-                        repo_id,
-                        super::super::WorktreePopoverKind::FinishSetup {
-                            preselected: vec![path.clone()],
-                            target: None,
-                            mode: None,
-                        },
-                        None,
-                        window,
-                        cx,
-                    );
-                })
-                .debug_selector(|| "branch_status_finish".to_string()),
-            )
-        })
+        .children(fast_forward)
+        .children(finish.unwrap_or_default())
 }

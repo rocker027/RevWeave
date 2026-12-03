@@ -87,6 +87,7 @@ impl WorktreeFinishView {
                 setup::sync_pending_setup(this, cx);
                 if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
                     branch_status::sync(this, repo_id, cx);
+                    branch_status::finish_action::sync_pending(this, repo_id, cx);
                 }
                 cx.notify();
             }),
@@ -148,6 +149,35 @@ impl WorktreeFinishView {
         if !was_open {
             self.focus_return = focus_return;
         }
+        self.show(repo_id, kind, cx);
+        window.focus(&self.focus, cx);
+        if !was_open {
+            cx.emit(VisibilityChanged);
+        }
+        cx.notify();
+    }
+
+    /// Switches an open workspace to another route without a window, for a
+    /// switch made by a model change rather than a click.
+    pub(in crate::view) fn show_in_place(
+        &mut self,
+        repo_id: RepoId,
+        kind: WorktreePopoverKind,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.route.is_none() || self.state.active_repo != Some(repo_id) {
+            return;
+        }
+        self.show(repo_id, kind, cx);
+        // The control that had focus may be gone with the old route.
+        let (handle, focus) = (self.window, self.focus.clone());
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+        });
+        cx.notify();
+    }
+
+    fn show(&mut self, repo_id: RepoId, kind: WorktreePopoverKind, cx: &mut gpui::Context<Self>) {
         self.route = Some((repo_id, kind.clone()));
         self.worktree_finish_setup = None;
         self.branch_status = None;
@@ -169,11 +199,6 @@ impl WorktreeFinishView {
         {
             setup::prepare_setup_draft(self, repo_id, &preselected, target, mode, cx);
         }
-        window.focus(&self.focus, cx);
-        if !was_open {
-            cx.emit(VisibilityChanged);
-        }
-        cx.notify();
     }
 
     fn open_queue(
