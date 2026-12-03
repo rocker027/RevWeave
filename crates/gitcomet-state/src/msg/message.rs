@@ -1264,6 +1264,10 @@ pub enum Msg {
         repo_id: RepoId,
         remote: String,
         branches: Vec<String>,
+        /// Each branch's commit as last fetched, paired with `branches`. With
+        /// it, a branch is deleted only while the remote still has it there
+        /// (`--force-with-lease`); without it, the delete is unconditional.
+        expected_tips: Option<Vec<CommitId>>,
     },
     Reset {
         repo_id: RepoId,

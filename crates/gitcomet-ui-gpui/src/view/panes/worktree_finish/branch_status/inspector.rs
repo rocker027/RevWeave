@@ -289,7 +289,14 @@ fn tracking_card(
 ) -> gpui::Div {
     let theme = this.theme;
     let mut card = inspector_card(theme, language.text("Tracking & location", "追蹤與位置"));
+    let remote_only = repo.is_some_and(|repo| model::remote_only(repo, &status.name).is_some());
     let upstream_text = match repo.and_then(|repo| model::upstream_info(repo, &status.name)) {
+        _ if remote_only => language
+            .text(
+                "Remote branch only; no local branch",
+                "僅存在遠端，本機沒有對應分支",
+            )
+            .to_owned(),
         Some((upstream, Some(div))) if div.ahead > 0 => match language {
             Language::English => format!("{upstream} ({} unpushed)", div.ahead),
             Language::TraditionalChinese => format!("{upstream}（未推送 {}）", div.ahead),

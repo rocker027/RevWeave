@@ -486,6 +486,7 @@ fn delete_remote_branches_keeps_the_batch_under_one_remote() {
             repo_id,
             remote: "origin".to_string(),
             branches: vec!["feat/a".to_string(), "feat/b".to_string()],
+            expected_tips: None,
         },
     );
 

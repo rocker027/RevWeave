@@ -1999,6 +1999,15 @@ impl GitRepository for GixRepo {
         self.delete_remote_branches_with_output_impl(remote, branches)
     }
 
+    fn delete_remote_branches_at_tips_with_output(
+        &self,
+        remote: &str,
+        branches: &[(String, CommitId)],
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.delete_remote_branches_at_tips_with_output_impl(remote, branches)
+    }
+
     fn blame_file(&self, path: &Path, rev: Option<&str>) -> Result<Vec<BlameLine>> {
         let _operation = self.operation_lease()?;
         let _scope = git_ops_trace::scope(GitOpTraceKind::Blame);

@@ -80,25 +80,148 @@ pub(in crate::view) fn choose_base(options: &[BaseOption], saved: Option<&str>) 
         })
 }
 
-/// Local branch tips in name order: the measurement request and the
-/// freshness check both use this list.
-pub(in crate::view) fn local_tips(repo: &RepoState) -> Vec<(String, CommitId)> {
-    let mut tips: Vec<(String, CommitId)> = repo
+/// A remote-tracking branch that no local branch stands for. Its row is
+/// named by `label` (`origin/topic`), which never equals a local name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::view) struct RemoteOnlyBranch {
+    pub label: String,
+    pub remote: String,
+    pub branch: String,
+    pub tip: CommitId,
+}
+
+impl RemoteOnlyBranch {
+    pub fn refname(&self) -> String {
+        format!("refs/remotes/{}", self.label)
+    }
+}
+
+/// Remote-tracking branches shown as rows of their own. One is left out when
+/// a local branch tracks it or has its branch name (the local row already
+/// stands for it), when it is the symbolic `HEAD`, or when its label is also
+/// a local branch name or another remote branch's label (possible with a
+/// remote name containing `/`), so a row name always means exactly one ref.
+pub(in crate::view) fn remote_only_branches(repo: &RepoState) -> Vec<RemoteOnlyBranch> {
+    let locals = local_rows(repo);
+    let local_names: BTreeSet<&str> = locals.iter().map(|branch| branch.name.as_str()).collect();
+    let tracked: BTreeSet<(&str, &str)> = locals
+        .iter()
+        .filter_map(|branch| branch.upstream.as_ref())
+        .map(|upstream| (upstream.remote.as_str(), upstream.branch.as_str()))
+        .collect();
+    let mut label_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for branch in remote_rows(repo)
+        .iter()
+        .filter(|branch| branch.name != "HEAD")
+    {
+        *label_counts
+            .entry(format!("{}/{}", branch.remote, branch.name))
+            .or_default() += 1;
+    }
+    remote_rows(repo)
+        .iter()
+        .filter(|branch| branch.name != "HEAD")
+        .filter(|branch| !local_names.contains(branch.name.as_str()))
+        .filter(|branch| !tracked.contains(&(branch.remote.as_str(), branch.name.as_str())))
+        .map(remote_only_branch)
+        .filter(|branch| !local_names.contains(branch.label.as_str()))
+        .filter(|branch| label_counts.get(&branch.label) == Some(&1))
+        .collect()
+}
+
+/// Remote-tracking branches whose `remote/branch` label is `name`.
+fn label_matches<'a>(
+    repo: &'a RepoState,
+    name: &'a str,
+) -> impl Iterator<Item = &'a gitcomet_core::domain::RemoteBranch> + 'a {
+    remote_rows(repo).iter().filter(move |branch| {
+        branch.name != "HEAD"
+            && name
+                .strip_prefix(branch.remote.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+                == Some(branch.name.as_str())
+    })
+}
+
+/// The remote-only branch a row stands for; `None` for a local branch row.
+/// Every rule that treats remote rows differently asks this one function.
+/// Called per row while rendering, so it checks only the one candidate
+/// instead of building the whole list.
+pub(in crate::view) fn remote_only(repo: &RepoState, name: &str) -> Option<RemoteOnlyBranch> {
+    let locals = local_rows(repo);
+    if locals.iter().any(|branch| branch.name == name) {
+        return None;
+    }
+    let mut matches = label_matches(repo, name);
+    let candidate = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let stood_for = locals.iter().any(|local| {
+        local.name == candidate.name
+            || local.upstream.as_ref().is_some_and(|upstream| {
+                upstream.remote == candidate.remote && upstream.branch == candidate.name
+            })
+    });
+    (!stood_for).then(|| remote_only_branch(candidate))
+}
+
+fn local_rows(repo: &RepoState) -> &[gitcomet_core::domain::Branch] {
+    repo.branches
+        .ready()
+        .map(|rows| rows.as_slice())
+        .unwrap_or_default()
+}
+
+fn remote_rows(repo: &RepoState) -> &[gitcomet_core::domain::RemoteBranch] {
+    repo.remote_branches
+        .ready()
+        .map(|rows| rows.as_slice())
+        .unwrap_or_default()
+}
+
+fn remote_only_branch(branch: &gitcomet_core::domain::RemoteBranch) -> RemoteOnlyBranch {
+    RemoteOnlyBranch {
+        label: format!("{}/{}", branch.remote, branch.name),
+        remote: branch.remote.clone(),
+        branch: branch.name.clone(),
+        tip: branch.target.clone(),
+    }
+}
+
+/// Every row's tip in name order, local branches and remote-only ones alike:
+/// the measurement request and the freshness check both use this list.
+pub(in crate::view) fn measured_tips(repo: &RepoState) -> Vec<(String, CommitId)> {
+    let local = repo
         .branches
         .ready()
         .into_iter()
         .flat_map(|rows| rows.iter())
-        .map(|branch| (branch.name.clone(), branch.target.clone()))
-        .collect();
+        .map(|branch| (branch.name.clone(), branch.target.clone()));
+    let remote = remote_only_branches(repo)
+        .into_iter()
+        .map(|branch| (branch.label, branch.tip));
+    let mut tips: Vec<(String, CommitId)> = local.chain(remote).collect();
     tips.sort_by(|left, right| left.0.cmp(&right.0));
     tips
 }
 
-pub(in crate::view) fn request_key(base: &BaseOption, tips: &[(String, CommitId)]) -> u64 {
+/// Also covers which rows are remote: a local branch named like a remote
+/// label (`origin/topic`) can be replaced by that remote row at the same tip,
+/// and a check made on the local row must not carry over to a remote delete.
+pub(in crate::view) fn request_key(
+    repo: &RepoState,
+    base: &BaseOption,
+    tips: &[(String, CommitId)],
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     base.refname.hash(&mut hasher);
     base.tip.hash(&mut hasher);
     tips.hash(&mut hasher);
+    for branch in remote_only_branches(repo) {
+        branch.label.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -139,6 +262,9 @@ pub(in crate::view) fn row_lock(
     status: &BranchBaseStatus,
 ) -> Option<RowLock> {
     let name = status.name.as_str();
+    if let Some(remote) = remote_only(repo, name) {
+        return remote_row_lock(base_refname, &remote);
+    }
     if base_refname.strip_prefix("refs/heads/") == Some(name) {
         Some(RowLock::Base)
     } else if repo.head_branch.ready().is_none_or(|head| head == name) {
@@ -153,6 +279,37 @@ pub(in crate::view) fn row_lock(
         Some(RowLock::Finishing)
     } else {
         None
+    }
+}
+
+/// Only the base and protected trunks lock a remote row: it has no HEAD,
+/// worktree or finish of its own.
+fn remote_row_lock(base_refname: &str, remote: &RemoteOnlyBranch) -> Option<RowLock> {
+    if base_refname == remote.refname() {
+        Some(RowLock::Base)
+    } else if PROTECTED_BRANCHES.contains(&remote.branch.as_str()) {
+        Some(RowLock::Protected)
+    } else {
+        None
+    }
+}
+
+/// Where a row's branch lives, shown as the icon before its name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::view) enum RowKind {
+    Local,
+    /// A local branch checked out in this or a linked worktree.
+    Worktree(PathBuf),
+    RemoteOnly,
+}
+
+pub(in crate::view) fn row_kind(repo: &RepoState, name: &str) -> RowKind {
+    if remote_only(repo, name).is_some() {
+        RowKind::RemoteOnly
+    } else if let Some(path) = holding_worktree(repo, name) {
+        RowKind::Worktree(path.to_path_buf())
+    } else {
+        RowKind::Local
     }
 }
 
@@ -227,20 +384,34 @@ pub(in crate::view) fn count_by_state(
         .count()
 }
 
-/// The checked branches that are still deletable, with the tips measured.
-/// Only a branch not contained in the base skips the containment re-check.
+/// The checked statuses that are still deletable.
+fn checked_deletable<'a>(
+    app: &'a AppState,
+    repo: &'a RepoState,
+    base_refname: &'a str,
+    statuses: &'a [BranchBaseStatus],
+    checked: &'a BTreeSet<String>,
+    allow_unmerged: bool,
+) -> impl Iterator<Item = &'a BranchBaseStatus> + 'a {
+    statuses
+        .iter()
+        .filter(|status| checked.contains(&status.name))
+        .filter(move |status| can_check(app, repo, base_refname, status, allow_unmerged))
+}
+
+/// The checked local branches that are still deletable, with the tips
+/// measured. Only a branch not contained in the base skips the containment
+/// re-check.
 pub(in crate::view) fn deletion_batch(
     app: &AppState,
     repo: &RepoState,
     base_refname: &str,
     statuses: &[BranchBaseStatus],
-    checked: &std::collections::BTreeSet<String>,
+    checked: &BTreeSet<String>,
     allow_unmerged: bool,
 ) -> Vec<MeasuredBranchDeletion> {
-    statuses
-        .iter()
-        .filter(|status| checked.contains(&status.name))
-        .filter(|status| can_check(app, repo, base_refname, status, allow_unmerged))
+    checked_deletable(app, repo, base_refname, statuses, checked, allow_unmerged)
+        .filter(|status| remote_only(repo, &status.name).is_none())
         .map(|status| MeasuredBranchDeletion {
             name: status.name.clone(),
             tip: status.tip.clone(),
@@ -250,7 +421,42 @@ pub(in crate::view) fn deletion_batch(
         .collect()
 }
 
-/// Every contained branch that may be checked for deletion.
+/// A checked remote-only branch, deleted from its remote only while the
+/// remote still has it at the measured tip.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::view) struct RemoteBranchDeletion {
+    pub branch: RemoteOnlyBranch,
+    /// Has commits the base lacks; the user accepted losing them.
+    pub unmerged: bool,
+}
+
+/// The checked remote-only branches that are still deletable. The measured
+/// tip, not the current tracking ref, guards the delete.
+pub(in crate::view) fn remote_deletion_batch(
+    app: &AppState,
+    repo: &RepoState,
+    base_refname: &str,
+    statuses: &[BranchBaseStatus],
+    checked: &BTreeSet<String>,
+    allow_unmerged: bool,
+) -> Vec<RemoteBranchDeletion> {
+    checked_deletable(app, repo, base_refname, statuses, checked, allow_unmerged)
+        .filter_map(|status| {
+            let branch = remote_only(repo, &status.name)?;
+            Some(RemoteBranchDeletion {
+                branch: RemoteOnlyBranch {
+                    tip: status.tip.clone(),
+                    ..branch
+                },
+                unmerged: !status.state().is_contained(),
+            })
+        })
+        .collect()
+}
+
+/// Every contained local branch that may be checked for deletion. Remote
+/// rows are left out: deleting from a shared remote is always picked one by
+/// one or by group, never swept up by the one-click cleanup.
 pub(in crate::view) fn deletable_names(
     app: &AppState,
     repo: &RepoState,
@@ -260,6 +466,7 @@ pub(in crate::view) fn deletable_names(
     statuses
         .iter()
         .filter(|status| can_check(app, repo, base_refname, status, false))
+        .filter(|status| remote_only(repo, &status.name).is_none())
         .map(|status| status.name.clone())
         .collect()
 }

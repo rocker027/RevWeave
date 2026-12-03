@@ -1,5 +1,6 @@
-//! Branch status: every local branch measured against a chosen base, with
-//! bulk deletion of the ones the base already contains.
+//! Branch status: every local branch, and every remote branch no local branch
+//! stands for, measured against a chosen base, with bulk deletion of the
+//! ones the base already contains.
 
 use super::WorktreeFinishView;
 use gitcomet_core::branch_status::BranchBaseState;
@@ -11,6 +12,7 @@ use std::collections::BTreeSet;
 mod commits;
 mod confirm;
 mod inspector;
+mod kind_icon;
 pub(in crate::view) mod model;
 mod panel;
 mod row_menu;
@@ -90,8 +92,8 @@ pub(in crate::view) fn sync(this: &mut WorktreeFinishView, repo_id: RepoId, cx: 
     let base = current_base(this, repo_id);
     let request = match base {
         Some(model::BaseChoice::Ready(base)) => {
-            let tips = model::local_tips(repo);
-            Some((model::request_key(&base, &tips), base, tips))
+            let tips = model::measured_tips(repo);
+            Some((model::request_key(repo, &base, &tips), base, tips))
         }
         _ => None,
     };
@@ -352,7 +354,8 @@ pub(in crate::view) fn set_allow_unmerged(
 
 /// Sends the checked branches with the tips they were measured at; the
 /// backend refuses any that changed since. Without `remove_worktrees`, a
-/// branch held by a worktree is left out: Git cannot delete it.
+/// branch held by a worktree is left out: Git cannot delete it. Remote-only
+/// branches go out as one guarded push per remote.
 pub(in crate::view) fn delete_checked(
     this: &mut WorktreeFinishView,
     repo_id: RepoId,
@@ -368,14 +371,36 @@ pub(in crate::view) fn delete_checked(
         draft.checked.clear();
         draft.confirm_open = false;
     }
-    if batch.branches.is_empty() {
-        return;
+    for msg in deletion_messages(repo_id, batch) {
+        this.store.dispatch(msg);
     }
-    this.store.dispatch(Msg::DeleteBranchesContainedIn {
-        repo_id,
-        base_ref: batch.base_ref,
-        branches: batch.branches,
-    });
+}
+
+fn deletion_messages(repo_id: RepoId, batch: rows::Batch) -> Vec<Msg> {
+    let mut messages = Vec::new();
+    if !batch.branches.is_empty() {
+        messages.push(Msg::DeleteBranchesContainedIn {
+            repo_id,
+            base_ref: batch.base_ref,
+            branches: batch.branches,
+        });
+    }
+    let mut by_remote: std::collections::BTreeMap<String, (Vec<String>, Vec<_>)> =
+        std::collections::BTreeMap::new();
+    for deletion in batch.remote {
+        let (branches, tips) = by_remote.entry(deletion.branch.remote).or_default();
+        branches.push(deletion.branch.branch);
+        tips.push(deletion.branch.tip);
+    }
+    for (remote, (branches, tips)) in by_remote {
+        messages.push(Msg::DeleteRemoteBranches {
+            repo_id,
+            remote,
+            branches,
+            expected_tips: Some(tips),
+        });
+    }
+    messages
 }
 
 #[cfg(test)]
@@ -393,6 +418,87 @@ mod tests {
         draft.reconcile_selection(Some(2));
         assert!(draft.checked.is_empty());
         assert!(!draft.confirm_open);
+    }
+
+    fn remote_deletion(remote: &str, branch: &str, fill: char) -> model::RemoteBranchDeletion {
+        model::RemoteBranchDeletion {
+            branch: model::RemoteOnlyBranch {
+                label: format!("{remote}/{branch}"),
+                remote: remote.into(),
+                branch: branch.into(),
+                tip: gitcomet_core::domain::CommitId(fill.to_string().repeat(40).into()),
+            },
+            unmerged: false,
+        }
+    }
+
+    #[test]
+    fn remote_deletions_go_out_as_one_guarded_push_per_remote() {
+        let batch = rows::Batch {
+            base_ref: "refs/remotes/origin/main".into(),
+            branches: Vec::new(),
+            remote: vec![
+                remote_deletion("origin", "a", 'a'),
+                remote_deletion("fork", "x", 'x'),
+                remote_deletion("origin", "b", 'b'),
+            ],
+        };
+
+        let messages = deletion_messages(RepoId(1), batch);
+
+        let pushes: Vec<(String, Vec<String>, Vec<String>)> = messages
+            .into_iter()
+            .map(|msg| match msg {
+                Msg::DeleteRemoteBranches {
+                    remote,
+                    branches,
+                    expected_tips: Some(tips),
+                    ..
+                } => (
+                    remote,
+                    branches,
+                    tips.iter()
+                        .map(|tip| tip.as_ref()[..1].to_owned())
+                        .collect(),
+                ),
+                other => panic!("expected a guarded remote delete, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            pushes,
+            [
+                ("fork".into(), vec!["x".into()], vec!["x".into()]),
+                (
+                    "origin".into(),
+                    vec!["a".into(), "b".into()],
+                    vec!["a".into(), "b".into()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mixed_batch_deletes_local_branches_and_still_reaches_the_remote() {
+        let batch = rows::Batch {
+            base_ref: "refs/remotes/origin/main".into(),
+            branches: vec![gitcomet_core::branch_status::MeasuredBranchDeletion {
+                name: "old".into(),
+                tip: gitcomet_core::domain::CommitId("c".repeat(40).into()),
+                allow_unmerged: false,
+                worktree: None,
+            }],
+            remote: vec![remote_deletion("origin", "gone", 'd')],
+        };
+
+        let messages = deletion_messages(RepoId(1), batch);
+
+        assert!(matches!(
+            messages.as_slice(),
+            [
+                Msg::DeleteBranchesContainedIn { .. },
+                Msg::DeleteRemoteBranches { .. }
+            ]
+        ));
     }
 
     #[test]

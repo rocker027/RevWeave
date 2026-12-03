@@ -571,6 +571,7 @@ pub(super) fn delete_remote_branches(
     repo_id: RepoId,
     remote: String,
     branches: Vec<String>,
+    expected_tips: Option<Vec<gitcomet_core::domain::CommitId>>,
 ) -> Vec<Effect> {
     bump_in_flight(repos, state, repo_id, InFlightKind::Push);
     vec![Effect::RepoCommand(
@@ -578,6 +579,7 @@ pub(super) fn delete_remote_branches(
             repo_id,
             remote,
             branches,
+            expected_tips,
             auth: None,
         },
     )]

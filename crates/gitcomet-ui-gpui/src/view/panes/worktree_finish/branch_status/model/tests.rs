@@ -119,7 +119,7 @@ fn a_measurement_is_stale_once_any_branch_or_the_base_moves() {
         &base,
         vec![status("old", 'c', 0, 3), status("topic", 'd', 1, 0)],
     );
-    let tips = local_tips(&repo);
+    let tips = measured_tips(&repo);
 
     assert!(measurement_is_current(&repo, &base, &tips).is_some());
 
@@ -445,3 +445,5 @@ fn finishable_worktree_allows_ahead_or_diverged_worktree_unless_base_or_finishin
         None
     );
 }
+
+mod remote;

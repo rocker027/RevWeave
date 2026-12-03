@@ -666,6 +666,7 @@ fn summarize_command_failure_covers_error_labels() {
             RepoCommandKind::DeleteRemoteBranches {
                 remote: "origin".into(),
                 branches: vec!["feat/a".into(), "feat/b".into()],
+                expected_tips: None,
             },
             "Delete remote branches",
         ),

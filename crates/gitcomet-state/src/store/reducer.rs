@@ -2524,11 +2524,19 @@ fn reduce_inner(
             repo_id,
             remote,
             branches,
+            expected_tips,
         } => {
             if branches.is_empty() {
                 return Vec::new();
             }
-            actions_emit_effects::delete_remote_branches(repos, state, repo_id, remote, branches)
+            actions_emit_effects::delete_remote_branches(
+                repos,
+                state,
+                repo_id,
+                remote,
+                branches,
+                expected_tips,
+            )
         }
         Msg::Reset {
             repo_id,

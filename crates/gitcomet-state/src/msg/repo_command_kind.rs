@@ -107,6 +107,8 @@ pub enum RepoCommandKind {
     DeleteRemoteBranches {
         remote: String,
         branches: Vec<String>,
+        /// Kept on the command so an authentication retry stays guarded.
+        expected_tips: Option<Vec<CommitId>>,
     },
     Reset {
         mode: ResetMode,

@@ -2138,6 +2138,19 @@ pub trait GitRepository: Send + Sync {
         Ok(last)
     }
 
+    /// Delete several branches on one remote, each only while the remote still
+    /// has it at the paired commit (`--force-with-lease`). A branch that moved
+    /// is rejected and kept; the rest of the batch is still deleted.
+    fn delete_remote_branches_at_tips_with_output(
+        &self,
+        _remote: &str,
+        _branches: &[(String, CommitId)],
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "guarded remote branch deletion is not implemented for this backend",
+        )))
+    }
+
     fn pull_branch_with_output(&self, _remote: &str, _branch: &str) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "pulling a specific remote branch is not implemented for this backend",

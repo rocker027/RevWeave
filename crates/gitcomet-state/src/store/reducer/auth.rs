@@ -404,10 +404,15 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
             remote,
             branch,
         },
-        RepoCommandKind::DeleteRemoteBranches { remote, branches } => Msg::DeleteRemoteBranches {
+        RepoCommandKind::DeleteRemoteBranches {
+            remote,
+            branches,
+            expected_tips,
+        } => Msg::DeleteRemoteBranches {
             repo_id,
             remote,
             branches,
+            expected_tips,
         },
         RepoCommandKind::Reset { mode, target } => Msg::Reset {
             repo_id,

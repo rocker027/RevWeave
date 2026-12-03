@@ -522,7 +522,7 @@ fn footer(
     let theme = this.theme;
     let language = Language::current(cx);
     let batch = measured.and_then(|_| rows::current_batch(this, repo_id));
-    let count = batch.as_ref().map_or(0, |batch| batch.branches.len());
+    let count = batch.as_ref().map_or(0, rows::Batch::total);
     let confirm_open = this
         .branch_status
         .as_ref()
@@ -719,8 +719,8 @@ fn clean_contained_button(
             theme,
             language
                 .text(
-                    "Check every branch that is the same as or fully contained in the base, then open the confirmation card.",
-                    "勾選所有「與基準相同」「已完全併入」且可刪除的分支，並直接開啟確認卡。",
+                    "Check every local branch that is the same as or fully contained in the base, then open the confirmation card. Remote-only branches are never included; check them yourself.",
+                    "勾選所有「與基準相同」「已完全併入」且可刪除的本機分支，並直接開啟確認卡。僅遠端的分支不會納入，需要自行勾選。",
                 )
                 .into(),
         )

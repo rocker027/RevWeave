@@ -1,12 +1,12 @@
-//! The deletion confirmation: what will be lost, and whether worktrees that
-//! hold checked branches are removed with them.
+//! The deletion confirmation: what will be lost, which branches leave the
+//! shared remote, and whether worktrees that hold checked branches are
+//! removed with them.
 
 use super::WorktreeFinishView;
 use super::model::{self, BaseChoice};
 use super::rows::Batch;
 use crate::localization::Language;
 use crate::view::*;
-use gitcomet_core::branch_status::MeasuredBranchDeletion;
 
 pub(super) fn confirmation(
     this: &WorktreeFinishView,
@@ -37,18 +37,73 @@ pub(super) fn confirmation(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(question(this, repo_id, language, batch)),
         )
+        .children(remote_warning(theme, language, batch))
         .children(unmerged_warning(this, repo_id, language, batch))
         .children(worktree_question(theme, language, batch))
         .child(
             div()
                 .text_size(theme.ui_text(11.0))
                 .text_color(theme.colors.foreground.secondary)
-                .child(language.text(
-                    "Each branch is checked again first: it must still be at the measured commit, and a contained branch must still be in the base. Branches that changed are skipped. Remote branches are not touched.",
-                    "刪除前會逐筆重新核對：分支仍在檢視時的提交，已併入的分支也仍在基準內。有變動的分支會跳過。遠端分支不受影響。",
-                )),
+                .child(recheck_note(language, batch)),
         )
-        .child(buttons(this, repo_id, language, batch.branches.len(), held, cx))
+        .child(buttons(this, repo_id, language, batch.total(), held, cx))
+}
+
+/// What is checked again right before deleting, for the kinds in the batch.
+fn recheck_note(language: Language, batch: &Batch) -> &'static str {
+    match (batch.branches.is_empty(), batch.remote.is_empty()) {
+        (false, true) => language.text(
+            "Each branch is checked again first: it must still be at the measured commit, and a contained branch must still be in the base. Branches that changed are skipped. Their remote branches are not touched.",
+            "刪除前會逐筆重新核對：分支仍在檢視時的提交，已併入的分支也仍在基準內。有變動的分支會跳過。這些分支在遠端的同名分支不受影響。",
+        ),
+        (true, false) => language.text(
+            "A remote branch is deleted only while the remote still has it at the measured commit. One someone pushed to since the last fetch is kept; the push then reports a failure, but the other branches are still deleted.",
+            "遠端分支只會在遠端仍停在檢視時的提交才刪除。上次拉取後有人推送過的分支會保留，此時推送會回報失敗，但其他分支仍會刪除。",
+        ),
+        _ => language.text(
+            "Each local branch is checked again first: it must still be at the measured commit, and a contained branch must still be in the base; one that changed is skipped. A remote branch is deleted only while the remote still has it at the measured commit. One someone pushed to since the last fetch is kept; the push then reports a failure, but the other branches are still deleted.",
+            "本機分支刪除前會逐筆重新核對：仍在檢視時的提交，已併入的分支也仍在基準內，有變動就跳過。遠端分支只會在遠端仍停在檢視時的提交才刪除。上次拉取後有人推送過的分支會保留，此時推送會回報失敗，但其他分支仍會刪除。",
+        ),
+    }
+}
+
+/// Deleting from the remote removes the branch for every collaborator, and
+/// nothing local keeps its commits once the tracking ref is pruned.
+fn remote_warning(theme: AppTheme, language: Language, batch: &Batch) -> Option<gpui::Div> {
+    if batch.remote.is_empty() {
+        return None;
+    }
+    let labels: Vec<String> = batch
+        .remote
+        .iter()
+        .map(|deletion| deletion.branch.label.clone())
+        .collect();
+    let header = match language {
+        Language::English => format!(
+            "{} branch(es) will be deleted from the remote with git push --delete. Everyone using that remote loses them, and this cannot be undone locally:",
+            labels.len()
+        ),
+        Language::TraditionalChinese => format!(
+            "其中 {} 個分支會用 git push --delete 從遠端刪除。所有使用該遠端的人都會失去這些分支，且無法從本機復原：",
+            labels.len()
+        ),
+    };
+    Some(
+        div()
+            .debug_selector(|| "branch_status_confirm_remote".to_string())
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_2()
+            .rounded(px(theme.radii.row))
+            .bg(theme.colors.status.danger.background)
+            .border_1()
+            .border_color(theme.colors.status.danger.border)
+            .text_size(theme.ui_text(11.5))
+            .text_color(theme.colors.status.danger.foreground)
+            .child(header)
+            .child(gitcomet_state::name_summary::elide_names(&labels, "、")),
+    )
 }
 
 fn question(
@@ -61,20 +116,38 @@ fn question(
         .branches
         .iter()
         .map(|branch| branch.name.clone())
+        .chain(
+            batch
+                .remote
+                .iter()
+                .map(|deletion| deletion.branch.label.clone()),
+        )
         .collect();
-    let count = names.len();
     let list = gitcomet_state::name_summary::elide_names(&names, ", ");
     let base = match super::current_base(this, repo_id) {
         Some(BaseChoice::Ready(base)) => base.label,
         _ => String::new(),
     };
-    match language {
-        Language::English => {
-            format!("Delete {count} local branch(es) measured against {base}: {list}?")
+    let (local, remote) = (batch.branches.len(), batch.remote.len());
+    match (language, local, remote) {
+        (Language::English, _, 0) => {
+            format!("Delete {local} local branch(es) measured against {base}: {list}?")
         }
-        Language::TraditionalChinese => {
-            format!("要刪除 {count} 個以 {base} 為基準比對的本機分支嗎？{list}")
+        (Language::English, 0, _) => {
+            format!("Delete {remote} remote branch(es) measured against {base}: {list}?")
         }
+        (Language::English, _, _) => format!(
+            "Delete {local} local and {remote} remote branch(es) measured against {base}: {list}?"
+        ),
+        (Language::TraditionalChinese, _, 0) => {
+            format!("要刪除 {local} 個以 {base} 為基準比對的本機分支嗎？{list}")
+        }
+        (Language::TraditionalChinese, 0, _) => {
+            format!("要從遠端刪除 {remote} 個以 {base} 為基準比對的分支嗎？{list}")
+        }
+        (Language::TraditionalChinese, _, _) => format!(
+            "要刪除 {local} 個本機分支，並從遠端刪除 {remote} 個分支嗎？兩者都以 {base} 為基準比對。{list}"
+        ),
     }
 }
 
@@ -88,17 +161,26 @@ fn unmerged_warning(
 ) -> Option<gpui::Div> {
     let repo = model::repo_by_id(&this.state, repo_id)?;
     let measured = super::rows::measured(this, repo_id)?;
-    let lines: Vec<String> = batch
+    let unmerged_names = batch
         .branches
         .iter()
         .filter(|branch| branch.allow_unmerged)
-        .map(|branch| {
+        .map(|branch| branch.name.as_str())
+        .chain(
+            batch
+                .remote
+                .iter()
+                .filter(|deletion| deletion.unmerged)
+                .map(|deletion| deletion.branch.label.as_str()),
+        );
+    let lines: Vec<String> = unmerged_names
+        .map(|name| {
             let ahead = measured
                 .statuses
                 .iter()
-                .find(|status| status.name == branch.name)
+                .find(|status| status.name == name)
                 .map_or(0, |status| status.ahead);
-            unmerged_line(language, branch, ahead, model::unpushed(repo, &branch.name))
+            unmerged_line(language, name, ahead, model::unpushed(repo, name))
         })
         .collect();
     if lines.is_empty() {
@@ -133,18 +215,13 @@ fn unmerged_warning(
     )
 }
 
-fn unmerged_line(
-    language: Language,
-    branch: &MeasuredBranchDeletion,
-    ahead: usize,
-    unpushed: usize,
-) -> String {
+fn unmerged_line(language: Language, name: &str, ahead: usize, unpushed: usize) -> String {
     match (language, unpushed) {
-        (Language::English, 0) => format!("{} (+{ahead})", branch.name),
-        (Language::English, _) => format!("{} (+{ahead}, {unpushed} unpushed)", branch.name),
-        (Language::TraditionalChinese, 0) => format!("{}（+{ahead}）", branch.name),
+        (Language::English, 0) => format!("{name} (+{ahead})"),
+        (Language::English, _) => format!("{name} (+{ahead}, {unpushed} unpushed)"),
+        (Language::TraditionalChinese, 0) => format!("{name}（+{ahead}）"),
         (Language::TraditionalChinese, _) => {
-            format!("{}（+{ahead}，未推送 {unpushed}）", branch.name)
+            format!("{name}（+{ahead}，未推送 {unpushed}）")
         }
     }
 }

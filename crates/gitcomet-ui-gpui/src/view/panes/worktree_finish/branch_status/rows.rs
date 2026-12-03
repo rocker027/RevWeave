@@ -19,13 +19,20 @@ pub(super) fn measured(this: &WorktreeFinishView, repo_id: RepoId) -> Option<Mea
         return None;
     };
     let repo = model::repo_by_id(&this.state, repo_id)?;
-    let statuses = model::measurement_is_current(repo, &base, &model::local_tips(repo))?;
+    let statuses = model::measurement_is_current(repo, &base, &model::measured_tips(repo))?;
     Some(Measured { base, statuses })
 }
 
 pub(super) struct Batch {
     pub base_ref: String,
     pub branches: Vec<MeasuredBranchDeletion>,
+    pub remote: Vec<model::RemoteBranchDeletion>,
+}
+
+impl Batch {
+    pub fn total(&self) -> usize {
+        self.branches.len() + self.remote.len()
+    }
 }
 
 pub(super) fn allow_unmerged(this: &WorktreeFinishView) -> bool {
@@ -46,9 +53,18 @@ pub(super) fn current_batch(this: &WorktreeFinishView, repo_id: RepoId) -> Optio
         &draft.checked,
         draft.allow_unmerged,
     );
+    let remote = model::remote_deletion_batch(
+        &this.state,
+        repo,
+        &measured.base.refname,
+        &measured.statuses,
+        &draft.checked,
+        draft.allow_unmerged,
+    );
     Some(Batch {
         base_ref: measured.base.refname,
         branches,
+        remote,
     })
 }
 
@@ -525,6 +541,7 @@ fn row(
     line = line.child(row_leading_slot(
         this, &name, is_checked, checkable, lock, cx,
     ));
+    line = line.children(repo.map(|repo| super::kind_icon::icon(theme, language, repo, &name, cx)));
     line = line.child(
         div()
             .flex_1()
@@ -555,10 +572,9 @@ fn append_row_tags(
     status: &BranchBaseStatus,
     lock: Option<RowLock>,
 ) -> gpui::Stateful<gpui::Div> {
+    // A worktree holding the branch is shown by the kind icon, not a tag.
     if let Some(lock) = lock {
         line = line.child(tag(theme, lock_label(language, lock)));
-    } else if repo.is_some_and(|repo| model::holding_worktree(repo, &status.name).is_some()) {
-        line = line.child(tag(theme, language.text("Worktree", "工作樹")));
     }
     let unpushed = repo.map_or(0, |repo| model::unpushed(repo, &status.name));
     if unpushed > 0 {

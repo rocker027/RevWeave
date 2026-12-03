@@ -827,6 +827,10 @@ fn submit_auth_prompt_stages_credentials_for_a_batch_remote_branch_delete() {
             command: RepoCommandKind::DeleteRemoteBranches {
                 remote: "origin".to_string(),
                 branches: vec!["feat/a".to_string(), "feat/b".to_string()],
+                expected_tips: Some(vec![
+                    CommitId("a".repeat(40).into()),
+                    CommitId("b".repeat(40).into()),
+                ]),
             },
         },
     });
@@ -842,15 +846,20 @@ fn submit_auth_prompt_stages_credentials_for_a_batch_remote_branch_delete() {
         },
     );
 
-    assert!(matches!(
-        effects.as_slice(),
-        [Effect::RepoCommand(RepoCommandEffect::DeleteRemoteBranches {
-            repo_id: RepoId(1),
-            remote,
-            branches,
-            ..
-        })] if remote == "origin" && branches.len() == 2
-    ));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::RepoCommand(RepoCommandEffect::DeleteRemoteBranches {
+                repo_id: RepoId(1),
+                remote,
+                branches,
+                expected_tips: Some(tips),
+                ..
+            })] if remote == "origin" && branches.len() == 2
+                && tips[0].as_ref() == "a".repeat(40) && tips[1].as_ref() == "b".repeat(40)
+        ),
+        "an authentication retry must keep every branch's lease"
+    );
 
     let staged = effects[0]
         .git_auth()
