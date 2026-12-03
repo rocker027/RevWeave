@@ -142,6 +142,9 @@ fn action_group(
         | ContextMenuAction::OpenInteractiveCherryPickSetup { .. }
         | ContextMenuAction::LoadInteractiveRebaseSetup { .. }
         | ContextMenuAction::MergeRef { .. } => None,
+        // Copying the titles of a multi-selection stays beside Copy SHA; a
+        // single title waits in the copy group.
+        ContextMenuAction::CopyCommitTitles { commit_ids, .. } if commit_ids.len() > 1 => None,
         ContextMenuAction::CopyText { .. }
         | ContextMenuAction::CopyCommitTitles { .. }
         | ContextMenuAction::MarkForComparison { .. }

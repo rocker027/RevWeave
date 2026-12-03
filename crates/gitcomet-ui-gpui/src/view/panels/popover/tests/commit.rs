@@ -581,8 +581,10 @@ fn commit_menu_copies_titles_in_history_order_including_uncached_commits(
             vcx.update(|window, app| {
                 let host = view.read(app).popover_host.clone();
                 host.update(app, |host, cx| {
-                    host.expanded_history_action_group =
-                        Some((None, HistoryActionGroup::CopyCompare));
+                    // A multi-selection's entry is on the first level, with the
+                    // copy group left collapsed.
+                    host.expanded_history_action_group = (label != "Copy selected commit titles")
+                        .then_some((None, HistoryActionGroup::CopyCompare));
                     let model = host
                         .context_menu_model(
                             &PopoverKind::CommitMenu {
