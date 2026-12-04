@@ -61,9 +61,12 @@ pub(in crate::view) fn button(
                 language.text("Fast-forward to", "快轉到"),
                 base.label
             );
+            let tooltip: SharedString = label.clone().into();
             Some(
                 components::Button::new("branch_status_fast_forward", label)
                     .style(components::ButtonStyle::Outlined)
+                    // 基準名可能很長，截斷後以提示顯示完整文字。
+                    .truncate_label()
                     .on_click(theme, cx, move |this, _, _, cx| {
                         this.store.dispatch(Msg::Fetch(FetchMsg::Refspecs {
                             repo_id,
@@ -72,6 +75,7 @@ pub(in crate::view) fn button(
                         }));
                         cx.notify();
                     })
+                    .gitcomet_tooltip(theme, tooltip)
                     .debug_selector(|| "branch_status_fast_forward".to_string())
                     .into_any_element(),
             )

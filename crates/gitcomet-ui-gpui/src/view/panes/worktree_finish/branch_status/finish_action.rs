@@ -471,11 +471,15 @@ fn mode_button(
     };
     let row = status.name.clone();
     let offer = offer.clone();
+    let tooltip: SharedString = label.clone().into();
     components::Button::new(id, label)
         .style(components::ButtonStyle::Outlined)
+        // 目標分支名可能很長，截斷後以提示顯示完整文字。
+        .truncate_label()
         .on_click(this.theme, cx, move |this, _, window, cx| {
             start(this, repo_id, &row, &offer, mode, window, cx);
         })
+        .gitcomet_tooltip(this.theme, tooltip)
         .debug_selector(move || id.to_string())
         .into_any_element()
 }
