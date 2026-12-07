@@ -1441,6 +1441,96 @@ fn history_message_after_inline_refs(
     )
 }
 
+/// Content width the row's leading chip needs to show its whole label, plus
+/// the "+N" badge when more refs follow. Picks the lead with the same order
+/// and icons as [`layout_history_ref_chips`], so the branch column can widen
+/// to fit it.
+#[allow(clippy::too_many_arguments)]
+fn history_ref_lead_chip_fit_width(
+    theme: AppTheme,
+    commit_id: &CommitId,
+    tag_names: &[HistoryTextVm],
+    branch_chips: &[HistoryBranchChipVm],
+    worktrees: &[Worktree],
+    base_style: &gpui::TextStyle,
+    xxs_font: Pixels,
+    window: &mut Window,
+) -> Pixels {
+    let checked_out = |chip| history_branch_chip_is_checked_out(chip, worktrees, commit_id);
+    let is_head = |chip: &&HistoryBranchChipVm| {
+        matches!(
+            chip.kind,
+            HistoryBranchChipKind::Branch { is_head: true, .. }
+                | HistoryBranchChipKind::DetachedHead
+        )
+    };
+    let lead_branch = branch_chips.iter().find(is_head).or_else(|| {
+        branch_chips
+            .iter()
+            .find(|chip| !is_head(chip) && checked_out(*chip))
+    });
+    let (text_width, icons) = match (lead_branch, tag_names.first(), branch_chips.first()) {
+        (Some(chip), _, _) => (
+            if is_head(&chip) {
+                history_head_label_width(window, base_style, xxs_font, &chip.text)
+            } else {
+                history_label_width(window, base_style, xxs_font, &chip.text)
+            },
+            history_branch_chip_icons(chip, checked_out(chip)),
+        ),
+        (None, Some(tag), _) => (
+            history_label_width(window, base_style, xxs_font, tag),
+            smallvec::smallvec![HistoryBranchChipIcon::Tag],
+        ),
+        (None, None, Some(chip)) => (
+            history_label_width(window, base_style, xxs_font, &chip.text),
+            history_branch_chip_icons(chip, false),
+        ),
+        (None, None, None) => return px(0.0),
+    };
+    let scaled_px = ui_scale::scaler(ui_scale::UiScale::from_window(window));
+    let chip_pad_x = scaled_px(theme.metrics.ramp(
+        HISTORY_TAG_CHIP_PADDING_X_PX,
+        HISTORY_TAG_CHIP_COMFORTABLE_PADDING_X_PX,
+    ));
+    let icons_width = history_branch_chip_icon_width(
+        &icons,
+        scaled_px(HISTORY_BRANCH_CHIP_ICON_PX),
+        scaled_px(HISTORY_BRANCH_CHIP_COMBINED_ICON_PX),
+        scaled_px(HISTORY_BRANCH_CHIP_TEXT_ICON_GAP_PX),
+        scaled_px(HISTORY_BRANCH_CHIP_ICON_GAP_PX),
+    );
+    let total = tag_names.len() + branch_chips.len();
+    let overflow = if total > 1 {
+        let probe: SharedString = format!("+{}", total - 1).into();
+        history_label_width(window, base_style, xxs_font, &HistoryTextVm::new(probe))
+            + chip_pad_x * 2.0
+            + scaled_px(HISTORY_TAG_CHIP_GAP_PX)
+    } else {
+        px(0.0)
+    };
+    text_width + icons_width + chip_pad_x * 2.0 + overflow
+}
+
+fn history_label_width(
+    window: &mut Window,
+    base_style: &gpui::TextStyle,
+    font_size: Pixels,
+    text: &HistoryTextVm,
+) -> Pixels {
+    shape_truncated_line_cached(
+        window,
+        base_style,
+        font_size,
+        text.shared(),
+        text.text_hash(),
+        px(100_000.0),
+        gpui::rgba(0x00000000),
+        None,
+    )
+    .width
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_history_ref_chips(
     theme: AppTheme,
@@ -2469,6 +2559,30 @@ pub(super) fn history_commit_row_canvas(
                         );
                     },
                 );
+            }
+
+            // The branch column fits the longest leading chip it has painted;
+            // report this row's need so the view can widen the column.
+            if branch_names == HistoryBranchNamesMode::SeparateColumn
+                && (!branch_chips.is_empty() || !tag_names.is_empty())
+            {
+                let lead = history_ref_lead_chip_fit_width(
+                    theme,
+                    &commit_id,
+                    &tag_names,
+                    &branch_chips,
+                    branch_worktrees.as_deref().map_or(&[], Vec::as_slice),
+                    &base_style,
+                    xxs_font,
+                    window,
+                );
+                let needed =
+                    lead + cell_pad_x * 2.0 + if show_graph { scaled_px(12.0) } else { px(0.0) };
+                if needed > col_branch {
+                    view.update(cx, |history, cx| {
+                        history.note_history_ref_fit_width(repo_id, scale, needed, cx);
+                    });
+                }
             }
 
             let refs = layout_history_ref_chips(

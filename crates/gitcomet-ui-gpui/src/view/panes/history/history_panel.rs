@@ -1467,6 +1467,14 @@ impl HistoryView {
                         cx.stop_propagation();
                         crate::press_gesture::claim_press(cx);
                         crate::text_selection_owner::preserve(cx);
+                        // A double-click on the branch handle hands the width
+                        // back to the names it shows.
+                        if handle == HistoryColResizeHandle::Branch && e.click_count == 2 {
+                            this.reset_history_ref_column_to_auto();
+                            this.history_col_resize = None;
+                            cx.notify();
+                            return;
+                        }
                         let available_width = this.history_content_width;
                         let drag_layout = super::HistoryColumnDragLayout {
                             show_graph: this.history_show_graph,
@@ -1505,6 +1513,14 @@ impl HistoryView {
                             available_width,
                             this.ui_scale_percent,
                         );
+                        // A drag of the branch handle takes the width over from
+                        // the fit; the drag started from the fitted width.
+                        if state.handle == HistoryColResizeHandle::Branch
+                            && !this.history_col_branch_manual
+                        {
+                            this.history_col_branch_manual = true;
+                            this.history_col_branch = state.start_width;
+                        }
                         let width = this.history_column_width_mut(state.handle);
                         let changed = *width != next;
                         if changed {

@@ -627,6 +627,12 @@ pub(in super::super) struct HistoryView {
     history_col_date_design: f32,
     history_col_sha_design: f32,
     pub(in super::super) history_col_branch: Pixels,
+    /// Whether a drag of the branch column's handle set its width. Until then
+    /// (and again after a double-click on the handle) the column fits the
+    /// longest leading chip painted for the repo.
+    pub(in super::super) history_col_branch_manual: bool,
+    /// Widest leading-chip column painted for `.0` at UI scale `.1`.
+    history_ref_fit: Option<(RepoId, u32, Pixels)>,
     pub(in super::super) history_col_graph: Pixels,
     pub(in super::super) history_col_author: Pixels,
     pub(in super::super) history_col_date: Pixels,
@@ -1079,6 +1085,8 @@ impl HistoryView {
             history_col_date_design: default_design_widths.date,
             history_col_sha_design: default_design_widths.sha,
             history_col_branch: default_widths.branch,
+            history_col_branch_manual: false,
+            history_ref_fit: None,
             history_col_graph: default_widths.graph,
             history_col_author: default_widths.author,
             history_col_date: default_widths.date,
@@ -1521,6 +1529,9 @@ impl HistoryView {
             self.ui_scale(),
         );
         self.history_col_branch = widths.branch;
+        // Reset widths hand the branch column back to its fit, from this floor.
+        self.history_col_branch_manual = false;
+        self.history_ref_fit = None;
         self.history_col_graph = widths.graph;
         self.history_col_author = widths.author;
         self.history_col_date = widths.date;
@@ -1666,9 +1677,67 @@ impl HistoryView {
 
     pub(in super::super) fn history_ref_column_width(&self) -> Pixels {
         match self.history_branch_names {
-            HistoryBranchNamesMode::SeparateColumn => self.history_col_branch,
+            HistoryBranchNamesMode::SeparateColumn if self.history_col_branch_manual => {
+                self.history_col_branch
+            }
+            HistoryBranchNamesMode::SeparateColumn => self.history_auto_ref_column_width(),
             HistoryBranchNamesMode::Inline => px(0.0),
         }
+    }
+
+    /// The branch column sized to the widest leading chip painted so far,
+    /// within the drag bounds and a third of the table, so the message keeps
+    /// its room. Before any chip reports, the default width.
+    fn history_auto_ref_column_width(&self) -> Pixels {
+        let scale = self.ui_scale();
+        let fit = self.history_ref_fit.and_then(|(repo_id, percent, width)| {
+            (Some(repo_id) == self.active_repo_id() && percent == scale.percent()).then_some(width)
+        });
+        let Some(fit) = fit else {
+            return self.history_col_branch;
+        };
+        let (min, max) = history_column_static_bounds(HistoryColResizeHandle::Branch, scale);
+        // Fit only ever widens past the floor width; it never narrows it.
+        let max = max
+            .min(self.history_content_width / 3.0)
+            .max(min)
+            .max(self.history_col_branch);
+        fit.max(self.history_col_branch).clamp(min, max)
+    }
+
+    /// A painted row whose leading chip needs `width` of branch column. Kept
+    /// as the widest seen for the repo, so the column grows to show names in
+    /// full and does not shrink back while scrolling.
+    pub(in crate::view) fn note_history_ref_fit_width(
+        &mut self,
+        repo_id: RepoId,
+        scale: ui_scale::UiScale,
+        width: Pixels,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.history_col_branch_manual {
+            return;
+        }
+        let percent = scale.percent();
+        let current = self
+            .history_ref_fit
+            .filter(|(id, p, _)| *id == repo_id && *p == percent)
+            .map(|(_, _, width)| width);
+        if current.is_some_and(|current| width <= current + px(0.5)) {
+            return;
+        }
+        self.history_ref_fit = Some((repo_id, percent, width));
+        cx.notify();
+    }
+
+    /// Back to fitting the branch names, as before any drag.
+    pub(in super::super) fn reset_history_ref_column_to_auto(&mut self) {
+        self.history_col_branch_manual = false;
+        self.history_ref_fit = None;
+        // The fit never narrows below this floor; a dragged width must not
+        // linger as one.
+        self.history_col_branch = self.ui_scale().px(HISTORY_COL_BRANCH_PX);
+        self.history_col_branch_design = HISTORY_COL_BRANCH_PX;
     }
 
     pub(in super::super) fn set_history_branch_names(
