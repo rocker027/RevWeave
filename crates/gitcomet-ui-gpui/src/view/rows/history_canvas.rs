@@ -1375,8 +1375,8 @@ fn history_branch_chip_target(chip: &HistoryBranchChipVm) -> Option<HistoryMenuR
     let HistoryBranchChipKind::Branch { targets, .. } = &chip.kind else {
         return None;
     };
-    // A local branch and its remote tracking refs share the local branch label.
-    // The hover list still exposes each remote ref separately.
+    // A local branch and its same-name remote refs share the local branch
+    // label and act as the local branch, here and in the hover list's row.
     targets
         .iter()
         .find(|target| matches!(target, BranchMenuTarget::Local { name } if name == chip.text.as_ref()))

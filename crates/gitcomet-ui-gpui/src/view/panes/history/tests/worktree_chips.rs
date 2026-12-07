@@ -1133,8 +1133,10 @@ fn history_refs_hover_marks_only_the_local_ref_checked_out_in_a_worktree(
             branch("alias", "base"),
             branch("side", "base"),
         ]));
-        repo.remote_branches =
-            Loadable::Ready(Arc::new(vec![remote_branch("origin", "side", "base")]));
+        repo.remote_branches = Loadable::Ready(Arc::new(vec![
+            remote_branch("origin", "side", "base"),
+            remote_branch("origin", "solo", "base"),
+        ]));
         repo.remote_branches_rev = 1;
     });
     cx.update(|_, app| {
@@ -1154,13 +1156,29 @@ fn history_refs_hover_marks_only_the_local_ref_checked_out_in_a_worktree(
     for selector in [
         "history_refs_hover_item_local_branch_side",
         "history_refs_hover_item_local_branch_alias",
-        "history_refs_hover_item_remote_branch_origin_side",
+        // A remote without a local branch keeps its own row.
+        "history_refs_hover_item_remote_branch_origin_solo",
     ] {
         assert!(
             cx.debug_bounds(selector).is_some(),
             "{selector} should be listed"
         );
     }
+    // `origin/side` folds into the local `side` row, as the graph's chip shows
+    // one branch, not two.
+    assert!(
+        cx.debug_bounds("history_refs_hover_item_remote_branch_origin_side")
+            .is_none(),
+        "a remote with a same-name local branch has no row of its own"
+    );
+    assert!(
+        cx.debug_bounds("history_refs_hover_item_local_branch_side_remote")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("history_refs_hover_item_local_branch_alias_remote")
+            .is_none()
+    );
     let badge = cx
         .debug_bounds("history_refs_hover_item_local_branch_side_worktree")
         .expect("the matching local ref names its worktree even when that worktree is dirty");
@@ -1169,7 +1187,7 @@ fn history_refs_hover_marks_only_the_local_ref_checked_out_in_a_worktree(
             .is_none()
     );
     assert!(
-        cx.debug_bounds("history_refs_hover_item_remote_branch_origin_side_worktree")
+        cx.debug_bounds("history_refs_hover_item_remote_branch_origin_solo_worktree")
             .is_none()
     );
     cx.simulate_mouse_move(badge.center(), None, gpui::Modifiers::default());
@@ -1177,6 +1195,10 @@ fn history_refs_hover_marks_only_the_local_ref_checked_out_in_a_worktree(
     let tooltip = crate::view::test_support::tooltip_text(cx, &view)
         .expect("the worktree badge shows its full path");
     assert!(tooltip.contains(worktree_path("linked").to_string_lossy().as_ref()));
+    assert!(
+        tooltip.contains("origin/side"),
+        "the folded row names its remote: {tooltip}"
+    );
 }
 
 /// A clean worktree has no row of its own, so its chip sits on the commit it
