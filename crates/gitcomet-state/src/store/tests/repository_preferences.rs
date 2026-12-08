@@ -372,6 +372,12 @@ fn preferences_sync_across_tabs_and_windows_without_lost_fields_or_clone_leakage
             },
         );
     }
+    // The branch status base chosen in one worktree applies to them all.
+    update(
+        &first,
+        linked_id,
+        RepositoryPreferenceUpdate::BranchStatusBase(Some("refs/remotes/origin/main".into())),
+    );
     let sorts = BTreeMap::from([
         (RepositoryListKind::CommitFiles, RepositoryFileSort::Edits),
         (
@@ -414,6 +420,7 @@ fn preferences_sync_across_tabs_and_windows_without_lost_fields_or_clone_leakage
         show_hidden_files: false,
         show_ignored_files: true,
         history_hidden_remotes: BTreeSet::from(["upstream".into()]),
+        branch_status_base: Some("refs/remotes/origin/main".into()),
     };
     wait_until("all tabs and windows share all preferences", || {
         [

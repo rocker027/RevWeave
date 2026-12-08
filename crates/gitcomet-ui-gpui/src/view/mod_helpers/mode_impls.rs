@@ -759,6 +759,8 @@ pub(crate) enum WorktreePopoverKind {
     FinishQueue {
         run_id: gitcomet_state::model::WorktreeFinishRunId,
     },
+    /// Every local branch measured against a chosen base, in the repository canvas.
+    BranchStatus,
 }
 
 /// What the Add-worktree dialog opens with when another surface starts it. The

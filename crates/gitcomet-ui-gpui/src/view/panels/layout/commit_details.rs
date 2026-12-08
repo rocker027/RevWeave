@@ -208,7 +208,9 @@ impl DetailsPaneView {
                         .flex_1()
                         .h_full()
                         .min_h(px(0.0))
-                        .child(card)
+                        // The message leads, as in GitKraken's details: it is
+                        // what identifies the commit; author, SHA and parents
+                        // describe it.
                         .child(
                             div()
                                 .flex()
@@ -216,9 +218,9 @@ impl DetailsPaneView {
                                 .gap_2()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .pb_2()
                                 .child(message),
                         )
+                        .child(div().pb_2().child(card))
                         .child(self.commit_files_section(repo_id, commit_details_rev, details, cx))
                         .into_any_element()
                 }

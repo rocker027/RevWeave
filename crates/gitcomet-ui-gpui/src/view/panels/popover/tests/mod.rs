@@ -44,6 +44,7 @@ mod author_filter;
 mod bare_mode;
 mod branch;
 mod branch_delete;
+mod branch_status_entry;
 mod browse_history;
 mod cherry_pick;
 mod clone;

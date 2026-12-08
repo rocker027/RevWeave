@@ -2,7 +2,7 @@ use super::porcelain::edit_local_config_strict;
 use super::{GixRepo, oid_to_arc_str};
 use crate::util::{
     bytes_to_text_preserving_utf8, describe_path_list, run_git_capture, run_git_simple,
-    run_git_with_output, validate_ref_like_arg,
+    run_git_with_output, validate_hex_commit_id, validate_ref_like_arg,
 };
 use gitcomet_core::domain::{CommitId, FastForwardContext, Remote, RemoteBranch, Upstream};
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
@@ -2018,6 +2018,34 @@ impl GixRepo {
         remote: &str,
         branches: &[String],
     ) -> Result<CommandOutput> {
+        self.delete_remote_branches_impl(remote, branches, None)
+    }
+
+    /// Like [`Self::delete_remote_branches_with_output_impl`], but each branch
+    /// is deleted only while the remote still has it at the given commit: a
+    /// branch someone pushed to since the last fetch is rejected and kept,
+    /// while the others in the batch are still deleted.
+    pub(super) fn delete_remote_branches_at_tips_with_output_impl(
+        &self,
+        remote: &str,
+        branches: &[(String, CommitId)],
+    ) -> Result<CommandOutput> {
+        for (_, tip) in branches {
+            validate_hex_commit_id(tip)?;
+        }
+        let (names, tips): (Vec<String>, Vec<CommitId>) = branches.iter().cloned().unzip();
+        self.delete_remote_branches_impl(remote, &names, Some(&tips))
+    }
+
+    /// `expected` pairs with `branches` one to one. With it, every refspec
+    /// and lease names the full `refs/heads/` ref, so the lease guards
+    /// exactly the ref the refspec deletes.
+    fn delete_remote_branches_impl(
+        &self,
+        remote: &str,
+        branches: &[String],
+        expected: Option<&[CommitId]>,
+    ) -> Result<CommandOutput> {
         validate_ref_like_arg(remote, "remote name")?;
         for branch in branches {
             validate_ref_like_arg(branch, "branch name")?;
@@ -2028,9 +2056,18 @@ impl GixRepo {
 
         let label = format!("git push --delete {remote} {}", branches.join(" "));
         let mut cmd = self.git_workdir_cmd();
-        cmd.arg("push").arg("--delete").arg("--").arg(remote);
+        cmd.arg("push");
+        if let Some(expected) = expected {
+            for (branch, tip) in branches.iter().zip(expected) {
+                cmd.arg(format!("--force-with-lease=refs/heads/{branch}:{tip}"));
+            }
+        }
+        cmd.arg("--delete").arg("--").arg(remote);
         for branch in branches {
-            cmd.arg(branch);
+            match expected {
+                Some(_) => cmd.arg(format!("refs/heads/{branch}")),
+                None => cmd.arg(branch),
+            };
         }
 
         match run_git_with_output(cmd, &label) {

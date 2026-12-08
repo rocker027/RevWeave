@@ -59,6 +59,8 @@ pub struct SharedRepositoryPreferences {
     pub show_ignored_files: bool,
     /// Remotes whose branches the history graph leaves out.
     pub history_hidden_remotes: BTreeSet<String>,
+    /// Full ref name of the branch status view's base, once the user picks one.
+    pub branch_status_base: Option<String>,
 }
 
 impl Default for SharedRepositoryPreferences {
@@ -71,6 +73,7 @@ impl Default for SharedRepositoryPreferences {
             show_hidden_files: true,
             show_ignored_files: false,
             history_hidden_remotes: BTreeSet::new(),
+            branch_status_base: None,
         }
     }
 }
@@ -101,6 +104,7 @@ pub enum RepositoryPreferenceUpdate {
         remote: String,
         hidden: bool,
     },
+    BranchStatusBase(Option<String>),
 }
 
 impl SharedRepositoryPreferences {
@@ -138,6 +142,9 @@ impl SharedRepositoryPreferences {
                 } else {
                     self.history_hidden_remotes.remove(remote);
                 }
+            }
+            RepositoryPreferenceUpdate::BranchStatusBase(base) => {
+                self.branch_status_base = base.clone();
             }
         }
     }

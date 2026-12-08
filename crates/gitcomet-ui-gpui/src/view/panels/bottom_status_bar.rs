@@ -910,9 +910,15 @@ mod tests {
     fn about_details_name_the_version_and_the_build_time() {
         let version = gitcomet_core::identity::current().version();
         let english = about_details(Language::English);
-        assert!(english.starts_with(&format!("Version {version}\nBuilt ")), "{english}");
+        assert!(
+            english.starts_with(&format!("Version {version}\nBuilt ")),
+            "{english}"
+        );
         let chinese = about_details(Language::TraditionalChinese);
-        assert!(chinese.starts_with(&format!("版本 {version}\n打包時間 ")), "{chinese}");
+        assert!(
+            chinese.starts_with(&format!("版本 {version}\n打包時間 ")),
+            "{chinese}"
+        );
     }
 
     #[test]

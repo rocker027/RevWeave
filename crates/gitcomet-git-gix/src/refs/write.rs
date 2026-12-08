@@ -2,7 +2,7 @@ use super::{RefBackend, Reference, backend, failure};
 use gitcomet_core::services::Result;
 use gix::bstr::ByteSlice as _;
 
-pub(super) fn transaction(
+pub(crate) fn transaction(
     repo: &gix::Repository,
     commands: Vec<u8>,
     message: Option<&str>,

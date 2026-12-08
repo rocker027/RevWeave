@@ -337,11 +337,12 @@ fn graph_remote_panel(
     let Some(context) = overwrite else {
         return dialog.render(theme, cancel_action(theme, language, cx), div(), cx);
     };
+    // 分支名與目標已在上方說明與備註出現，按鈕只放動作，避免被截斷。
     let reset_label = match (language, linked) {
-        (Language::English, false) => format!("Reset {name} to {target}"),
-        (Language::English, true) => format!("Open worktree and reset {name} to {target}"),
-        (Language::TraditionalChinese, false) => format!("將 {name} 重設到 {target}"),
-        (Language::TraditionalChinese, true) => format!("開啟工作樹並將 {name} 重設到 {target}"),
+        (Language::English, false) => "Reset branch",
+        (Language::English, true) => "Open worktree and reset",
+        (Language::TraditionalChinese, false) => "重設分支",
+        (Language::TraditionalChinese, true) => "開啟工作樹並重設",
     };
     dialog
         .note(

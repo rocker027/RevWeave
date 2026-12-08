@@ -670,6 +670,69 @@ fn a_stash_node_in_the_graph_opens_the_stash_menu(cx: &mut gpui::TestAppContext)
     )));
 }
 
+/// With the sidebar collapsed nothing keeps the stash list loaded, yet the
+/// graph still draws stash nodes from the stash reflog. Opening a commit menu
+/// must load the list, or a stash node gets the commit menu.
+#[gpui::test]
+fn commit_menu_loads_the_stash_list_while_the_sidebar_is_collapsed(cx: &mut gpui::TestAppContext) {
+    let (store, events, repo, _workdir) = create_tracking_store("commit-menu-loads-stashes");
+    let repo_id = store
+        .snapshot()
+        .active_repo
+        .expect("active test repository");
+    let stash_id = CommitId("7".repeat(40).into());
+    repo.set_stashes_externally(vec![gitcomet_core::domain::StashEntry {
+        index: 0,
+        id: stash_id.clone(),
+        message: "WIP on main".into(),
+        created_at: None,
+    }]);
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    cx.update(|_window, app| {
+        view.update(app, |this, cx| this.set_sidebar_collapsed(true, cx));
+    });
+    cx.run_until_parked();
+    // A reload drops the cached list; a collapsed sidebar does not ask again.
+    store.dispatch(Msg::ReloadRepo { repo_id });
+    let stashes_unloaded = || {
+        store.snapshot().repos.iter().any(|repo| {
+            repo.id == repo_id
+                && matches!(repo.open, Loadable::Ready(()))
+                && matches!(repo.stashes, Loadable::NotLoaded)
+        })
+    };
+    wait_until(
+        "reload to finish with the stash list unloaded",
+        stashes_unloaded,
+    );
+    cx.run_until_parked();
+    crate::view::test_support::redraw(cx);
+    assert!(
+        stashes_unloaded(),
+        "precondition: the collapsed sidebar must not load the stash list"
+    );
+
+    cx.update(|_window, app| {
+        view.update(app, |this, cx| {
+            crate::view::test_support::sync_store_snapshot(this, cx);
+            this.popover_host.update(cx, |host, _cx| {
+                host.request_lazy_popover_repo_data(&PopoverKind::CommitMenu {
+                    repo_id,
+                    commit_id: stash_id.clone(),
+                    refs: crate::view::CommitMenuRefs::All,
+                });
+            });
+        });
+    });
+
+    wait_until("stash list to load", || {
+        store.snapshot().repos.iter().any(|repo| {
+            repo.id == repo_id && matches!(&repo.stashes, Loadable::Ready(list) if list.len() == 1)
+        })
+    });
+}
+
 #[gpui::test]
 fn selected_stash_prompt_enter_dispatches_only_the_captured_paths(cx: &mut gpui::TestAppContext) {
     let (view, cx, repo) = open_stash_prompt(cx, "selected-stash");

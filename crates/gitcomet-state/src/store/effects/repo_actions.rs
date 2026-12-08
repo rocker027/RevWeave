@@ -9,6 +9,12 @@ use gitcomet_core::services::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod branch_status;
+pub(super) use branch_status::{
+    schedule_delete_branches_contained_in, schedule_load_branch_commits,
+    schedule_load_branch_status,
+};
+
 use super::super::{RepoId, executor::TaskExecutor, worker_channel::StoreWorkerSender};
 use super::util::{
     GitOperationTask, SKIPPING_HOOKS_CONTEXT, message_subject, missing_repo_error, path_context,

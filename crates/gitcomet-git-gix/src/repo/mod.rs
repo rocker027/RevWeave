@@ -57,6 +57,7 @@ pub(crate) mod bare;
 mod bare_lifecycle;
 mod bisect;
 mod blame;
+mod branch_status;
 mod comparison;
 mod config;
 mod conflict_stages;
@@ -1340,6 +1341,57 @@ impl GitRepository for GixRepo {
         self.delete_branch_force_impl(name)
     }
 
+    fn delete_branch_contained_in(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+        base_ref: &str,
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_contained_in_impl(name, expected_tip, base_ref)
+    }
+
+    fn delete_branch_at_tip(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_at_tip_impl(name, expected_tip)
+    }
+
+    fn delete_branch_with_worktree(
+        &self,
+        name: &str,
+        expected_tip: &CommitId,
+        base_ref: Option<&str>,
+        worktree: &Path,
+    ) -> Result<gitcomet_core::branch_status::BranchDeletionOutcome> {
+        let _operation = self.operation_lease()?;
+        self.delete_branch_with_worktree_impl(name, expected_tip, base_ref, worktree)
+    }
+
+    fn branch_unique_commits(
+        &self,
+        base: &CommitId,
+        tip: &CommitId,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<gitcomet_core::branch_status::BranchUniqueCommits> {
+        let _operation = self.operation_lease()?;
+        self.branch_unique_commits_impl(base, tip, limit, cancellation)
+    }
+
+    fn branch_base_statuses(
+        &self,
+        base: &CommitId,
+        branches: &[(String, CommitId)],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::branch_status::BranchBaseStatus>> {
+        let _operation = self.operation_lease()?;
+        self.branch_base_statuses_impl(base, branches, cancellation)
+    }
+
     fn checkout_branch(&self, name: &str) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
@@ -1945,6 +1997,15 @@ impl GitRepository for GixRepo {
     ) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
         self.delete_remote_branches_with_output_impl(remote, branches)
+    }
+
+    fn delete_remote_branches_at_tips_with_output(
+        &self,
+        remote: &str,
+        branches: &[(String, CommitId)],
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.delete_remote_branches_at_tips_with_output_impl(remote, branches)
     }
 
     fn blame_file(&self, path: &Path, rev: Option<&str>) -> Result<Vec<BlameLine>> {

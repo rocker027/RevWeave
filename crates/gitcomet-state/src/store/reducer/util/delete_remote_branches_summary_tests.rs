@@ -6,6 +6,7 @@ fn summary_for(branches: Vec<String>) -> String {
         &RepoCommandKind::DeleteRemoteBranches {
             remote: "origin".into(),
             branches,
+            expected_tips: None,
         },
         &CommandOutput::empty_success("git push --delete"),
         true,

@@ -728,6 +728,9 @@ pub enum Msg {
     LoadRemoteTags {
         repo_id: RepoId,
     },
+    RefreshRemoteBranches {
+        repo_id: RepoId,
+    },
     RefreshBranches {
         repo_id: RepoId,
     },
@@ -967,6 +970,30 @@ pub enum Msg {
         repo_id: RepoId,
         names: Vec<String>,
         force: bool,
+    },
+    /// Deletes each branch from a branch status measurement only while it is
+    /// unchanged and, unless it allows unmerged commits, still contained in
+    /// `base_ref`. A listed worktree is removed (never forced) first.
+    DeleteBranchesContainedIn {
+        repo_id: RepoId,
+        base_ref: String,
+        branches: Vec<gitcomet_core::branch_status::MeasuredBranchDeletion>,
+    },
+    /// Lists the commits `tip` has that `base_tip` lacks, superseding any
+    /// earlier request.
+    LoadBranchCommits {
+        repo_id: RepoId,
+        base_tip: CommitId,
+        tip: CommitId,
+        cancellation: gitcomet_core::services::CancellationToken,
+    },
+    /// Measures `branches` against `base_tip`, superseding any earlier request.
+    LoadBranchStatus {
+        repo_id: RepoId,
+        base_ref: String,
+        base_tip: CommitId,
+        branches: Vec<(String, CommitId)>,
+        cancellation: gitcomet_core::services::CancellationToken,
     },
     CloneRepo {
         url: String,
@@ -1237,6 +1264,10 @@ pub enum Msg {
         repo_id: RepoId,
         remote: String,
         branches: Vec<String>,
+        /// Each branch's commit as last fetched, paired with `branches`. With
+        /// it, a branch is deleted only while the remote still has it there
+        /// (`--force-with-lease`); without it, the delete is unconditional.
+        expected_tips: Option<Vec<CommitId>>,
     },
     Reset {
         repo_id: RepoId,
@@ -1553,6 +1584,17 @@ pub enum InternalMsg {
         mode: gitcomet_core::tag_push::TagPushMode,
         generation: u64,
         result: gitcomet_core::services::Result<gitcomet_core::tag_push::TagPushPreview>,
+    },
+    BranchCommitsLoaded {
+        repo_id: RepoId,
+        generation: u64,
+        result: gitcomet_core::services::Result<gitcomet_core::branch_status::BranchUniqueCommits>,
+    },
+    BranchStatusLoaded {
+        repo_id: RepoId,
+        generation: u64,
+        result:
+            gitcomet_core::services::Result<Vec<gitcomet_core::branch_status::BranchBaseStatus>>,
     },
     GitOperationStarted {
         repo_id: RepoId,

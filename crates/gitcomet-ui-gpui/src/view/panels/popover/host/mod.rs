@@ -1824,6 +1824,15 @@ impl PopoverHost {
         {
             self.store.dispatch(Msg::LoadWorktrees { repo_id });
         }
+        // The graph draws stash nodes from the stash reflog even when the
+        // sidebar's stash list was never loaded (collapsed sidebar or
+        // section). Without the list a stash node falls back to the commit
+        // menu, so load it; the menu repaints on `stashes_rev`.
+        if matches!(kind, PopoverKind::CommitMenu { .. })
+            && matches!(repo.stashes, Loadable::NotLoaded | Loadable::Error(_))
+        {
+            self.store.dispatch(Msg::LoadStashes { repo_id });
+        }
         if matches!(kind, PopoverKind::BranchMenu { .. }) {
             return;
         }
@@ -1903,7 +1912,8 @@ impl PopoverHost {
             kind:
                 RepoPopoverKind::Worktree(
                     finish @ (WorktreePopoverKind::FinishSetup { .. }
-                    | WorktreePopoverKind::FinishQueue { .. }),
+                    | WorktreePopoverKind::FinishQueue { .. }
+                    | WorktreePopoverKind::BranchStatus),
                 ),
         } = &kind
         {

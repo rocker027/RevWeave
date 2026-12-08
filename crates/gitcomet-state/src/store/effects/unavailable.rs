@@ -655,9 +655,30 @@ pub(super) fn send_unavailable_git_effect_result(
         Effect::ForceDeleteBranch { repo_id, .. } => {
             send_repo_action_unavailable(repo_id, RepoActionKind::ForceDeleteBranch, runtime, &send)
         }
-        Effect::DeleteBranches { repo_id, .. } => {
+        Effect::DeleteBranches { repo_id, .. }
+        | Effect::DeleteBranchesContainedIn { repo_id, .. } => {
             send_repo_action_unavailable(repo_id, RepoActionKind::DeleteBranches, runtime, &send)
         }
+        Effect::LoadBranchCommits {
+            repo_id,
+            generation,
+            ..
+        } => send(Msg::Internal(
+            crate::msg::InternalMsg::BranchCommitsLoaded {
+                repo_id,
+                generation,
+                result: Err(git_unavailable_error(runtime)),
+            },
+        )),
+        Effect::LoadBranchStatus {
+            repo_id,
+            generation,
+            ..
+        } => send(Msg::Internal(crate::msg::InternalMsg::BranchStatusLoaded {
+            repo_id,
+            generation,
+            result: Err(git_unavailable_error(runtime)),
+        })),
         Effect::StagePath { repo_id, .. } => {
             send_repo_action_unavailable(repo_id, RepoActionKind::StagePath, runtime, &send)
         }

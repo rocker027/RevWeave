@@ -289,6 +289,7 @@ pub enum RepoCommandEffect {
         repo_id: RepoId,
         remote: String,
         branches: Vec<String>,
+        expected_tips: Option<Vec<CommitId>>,
         auth: Option<StagedGitAuth>,
     },
     Reset {
@@ -856,10 +857,15 @@ impl RepoCommandEffect {
                 repo_id,
                 remote,
                 branches,
+                expected_tips,
                 ..
             } => Some(
-                RepoCommandKind::DeleteRemoteBranches { remote, branches }
-                    .finished(repo_id, Err(error)),
+                RepoCommandKind::DeleteRemoteBranches {
+                    remote,
+                    branches,
+                    expected_tips,
+                }
+                .finished(repo_id, Err(error)),
             ),
             RepoCommandEffect::Reset {
                 repo_id,

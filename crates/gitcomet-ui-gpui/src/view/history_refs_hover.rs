@@ -25,8 +25,64 @@ struct HistoryRefsHoverState {
     commit_id: CommitId,
     source_bounds: Bounds<Pixels>,
     source_pointer_x: Pixels,
-    items: Arc<[HistoryRefListItem]>,
+    items: Arc<[HistoryRefsHoverRow]>,
     worktrees: Option<Arc<Vec<Worktree>>>,
+}
+
+/// One row of the card: a ref, plus the same-name remote refs folded into a
+/// local branch's row, as the graph's chip folds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryRefsHoverRow {
+    item: HistoryRefListItem,
+    /// Full `remote/branch` names, in list order.
+    remotes: Vec<SharedString>,
+}
+
+fn history_ref_item_local_name(item: &HistoryRefListItem) -> Option<&str> {
+    match &item.kind {
+        HistoryRefListItemKind::LocalBranch { name }
+        | HistoryRefListItemKind::AttachedHead { branch: name } => Some(name),
+        _ => None,
+    }
+}
+
+/// Folds each remote ref into the local branch of the same name, so a branch
+/// and its remote read as one branch. A remote without a local branch keeps
+/// its own row. Matches on the remote's branch part, like the graph's chips: a
+/// local branch named `origin/topic` does not absorb `origin/topic`.
+fn history_refs_hover_rows(items: &[HistoryRefListItem]) -> Arc<[HistoryRefsHoverRow]> {
+    let local_names: FxHashSet<&str> = items
+        .iter()
+        .filter_map(history_ref_item_local_name)
+        .collect();
+    items
+        .iter()
+        .filter(|item| {
+            !matches!(&item.kind, HistoryRefListItemKind::RemoteBranch { branch, .. }
+                if local_names.contains(branch.as_str()))
+        })
+        .map(|item| {
+            let remotes = history_ref_item_local_name(item)
+                .map(|local| {
+                    items
+                        .iter()
+                        .filter_map(|other| match &other.kind {
+                            HistoryRefListItemKind::RemoteBranch { name, branch, .. }
+                                if branch == local =>
+                            {
+                                Some(SharedString::from(name.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            HistoryRefsHoverRow {
+                item: item.clone(),
+                remotes,
+            }
+        })
+        .collect()
 }
 
 impl HistoryRefsHoverState {
@@ -128,7 +184,7 @@ impl HistoryRefsHoverHost {
             commit_id,
             source_bounds,
             source_pointer_x: pointer.x,
-            items,
+            items: history_refs_hover_rows(&items),
             worktrees,
         };
 
@@ -299,7 +355,16 @@ impl HistoryRefsHoverHost {
     #[cfg(test)]
     pub(in crate::view) fn pinned_item_text_for_tests(&self) -> Option<SharedString> {
         let ix = self.pinned_item_ix?;
-        Some(self.state.as_ref()?.items.get(ix)?.text.shared().clone())
+        Some(
+            self.state
+                .as_ref()?
+                .items
+                .get(ix)?
+                .item
+                .text
+                .shared()
+                .clone(),
+        )
     }
 
     fn pointer_inside_open_regions(&self, position: Point<Pixels>) -> bool {
@@ -654,16 +719,34 @@ impl Render for HistoryRefsHoverHost {
         );
         let panel_bounds_for_prepaint = Rc::clone(&self.panel_bounds);
 
-        let items = state.items.iter().enumerate().map(|(ix, item)| {
+        let items = state.items.iter().enumerate().map(|(ix, row)| {
+            let item = &row.item;
             let label = item.text.shared().clone();
             let worktree = state.worktree_for_item(item);
-            let tooltip = worktree.map_or_else(
-                || label.clone(),
-                |worktree| {
-                    let worktree_label = language.text("Worktree", "工作樹");
-                    format!("{label}\n{worktree_label}\n{}", worktree.path.display()).into()
-                },
-            );
+            let mut tooltip = label.to_string();
+            for remote in &row.remotes {
+                tooltip.push('\n');
+                tooltip.push_str(remote);
+            }
+            if let Some(worktree) = worktree {
+                let worktree_label = language.text("Worktree", "工作樹");
+                tooltip.push_str(&format!("\n{worktree_label}\n{}", worktree.path.display()));
+            }
+            let tooltip = SharedString::from(tooltip);
+            // A local branch with a same-name remote gets the cloud after its
+            // computer, the pair the graph's chip shows.
+            let remote_badge = (!row.remotes.is_empty()).then(|| {
+                div()
+                    .debug_selector(|| format!("{}_remote", Self::item_debug_selector(item)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(svg_icon(
+                        "icons/cloud.svg",
+                        theme.colors.foreground.secondary,
+                        ui_scale.px(12.0),
+                    ))
+            });
             // Icon only, like GitKraken's list: the branch name keeps the
             // width, and the row's tooltip names the worktree's path.
             let worktree_badge = worktree.map(|_| {
@@ -705,6 +788,7 @@ impl Render for HistoryRefsHoverHost {
                         .selected(pinned, theme.colors.interaction.selected_background),
                 )
                 .child(svg_icon(icon, icon_color, ui_scale.px(12.0)))
+                .children(remote_badge)
                 .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
                 .children(worktree_badge)
                 .gitcomet_tooltip(theme, tooltip)
@@ -877,6 +961,76 @@ mod tests {
             ..state
         };
         assert!(previous_commit.worktree_for_item(&local).is_none());
+    }
+
+    #[test]
+    fn refs_hover_rows_fold_same_name_remotes_into_the_local_branch() {
+        let local = |name: &str| HistoryRefListItem {
+            text: HistoryTextVm::new(name.to_string().into()),
+            kind: HistoryRefListItemKind::LocalBranch {
+                name: name.to_string(),
+            },
+        };
+        let head = |name: &str| HistoryRefListItem {
+            text: HistoryTextVm::new(name.to_string().into()),
+            kind: HistoryRefListItemKind::AttachedHead {
+                branch: name.to_string(),
+            },
+        };
+        let remote = |remote: &str, branch: &str| HistoryRefListItem {
+            text: HistoryTextVm::new(format!("{remote}/{branch}").into()),
+            kind: HistoryRefListItemKind::RemoteBranch {
+                name: format!("{remote}/{branch}"),
+                remote: remote.to_string(),
+                branch: branch.to_string(),
+            },
+        };
+        let tag = HistoryRefListItem {
+            text: HistoryTextVm::new("v1".into()),
+            kind: HistoryRefListItemKind::Tag {
+                name: "v1".to_string(),
+            },
+        };
+        // The reported case: two branches, each with its remote, read as two rows.
+        let items = [
+            head("master"),
+            remote("origin", "master"),
+            remote("origin", "release"),
+            local("release"),
+            // Every same-name remote folds, not only the first.
+            local("topic"),
+            remote("origin", "topic"),
+            remote("peer", "topic"),
+            // A local branch literally named like a remote ref absorbs nothing.
+            local("origin/solo"),
+            remote("origin", "solo"),
+            tag.clone(),
+        ];
+        let rows = history_refs_hover_rows(&items);
+        let summary: Vec<(&str, Vec<&str>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.item.text.as_ref(),
+                    row.remotes.iter().map(|remote| remote.as_ref()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("master", vec!["origin/master"]),
+                ("release", vec!["origin/release"]),
+                ("topic", vec!["origin/topic", "peer/topic"]),
+                ("origin/solo", vec![]),
+                ("origin/solo", vec![]),
+                ("v1", vec![]),
+            ]
+        );
+        assert!(matches!(
+            rows[4].item.kind,
+            HistoryRefListItemKind::RemoteBranch { .. }
+        ));
     }
 
     #[test]

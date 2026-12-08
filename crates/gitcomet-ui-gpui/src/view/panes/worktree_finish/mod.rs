@@ -4,6 +4,7 @@ use crate::view::*;
 use gitcomet_state::model::WorktreeFinishRunId;
 use std::path::PathBuf;
 
+pub(in crate::view) mod branch_status;
 mod queue;
 pub(in crate::view) mod setup;
 
@@ -15,15 +16,19 @@ pub(in crate::view) struct WorktreeFinishView {
     pub(super) theme: AppTheme,
     pub(in crate::view) route: Option<(RepoId, WorktreePopoverKind)>,
     pub(in crate::view) worktree_finish_setup: Option<setup::SetupDraft>,
+    pub(in crate::view) branch_status: Option<branch_status::BranchStatusDraft>,
     worktree_finish_squash_input: Entity<components::TextInput>,
     pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
+    pub(in crate::view) branch_status_filter_input: Entity<components::TextInput>,
+    pub(in crate::view) branch_status_list_scroll: ScrollHandle,
+    pub(in crate::view) branch_status_detail_scroll: ScrollHandle,
     pub(in crate::view) selected_path: Option<PathBuf>,
     agent_poll: Option<queue::AgentPoll>,
     pub(in crate::view) focus: FocusHandle,
     target_picker_focus: FocusHandle,
     focus_return: Option<FocusHandle>,
     window: gpui::AnyWindowHandle,
-    _subscriptions: [gpui::Subscription; 2],
+    _subscriptions: [gpui::Subscription; 3],
 }
 
 impl gpui::EventEmitter<VisibilityChanged> for WorktreeFinishView {}
@@ -61,6 +66,11 @@ impl WorktreeFinishView {
             window,
             cx,
         );
+        let branch_status_filter_input = make_input(
+            language.text("Filter branches… (/)", "篩選分支名稱… (/)"),
+            window,
+            cx,
+        );
         let subscriptions = [
             cx.observe(&model, |this, model, cx| {
                 this.state = model.read(cx).state.clone();
@@ -75,10 +85,20 @@ impl WorktreeFinishView {
                     return;
                 }
                 setup::sync_pending_setup(this, cx);
+                if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
+                    branch_status::sync(this, repo_id, cx);
+                    branch_status::finish_action::sync_pending(this, repo_id, cx);
+                }
                 cx.notify();
             }),
             cx.observe(&filter_input, |this, _, cx| {
-                if this.worktree_finish_setup.is_some() {
+                if this.worktree_finish_setup.is_some() || this.branch_status.is_some() {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&branch_status_filter_input, |this, _, cx| {
+                if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
+                    branch_status::reconcile_selected_branch(this, repo_id, cx);
                     cx.notify();
                 }
             }),
@@ -89,8 +109,12 @@ impl WorktreeFinishView {
             theme,
             route: None,
             worktree_finish_setup: None,
+            branch_status: None,
             worktree_finish_squash_input: squash_input,
             worktree_finish_target_filter_input: filter_input,
+            branch_status_filter_input,
+            branch_status_list_scroll: ScrollHandle::new(),
+            branch_status_detail_scroll: ScrollHandle::new(),
             selected_path: None,
             agent_poll: None,
             focus: cx.focus_handle(),
@@ -125,10 +149,48 @@ impl WorktreeFinishView {
         if !was_open {
             self.focus_return = focus_return;
         }
+        self.show(repo_id, kind, cx);
+        window.focus(&self.focus, cx);
+        if !was_open {
+            cx.emit(VisibilityChanged);
+        }
+        cx.notify();
+    }
+
+    /// Switches an open workspace to another route without a window, for a
+    /// switch made by a model change rather than a click.
+    pub(in crate::view) fn show_in_place(
+        &mut self,
+        repo_id: RepoId,
+        kind: WorktreePopoverKind,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.route.is_none() || self.state.active_repo != Some(repo_id) {
+            return;
+        }
+        self.show(repo_id, kind, cx);
+        // The control that had focus may be gone with the old route.
+        let (handle, focus) = (self.window, self.focus.clone());
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+        });
+        cx.notify();
+    }
+
+    fn show(&mut self, repo_id: RepoId, kind: WorktreePopoverKind, cx: &mut gpui::Context<Self>) {
         self.route = Some((repo_id, kind.clone()));
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
+        if kind == WorktreePopoverKind::BranchStatus {
+            self.branch_status_filter_input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            self.branch_status_list_scroll = ScrollHandle::new();
+            self.branch_status_detail_scroll = ScrollHandle::new();
+            self.branch_status = Some(branch_status::BranchStatusDraft::default());
+            branch_status::sync(self, repo_id, cx);
+        }
         if let WorktreePopoverKind::FinishSetup {
             preselected,
             target,
@@ -137,11 +199,6 @@ impl WorktreeFinishView {
         {
             setup::prepare_setup_draft(self, repo_id, &preselected, target, mode, cx);
         }
-        window.focus(&self.focus, cx);
-        if !was_open {
-            cx.emit(VisibilityChanged);
-        }
-        cx.notify();
     }
 
     fn open_queue(
@@ -152,6 +209,7 @@ impl WorktreeFinishView {
     ) {
         self.route = Some((repo_id, WorktreePopoverKind::FinishQueue { run_id }));
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
         cx.notify();
@@ -162,6 +220,7 @@ impl WorktreeFinishView {
             return;
         }
         self.worktree_finish_setup = None;
+        self.branch_status = None;
         self.selected_path = None;
         self.agent_poll = None;
         if let Some(focus) = self.focus_return.take() {
@@ -179,6 +238,7 @@ impl Render for WorktreeFinishView {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let panel = match self.route.as_ref() {
             Some((id, WorktreePopoverKind::FinishSetup { .. })) => setup::panel(self, *id, cx),
+            Some((id, WorktreePopoverKind::BranchStatus)) => branch_status::panel(self, *id, cx),
             Some((id, WorktreePopoverKind::FinishQueue { run_id })) => {
                 queue::panel(self, *id, *run_id, cx)
             }
@@ -191,6 +251,10 @@ impl Render for WorktreeFinishView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if setup::handle_reorder_key(this, event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if branch_status::handle_key_down(this, event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

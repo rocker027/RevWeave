@@ -12,7 +12,7 @@ pub(crate) use state::{
     RootRef, diff_tree_to_tree, head_tree_id_or_empty, index_or_load_from_head_or_empty,
     operation_state, root_ref, submodule_state, submodules,
 };
-pub(crate) use write::{create, delete, delete_batch, delete_named};
+pub(crate) use write::{create, delete, delete_batch, delete_named, transaction};
 
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::{CancellationToken, Result};

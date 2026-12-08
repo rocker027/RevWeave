@@ -135,6 +135,7 @@ pub(super) fn panel(
                         repo_id,
                         remote: remote.clone(),
                         branches: names.clone(),
+                        expected_tips: None,
                     });
                     this.close_popover(cx);
                 }),

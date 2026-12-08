@@ -11,6 +11,8 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 mod combined_delete;
+mod guarded_batch_delete;
+mod local_fast_forward;
 mod push_delete_refmap;
 mod rejected_push;
 mod scoped_pull;

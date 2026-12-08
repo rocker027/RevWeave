@@ -59,6 +59,26 @@ impl std::fmt::Debug for InternalMsg {
                 .field("generation", generation)
                 .field("result", result)
                 .finish(),
+            InternalMsg::BranchCommitsLoaded {
+                repo_id,
+                generation,
+                result,
+            } => f
+                .debug_struct("BranchCommitsLoaded")
+                .field("repo_id", repo_id)
+                .field("generation", generation)
+                .field("result", result)
+                .finish(),
+            InternalMsg::BranchStatusLoaded {
+                repo_id,
+                generation,
+                result,
+            } => f
+                .debug_struct("BranchStatusLoaded")
+                .field("repo_id", repo_id)
+                .field("generation", generation)
+                .field("result", result)
+                .finish(),
             InternalMsg::GitOperationStarted {
                 repo_id,
                 operation_id,

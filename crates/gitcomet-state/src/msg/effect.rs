@@ -331,6 +331,11 @@ pub enum Effect {
         names: Vec<String>,
         force: bool,
     },
+    DeleteBranchesContainedIn {
+        repo_id: RepoId,
+        base_ref: String,
+        branches: Vec<gitcomet_core::branch_status::MeasuredBranchDeletion>,
+    },
     CloneRepo {
         url: String,
         dest: PathBuf,
@@ -374,6 +379,20 @@ pub enum Effect {
         request: gitcomet_core::tag_push::TagPushRequest,
         cancellation: gitcomet_core::services::CancellationToken,
         generation: u64,
+    },
+    LoadBranchCommits {
+        repo_id: RepoId,
+        base_tip: CommitId,
+        tip: CommitId,
+        generation: u64,
+        cancellation: gitcomet_core::services::CancellationToken,
+    },
+    LoadBranchStatus {
+        repo_id: RepoId,
+        base_tip: CommitId,
+        branches: Vec<(String, CommitId)>,
+        generation: u64,
+        cancellation: gitcomet_core::services::CancellationToken,
     },
 
     LoadInteractiveRebaseSetup {
@@ -480,6 +499,7 @@ impl Effect {
             | Self::DeleteBranch { .. }
             | Self::ForceDeleteBranch { .. }
             | Self::DeleteBranches { .. }
+            | Self::DeleteBranchesContainedIn { .. }
             | Self::CloneRepo { .. }
             | Self::StagePath { .. }
             | Self::StagePaths { .. }
@@ -489,6 +509,8 @@ impl Effect {
             | Self::DiscardWorktreeChangesPaths { .. }
             | Self::Commit { .. }
             | Self::PreviewTagPush { .. }
+            | Self::LoadBranchStatus { .. }
+            | Self::LoadBranchCommits { .. }
             | Self::LoadInteractiveRebaseSetup { .. }
             | Self::LoadInteractiveCherryPickMessages { .. }
             | Self::Stash { .. }

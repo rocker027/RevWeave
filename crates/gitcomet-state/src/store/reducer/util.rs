@@ -1688,7 +1688,9 @@ fn summarize_command(
         RepoCommandKind::DeleteRemoteBranch { remote, branch } => {
             format!("Remote branch {remote}/{branch}: Deleted")
         }
-        RepoCommandKind::DeleteRemoteBranches { remote, branches } => {
+        RepoCommandKind::DeleteRemoteBranches {
+            remote, branches, ..
+        } => {
             let noun = crate::name_summary::branch_noun(branches.len());
             format!("{} remote {noun} on {remote}: Deleted", branches.len())
         }

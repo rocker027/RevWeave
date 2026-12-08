@@ -1447,6 +1447,72 @@ pub trait GitRepository: Send + Sync {
             "force branch deletion is not implemented for this backend",
         )))
     }
+    /// Deletes local branch `name` only while its tip is still `expected_tip`
+    /// and that tip is still reachable from the full ref `base_ref`, re-read
+    /// now rather than trusted from an earlier status measurement.
+    fn delete_branch_contained_in(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+        _base_ref: &str,
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "base-checked branch deletion is not implemented for this backend",
+        )))
+    }
+    /// Deletes local branch `name` only while its tip is still `expected_tip`,
+    /// whether or not any other branch contains it. Refuses symbolic refs and
+    /// branches a worktree has checked out.
+    fn delete_branch_at_tip(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "tip-checked branch deletion is not implemented for this backend",
+        )))
+    }
+    /// Removes the clean linked `worktree` that has `name` at `expected_tip`
+    /// checked out, then deletes the branch as [`Self::delete_branch_contained_in`]
+    /// (with `base_ref`) or [`Self::delete_branch_at_tip`] (without) would.
+    /// Git-ignored files in the worktree are deleted with it.
+    fn delete_branch_with_worktree(
+        &self,
+        _name: &str,
+        _expected_tip: &CommitId,
+        _base_ref: Option<&str>,
+        _worktree: &Path,
+    ) -> Result<crate::branch_status::BranchDeletionOutcome> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "branch deletion with its worktree is not implemented for this backend",
+        )))
+    }
+    /// Lists up to `limit` commits reachable from `tip` but not from `base`,
+    /// newest first, with the merge base of the two.
+    fn branch_unique_commits(
+        &self,
+        _base: &CommitId,
+        _tip: &CommitId,
+        _limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::branch_status::BranchUniqueCommits> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "listing a branch's own commits is not implemented for this backend",
+        )))
+    }
+    /// Measures each `(name, tip)` against `base`. Order follows `branches`.
+    fn branch_base_statuses(
+        &self,
+        _base: &CommitId,
+        _branches: &[(String, CommitId)],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::branch_status::BranchBaseStatus>> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "branch status is not implemented for this backend",
+        )))
+    }
     fn checkout_branch(&self, name: &str) -> Result<()>;
     fn checkout_graph_remote_branch(
         &self,
@@ -2070,6 +2136,19 @@ pub trait GitRepository: Send + Sync {
             last = self.delete_remote_branch_with_output(remote, branch)?;
         }
         Ok(last)
+    }
+
+    /// Delete several branches on one remote, each only while the remote still
+    /// has it at the paired commit (`--force-with-lease`). A branch that moved
+    /// is rejected and kept; the rest of the batch is still deleted.
+    fn delete_remote_branches_at_tips_with_output(
+        &self,
+        _remote: &str,
+        _branches: &[(String, CommitId)],
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "guarded remote branch deletion is not implemented for this backend",
+        )))
     }
 
     fn pull_branch_with_output(&self, _remote: &str, _branch: &str) -> Result<CommandOutput> {

@@ -539,6 +539,20 @@ impl GixRepo {
         expected_branch: &str,
         expected_ignored: &IgnoredFilesFingerprint,
     ) -> Result<CommandOutput> {
+        self.remove_worktree_verified(path, expected_head, expected_branch, Some(expected_ignored))
+    }
+
+    /// Every check of [`Self::remove_worktree_checked_impl`]. Without
+    /// `expected_ignored`, Git-ignored files are not compared and are deleted
+    /// with the worktree, as a plain `git worktree remove` does; the caller
+    /// must have told the user so.
+    pub(super) fn remove_worktree_verified(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: Option<&IgnoredFilesFingerprint>,
+    ) -> Result<CommandOutput> {
         validate_hex_commit_id(expected_head)?;
         let target_repo = crate::GixBackend.open(path)?;
         if target_repo.common_dir().map(canonicalize_or_original)
@@ -597,12 +611,26 @@ impl GixRepo {
             )));
         }
         refuse_hidden_index_paths(path)?;
-        if !matches!(expected_ignored, IgnoredFilesFingerprint::Verified { .. })
-            || snapshot.ignored_fingerprint.as_ref() != Some(expected_ignored)
+        if let Some(expected_ignored) = expected_ignored
+            && (!matches!(expected_ignored, IgnoredFilesFingerprint::Verified { .. })
+                || snapshot.ignored_fingerprint.as_ref() != Some(expected_ignored))
         {
             return Err(Error::new(ErrorKind::Backend(
                 "Git-ignored files changed or could not be verified before removal.".into(),
             )));
+        }
+        // Git can recursively remove a registered child inside an ignored directory.
+        let root = canonicalize_or_original(path.to_path_buf());
+        if let Some(child) = self
+            .list_worktrees_impl()?
+            .into_iter()
+            .find(|worktree| worktree.path != root && worktree.path.starts_with(&root))
+        {
+            return Err(Error::new(ErrorKind::Backend(format!(
+                "Cannot remove worktree '{}': it contains registered worktree '{}'.",
+                root.display(),
+                child.path.display()
+            ))));
         }
         // Never passes `--force` and never deletes the branch ref.
         self.remove_worktree_with_output_impl(path)
@@ -695,7 +723,7 @@ impl GixRepo {
         }
     }
 
-    fn rev_list_left_right_count(
+    pub(super) fn rev_list_left_right_count(
         &self,
         target: &CommitId,
         source: &CommitId,
@@ -725,7 +753,7 @@ impl GixRepo {
         Ok((behind, ahead))
     }
 
-    fn commit_tree_id(
+    pub(super) fn commit_tree_id(
         &self,
         commit: &CommitId,
         cancellation: &CancellationToken,
@@ -739,7 +767,7 @@ impl GixRepo {
         Ok((!sha.is_empty()).then(|| TreeId::from(sha)))
     }
 
-    fn merge_tree_result(
+    pub(super) fn merge_tree_result(
         &self,
         target: &str,
         source: &CommitId,

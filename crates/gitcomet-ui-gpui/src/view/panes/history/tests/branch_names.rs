@@ -583,3 +583,121 @@ fn history_branch_names_repositions_headers_and_separates_hover_regions(
         ));
     });
 }
+
+/// The branch column widens to show the leading chip's name in full, stays
+/// within its cap, gives way to a dragged width, and a double-click on its
+/// handle hands the width back to the names.
+#[gpui::test]
+fn history_branch_column_fits_the_leading_branch_name(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::appearance::pin_compact_for_test);
+    let (store, events) = AppStore::new_test(Arc::new(BlockingBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.set_history_branch_names(HistoryBranchNamesMode::SeparateColumn, cx);
+        });
+    });
+    let long_name = "rune/dev-tkt-33-ued-reg-leak";
+    let page = Arc::new(log_page(
+        vec![
+            commit("tip", &["base"], "Tip message"),
+            commit("base", &[], "Base message"),
+        ],
+        None,
+    ));
+    let mut repo = RepoState::new_opening(
+        RepoId(1),
+        RepoSpec {
+            workdir: PathBuf::from("/tmp/history-branch-column-fit"),
+        },
+    );
+    repo.history_state.history_scope = LogScope::AllBranches;
+    repo.head_branch = Loadable::Ready("main".into());
+    repo.head_branch_rev = 1;
+    repo.branches = Loadable::Ready(Arc::new(vec![
+        branch("main", "tip"),
+        branch(long_name, "base"),
+    ]));
+    repo.branches_rev = 1;
+    repo.log = Loadable::Ready(page.clone());
+    repo.log_rev = 1;
+    repo.history_state.log = Loadable::Ready(page);
+    repo.history_state.log_rev = 1;
+    ensure_history_cache_for_tests(
+        cx,
+        &view,
+        Arc::new(AppState {
+            repos: vec![repo],
+            active_repo: Some(RepoId(1)),
+            ..AppState::test_default()
+        }),
+    );
+    wait_until(cx, "history rows", |cx| {
+        cx.debug_bounds("history_row_1").is_some()
+    });
+    redraw(cx);
+    redraw(cx);
+    let history = cx.update(|_, app| view.read(app).main_pane.read(app).history_view.clone());
+    let default = px(130.0);
+    let fitted = cx.update(|_, app| history.read(app).history_ref_column_width());
+    assert!(
+        fitted > default,
+        "the column should widen past {default:?} for {long_name}, got {fitted:?}"
+    );
+    assert!(
+        fitted <= px(320.0),
+        "the fit stays within the cap: {fitted:?}"
+    );
+    assert_eq!(
+        cx.debug_bounds("history_ref_header_cell")
+            .unwrap()
+            .size
+            .width,
+        fitted
+    );
+    // Painting again at the fitted width asks for nothing more.
+    redraw(cx);
+    assert_eq!(
+        cx.update(|_, app| history.read(app).history_ref_column_width()),
+        fitted
+    );
+
+    // A drag hands the width to the user.
+    cx.update(|_, app| {
+        history.update(app, |history, cx| {
+            history.history_col_branch_manual = true;
+            history.history_col_branch = px(90.0);
+            cx.notify();
+        })
+    });
+    redraw(cx);
+    assert_eq!(
+        cx.update(|_, app| history.read(app).history_ref_column_width()),
+        px(90.0)
+    );
+
+    // A double-click on the branch handle hands it back to the names.
+    let handle = cx.debug_bounds("history_col_resize_branch").unwrap();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: handle.center(),
+        modifiers: gpui::Modifiers::default(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: handle.center(),
+        modifiers: gpui::Modifiers::default(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    redraw(cx);
+    redraw(cx);
+    cx.update(|_, app| {
+        let history = history.read(app);
+        assert!(!history.history_col_branch_manual);
+        assert_eq!(history.history_ref_column_width(), fitted);
+    });
+}

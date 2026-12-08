@@ -1501,6 +1501,10 @@ fn hash_repo_popover_kind<H: Hasher>(repo_id: RepoId, kind: &RepoPopoverKind, ha
                 repo_id.hash(hasher);
                 run_id.hash(hasher);
             }
+            WorktreePopoverKind::BranchStatus => {
+                40u8.hash(hasher);
+                repo_id.hash(hasher);
+            }
         },
         RepoPopoverKind::Submodule(submodule_kind) => match submodule_kind {
             SubmodulePopoverKind::SectionMenu => {

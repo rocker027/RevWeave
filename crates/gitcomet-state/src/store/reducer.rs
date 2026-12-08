@@ -272,6 +272,8 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::LoadReflog { .. }
             | Msg::LoadRecentCommitMessages { .. }
             | Msg::PreviewTagPush { .. }
+            | Msg::LoadBranchStatus { .. }
+            | Msg::LoadBranchCommits { .. }
             | Msg::LoadHoverCommitMessage { .. }
             | Msg::ResolveCommitLookup { .. }
             | Msg::RetryFileHistory { .. }
@@ -284,6 +286,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::LoadSubmodule { .. }
             | Msg::LoadTags { .. }
             | Msg::LoadRemoteTags { .. }
+            | Msg::RefreshRemoteBranches { .. }
             | Msg::RefreshBranches { .. }
             | Msg::LoadFileBrowser { .. }
             | Msg::OpenFileContent { .. }
@@ -315,6 +318,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::DeleteBranch { .. }
             | Msg::ForceDeleteBranch { .. }
             | Msg::DeleteBranches { .. }
+            | Msg::DeleteBranchesContainedIn { .. }
             | Msg::CloneRepo { .. }
             | Msg::ExportPatch { .. }
             | Msg::ApplyPatch { .. }
@@ -1031,6 +1035,22 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
                 .worktree_finish_blocks_workdir_mutation(*repo_id)
                 .then_some(*repo_id)
         }
+        Msg::DeleteBranchesContainedIn {
+            repo_id, branches, ..
+        } => {
+            if branches.iter().any(|branch| {
+                state.worktree_finish_protects_branch(*repo_id, &branch.name)
+                    || branch
+                        .worktree
+                        .as_deref()
+                        .is_some_and(|path| state.worktree_finish_protects_worktree(*repo_id, path))
+            }) {
+                return Some(*repo_id);
+            }
+            state
+                .worktree_finish_blocks_workdir_mutation(*repo_id)
+                .then_some(*repo_id)
+        }
         Msg::CreateBranch { repo_id, name, .. } => state
             .worktree_finish_protects_branch(*repo_id, name)
             .then_some(*repo_id),
@@ -1611,6 +1631,7 @@ fn reduce_inner(
         Msg::LoadSubmodules { repo_id } => effects::load_submodules(state, repo_id),
         Msg::LoadTags { repo_id } => effects::load_tags(state, repo_id),
         Msg::LoadRemoteTags { repo_id } => effects::load_remote_tags(state, repo_id),
+        Msg::RefreshRemoteBranches { repo_id } => effects::refresh_remote_branches(state, repo_id),
         Msg::RefreshBranches { repo_id } => effects::refresh_branches(state, repo_id),
         Msg::LoadFileBrowser { repo_id, source } => {
             effects::load_file_browser(state, repo_id, source)
@@ -1956,6 +1977,21 @@ fn reduce_inner(
                 repo_id,
                 names,
                 force,
+            }]
+        }
+        Msg::DeleteBranchesContainedIn {
+            repo_id,
+            base_ref,
+            branches,
+        } => {
+            if branches.is_empty() {
+                return Vec::new();
+            }
+            begin_local_action(state, repo_id);
+            vec![Effect::DeleteBranchesContainedIn {
+                repo_id,
+                base_ref,
+                branches,
             }]
         }
         Msg::CloneRepo { url, dest } => repo_management::clone_repo(state, url, dest),
@@ -2333,6 +2369,28 @@ fn reduce_inner(
             request,
             cancellation,
         } => loads::preview_tag_push(state, repo_id, request, cancellation),
+        Msg::LoadBranchCommits {
+            repo_id,
+            base_tip,
+            tip,
+            cancellation,
+        } => loads::load_branch_commits(state, repo_id, base_tip, tip, cancellation),
+        Msg::LoadBranchStatus {
+            repo_id,
+            base_ref,
+            base_tip,
+            branches,
+            cancellation,
+        } => loads::load_branch_status(
+            state,
+            repo_id,
+            crate::model::BranchStatusRequest {
+                base_ref,
+                base_tip,
+                branches,
+            },
+            cancellation,
+        ),
         Msg::Push { repo_id } => match annex_takeover(inputs, repos, state, repo_id, false) {
             Some(effects) => effects,
             None => actions_emit_effects::push(repos, state, repo_id),
@@ -2466,11 +2524,19 @@ fn reduce_inner(
             repo_id,
             remote,
             branches,
+            expected_tips,
         } => {
             if branches.is_empty() {
                 return Vec::new();
             }
-            actions_emit_effects::delete_remote_branches(repos, state, repo_id, remote, branches)
+            actions_emit_effects::delete_remote_branches(
+                repos,
+                state,
+                repo_id,
+                remote,
+                branches,
+                expected_tips,
+            )
         }
         Msg::Reset {
             repo_id,

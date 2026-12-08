@@ -3,7 +3,7 @@ use crate::msg::RepoCommandEffect;
 use crate::msg::{InternalMsg, Msg, RepoCommandKind};
 use crate::store::repository_runtime::RepositoryRuntimes;
 use gitcomet_core::auth::StagedGitAuth;
-use gitcomet_core::domain::{DiffTarget, Upstream};
+use gitcomet_core::domain::{CommitId, DiffTarget, Upstream};
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::remote_url::RemoteUrlPolicy;
 use gitcomet_core::services::{
@@ -176,7 +176,9 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
         RepoCommandKind::DeleteRemoteBranch { remote, branch } => {
             format!("{remote}/{branch}")
         }
-        RepoCommandKind::DeleteRemoteBranches { remote, branches } => format!(
+        RepoCommandKind::DeleteRemoteBranches {
+            remote, branches, ..
+        } => format!(
             "{remote}: {}",
             crate::name_summary::elide_names(branches, ", ")
         ),
@@ -1717,6 +1719,7 @@ fn schedule_delete_remote_branch(
     );
 }
 
+#[allow(clippy::too_many_arguments)] // Mirrors the effect's fields one to one.
 fn schedule_delete_remote_branches(
     executor: &TaskExecutor,
     repos: &RepositoryRuntimes,
@@ -1724,25 +1727,39 @@ fn schedule_delete_remote_branches(
     repo_id: RepoId,
     remote: String,
     branches: Vec<String>,
+    expected_tips: Option<Vec<CommitId>>,
     auth: Option<StagedGitAuth>,
 ) {
-    let command_remote = remote.clone();
-    let command_branches = branches.clone();
-    schedule_repo_command(
-        executor,
-        repos,
-        msg_tx,
-        repo_id,
-        RepoCommandKind::DeleteRemoteBranches {
-            remote: command_remote,
-            branches: command_branches,
-        },
-        move |repo| {
-            run_with_git_auth(auth, || {
-                repo.delete_remote_branches_with_output(&remote, &branches)
-            })
-        },
-    );
+    let command = RepoCommandKind::DeleteRemoteBranches {
+        remote: remote.clone(),
+        branches: branches.clone(),
+        expected_tips: expected_tips.clone(),
+    };
+    schedule_repo_command(executor, repos, msg_tx, repo_id, command, move |repo| {
+        run_with_git_auth(auth, || match expected_tips {
+            None => repo.delete_remote_branches_with_output(&remote, &branches),
+            Some(tips) => {
+                let guarded = pair_branches_with_tips(branches, tips)?;
+                repo.delete_remote_branches_at_tips_with_output(&remote, &guarded)
+            }
+        })
+    });
+}
+
+/// A tip list that does not pair one to one with the branches would leave
+/// some branch unguarded, so the whole delete is refused instead.
+fn pair_branches_with_tips(
+    branches: Vec<String>,
+    tips: Vec<CommitId>,
+) -> Result<Vec<(String, CommitId)>, Error> {
+    if branches.len() != tips.len() {
+        return Err(Error::new(ErrorKind::Backend(format!(
+            "refusing to delete remote branches: {} branches but {} expected commits",
+            branches.len(),
+            tips.len()
+        ))));
+    }
+    Ok(branches.into_iter().zip(tips).collect())
 }
 
 fn schedule_reset(
@@ -3028,9 +3045,17 @@ pub(super) fn schedule(
             repo_id,
             remote,
             branches,
+            expected_tips,
             auth,
         } => schedule_delete_remote_branches(
-            executor, repos, msg_tx, repo_id, remote, branches, auth,
+            executor,
+            repos,
+            msg_tx,
+            repo_id,
+            remote,
+            branches,
+            expected_tips,
+            auth,
         ),
         RepoCommandEffect::Reset {
             repo_id,
@@ -3172,5 +3197,7 @@ pub(super) fn schedule(
 
 #[cfg(test)]
 mod hook_activity_context_tests;
+#[cfg(test)]
+mod remote_branch_lease_tests;
 #[cfg(test)]
 mod worktree_save_target_tests;

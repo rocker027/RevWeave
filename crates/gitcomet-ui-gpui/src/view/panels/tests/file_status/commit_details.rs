@@ -109,6 +109,24 @@ fn details_message_selection(
     cx.update(|_window, app| details_message_input(view, app).read(app).selected_text())
 }
 
+/// The message leads the details, as in GitKraken: the author card follows it.
+#[gpui::test]
+fn commit_details_show_the_message_above_the_author_card(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = commit_details_metadata_fixture(cx);
+    let message = cx
+        .debug_bounds("commit_details_copy_title")
+        .expect("the message section draws its copy button");
+    let card = cx
+        .debug_bounds("commit_details_card")
+        .expect("the author card draws");
+    assert!(
+        message.top() < card.top(),
+        "message at {:?} should sit above the card at {:?}",
+        message,
+        card
+    );
+}
+
 /// Any other surface taking the window's selection clears a text input's
 /// highlight, not just another input. Stands in for the diff pane, the
 /// terminal, and any future selectable surface.
