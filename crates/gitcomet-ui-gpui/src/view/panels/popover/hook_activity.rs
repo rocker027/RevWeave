@@ -1168,7 +1168,7 @@ pub(super) fn panel(
                                             format!("hook_activity_repository_{}", repo_id.0)
                                         })
                                         .text_size(theme.ui_text(12.0))
-                                        .font_family("monospace")
+                                        .font_family(crate::bundled_fonts::UI_MONOSPACE_FONT_FAMILY)
                                         .text_color(theme.colors.foreground.secondary)
                                         .line_clamp(1)
                                         .whitespace_nowrap()

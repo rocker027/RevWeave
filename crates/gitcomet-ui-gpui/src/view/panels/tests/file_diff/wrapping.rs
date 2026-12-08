@@ -1429,7 +1429,7 @@ async fn diff_word_wrap_segments_are_maximal_for_their_column_budget(
 /// `MainPane::diff_wrap_columns` runs while the diff pane is building its
 /// element tree, before the rows container pushes
 /// `.font_family(editor_font_family)` onto the window text style stack. The
-/// ambient style there is a proportional UI font, and the wrap width sample is
+/// ambient style there can be a proportional UI font, and the wrap width sample is
 /// `"WWWWWWWWWW"` — the widest glyph in a proportional face (IBM Plex Sans `W`
 /// is 0.891em against Lilex's uniform 0.600em), which overestimated the column
 /// width by ~1.5x and wrapped every line at roughly two thirds of the width it
@@ -1442,6 +1442,7 @@ async fn diff_word_wrap_segments_are_maximal_for_their_column_budget(
 async fn diff_word_wrap_columns_are_measured_in_the_editor_font(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {
+        use_distinct_ui_and_editor_fonts(cx);
         super::super::super::GitCometView::new(store, events, None, window, cx)
     });
     cx.simulate_resize(gpui::size(px(1000.0), px(520.0)));

@@ -7,7 +7,7 @@ fn ascii_with_style_changes_keeps_each_glyph_on_its_cell(cx: &mut gpui::TestAppC
     gitcomet_ui_kit::test_support::use_real_text_backend(cx);
     let cx = cx.add_empty_window();
     cx.update(|window, _| {
-        for family in ["Lilex", "IBM Plex Sans"] {
+        for family in ["OpenMono", "Lilex", "IBM Plex Sans"] {
             for text in [
                 "GitComet-terminal-output",
                 "AV To 1234 /src/main.rs",

@@ -127,22 +127,24 @@ fn render_mermaid(kind: DiagramKind, source: &str) -> Result<DiagramOutput, Stri
     })
 }
 
+fn named_bundled_family(name: &str) -> Option<&'static str> {
+    [
+        gitcomet_fonts::FIRA_CODE_FONT_FAMILY,
+        gitcomet_fonts::LILEX_FONT_FAMILY,
+        gitcomet_fonts::OPENMONO_FONT_FAMILY,
+        gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY,
+    ]
+    .into_iter()
+    .find(|family| name.eq_ignore_ascii_case(family))
+}
+
 fn bundled_family(requested: &str) -> String {
     let family = requested
         .split(',')
-        .find_map(|part| {
-            let part = part.trim().trim_matches(['\'', '"']);
-            [
-                gitcomet_fonts::FIRA_CODE_FONT_FAMILY,
-                gitcomet_fonts::LILEX_FONT_FAMILY,
-                gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY,
-            ]
-            .into_iter()
-            .find(|family| part.eq_ignore_ascii_case(family))
-        })
+        .find_map(|part| named_bundled_family(part.trim().trim_matches(['\'', '"'])))
         .unwrap_or_else(|| {
             if requested.to_ascii_lowercase().contains("mono") {
-                gitcomet_fonts::LILEX_FONT_FAMILY
+                gitcomet_fonts::OPENMONO_FONT_FAMILY
             } else {
                 gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY
             }
@@ -160,22 +162,21 @@ fn normalize_config_fonts(value: &mut serde_json::Value, diagnostics: &mut Vec<S
             {
                 let bundled = bundled_family(requested);
                 if !requested.split(',').any(|family| {
-                    matches!(
-                        family.trim().trim_matches(['\'', '"']),
-                        "IBM Plex Sans"
-                            | "Lilex"
-                            | "Fira Code"
-                            | "sans-serif"
-                            | "serif"
-                            | "monospace"
-                            | "system-ui"
-                            | "Arial"
-                            | "Inter"
-                            | "Open Sans"
-                    )
+                    let family = family.trim().trim_matches(['\'', '"']);
+                    named_bundled_family(family).is_some()
+                        || matches!(
+                            family,
+                            "sans-serif"
+                                | "serif"
+                                | "monospace"
+                                | "system-ui"
+                                | "Arial"
+                                | "Inter"
+                                | "Open Sans"
+                        )
                 }) {
                     diagnostics.push(format!(
-                        "Mermaid font '{requested}' is unavailable; using bundled IBM Plex Sans."
+                        "Mermaid font '{requested}' is unavailable; using {bundled}."
                     ));
                 }
                 *child = bundled.into();

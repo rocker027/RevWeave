@@ -249,13 +249,7 @@ fn text_svg(family: &str) -> Vec<u8> {
 
 #[test]
 fn svg_text_survives_detailed_image_preview() {
-    for family in [
-        "IBM Plex Sans",
-        "Lilex",
-        "sans-serif",
-        "monospace",
-        "system-ui",
-    ] {
+    let render_text = |family: &str| {
         let bytes = text_svg(family);
         let source = Source::new(gpui::ImageFormat::Svg, &bytes, 1024 * 1024).unwrap();
         let decoded = source.decode(0, &AtomicU64::new(0), 0).unwrap().unwrap();
@@ -264,7 +258,14 @@ fn svg_text_survives_detailed_image_preview() {
             pixels.pixels().filter(|p| p[0] < 128).count() > 100,
             "SVG text disappeared with font-family={family}"
         );
+        pixels
+    };
+    for family in ["IBM Plex Sans", "sans-serif", "system-ui"] {
+        render_text(family);
     }
+    let monospace = render_text("monospace");
+    assert!(monospace == render_text("OpenMono"), "wrong monospace font");
+    assert!(monospace != render_text("Lilex"), "expected distinct fonts");
 }
 
 pub(super) const OFFSET_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="300">

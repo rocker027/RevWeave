@@ -2153,6 +2153,7 @@ fn source_mode_word_wrap_columns_are_measured_in_the_editor_font(cx: &mut gpui::
     // wrapped row lands short or runs past the pane.
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {
+        use_distinct_ui_and_editor_fonts(cx);
         super::super::super::GitCometView::new(store, events, None, window, cx)
     });
 
@@ -3499,6 +3500,7 @@ fn inline_code_keeps_the_surrounding_prose_in_the_body_font(cx: &mut gpui::TestA
     gitcomet_ui_kit::test_support::use_real_text_backend(cx);
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {
+        use_distinct_ui_and_editor_fonts(cx);
         super::super::super::GitCometView::new(store, events, None, window, cx)
     });
     let fixture = RenderedPreviewFixture::open(

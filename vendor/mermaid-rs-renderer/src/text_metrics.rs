@@ -40,7 +40,7 @@ impl TextMeasurer {
         }
         db.set_sans_serif_family(gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY);
         db.set_serif_family(gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY);
-        db.set_monospace_family(gitcomet_fonts::LILEX_FONT_FAMILY);
+        db.set_monospace_family(gitcomet_fonts::OPENMONO_FONT_FAMILY);
         Self {
             db,
             cache: HashMap::new(),

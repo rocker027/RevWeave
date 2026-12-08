@@ -528,7 +528,7 @@ impl Render for IRebaseDragPreview {
                     .flex_shrink_0()
                     .text_size(theme.ui_text(12.0))
                     .text_color(theme.colors.foreground.secondary)
-                    .font_family("monospace")
+                    .font_family(crate::bundled_fonts::UI_MONOSPACE_FONT_FAMILY)
                     .child(self.sha.clone()),
             )
             .child(
@@ -1153,7 +1153,7 @@ impl MainPaneView {
                             } else {
                                 theme.colors.foreground.secondary
                             })
-                            .font_family("monospace")
+                            .font_family(crate::bundled_fonts::UI_MONOSPACE_FONT_FAMILY)
                             .child(sha.clone()),
                     )
                     .child(

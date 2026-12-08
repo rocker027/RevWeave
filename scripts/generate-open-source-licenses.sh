@@ -22,6 +22,7 @@ BUNDLED_ASSET_LICENSE_ROWS=(
   $'IBM Plex Sans\t3.005\tSIL OFL-1.1'
   $'Noto Emoji\t3.002\tSIL OFL-1.1'
   $'Lilex\t2.621\tSIL OFL-1.1'
+  $'OpenMono\t1.001\tSIL OFL-1.1'
   $'Catppuccin for VSCode (theme colors)\t3.19.0\tMIT'
   $'Eldritch (theme colors)\tc14f4df\tMIT'
   $'GitHub VS Code Theme (theme colors)\t6.3.5\tMIT'

@@ -2,6 +2,7 @@
 pub const FIRA_CODE_FONT_FAMILY: &str = "Fira Code";
 pub const IBM_PLEX_SANS_FONT_FAMILY: &str = "IBM Plex Sans";
 pub const LILEX_FONT_FAMILY: &str = "Lilex";
+pub const OPENMONO_FONT_FAMILY: &str = "OpenMono";
 
 const FIRA_CODE_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fira_code/FiraCode-Regular.ttf");
 const FIRA_CODE_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fira_code/FiraCode-SemiBold.ttf");
@@ -21,7 +22,6 @@ const IBM_PLEX_SANS_BOLD_BYTES: &[u8] =
 const IBM_PLEX_SANS_BOLD_ITALIC_BYTES: &[u8] =
     include_bytes!("../assets/ibm_plex_sans/IBMPlexSans-BoldItalic.ttf");
 
-/// The editor face alone, for tests that shape text without the full family.
 pub const LILEX_REGULAR_BYTES: &[u8] = include_bytes!("../assets/lilex/Lilex-Regular.ttf");
 const LILEX_ITALIC_BYTES: &[u8] = include_bytes!("../assets/lilex/Lilex-Italic.ttf");
 const LILEX_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/lilex/Lilex-SemiBold.ttf");
@@ -29,6 +29,16 @@ const LILEX_SEMIBOLD_ITALIC_BYTES: &[u8] =
     include_bytes!("../assets/lilex/Lilex-SemiBoldItalic.ttf");
 const LILEX_BOLD_BYTES: &[u8] = include_bytes!("../assets/lilex/Lilex-Bold.ttf");
 const LILEX_BOLD_ITALIC_BYTES: &[u8] = include_bytes!("../assets/lilex/Lilex-BoldItalic.ttf");
+
+/// The editor face alone, for tests that shape text without the full family.
+pub const OPENMONO_REGULAR_BYTES: &[u8] = include_bytes!("../assets/openmono/OpenMono-Regular.ttf");
+const OPENMONO_ITALIC_BYTES: &[u8] = include_bytes!("../assets/openmono/OpenMono-Italic.ttf");
+const OPENMONO_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/openmono/OpenMono-SemiBold.ttf");
+const OPENMONO_SEMIBOLD_ITALIC_BYTES: &[u8] =
+    include_bytes!("../assets/openmono/OpenMono-SemiBoldItalic.ttf");
+const OPENMONO_BOLD_BYTES: &[u8] = include_bytes!("../assets/openmono/OpenMono-Bold.ttf");
+const OPENMONO_BOLD_ITALIC_BYTES: &[u8] =
+    include_bytes!("../assets/openmono/OpenMono-BoldItalic.ttf");
 
 pub const BUNDLED_FONT_BYTES: &[&[u8]] = &[
     include_bytes!("../assets/noto_emoji/NotoEmoji.ttf"),
@@ -47,4 +57,10 @@ pub const BUNDLED_FONT_BYTES: &[&[u8]] = &[
     LILEX_SEMIBOLD_ITALIC_BYTES,
     LILEX_BOLD_BYTES,
     LILEX_BOLD_ITALIC_BYTES,
+    OPENMONO_REGULAR_BYTES,
+    OPENMONO_ITALIC_BYTES,
+    OPENMONO_SEMIBOLD_BYTES,
+    OPENMONO_SEMIBOLD_ITALIC_BYTES,
+    OPENMONO_BOLD_BYTES,
+    OPENMONO_BOLD_ITALIC_BYTES,
 ];

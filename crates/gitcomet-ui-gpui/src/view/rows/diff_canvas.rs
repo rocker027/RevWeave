@@ -1994,11 +1994,8 @@ struct WorktreePreviewRowPrepaintState {
 /// The family must be passed in rather than taken from the ambient text style:
 /// wrap columns are computed while the diff pane builds its element tree, which
 /// is before the rows container pushes `.font_family(editor_font)` onto the
-/// window text style stack. `window.text_style()` still resolves to the
-/// proportional UI font at that point, and measuring the `W` sample there
-/// overestimates the column width by ~1.5x (IBM Plex Sans `W` is 0.891em vs
-/// Lilex 0.600em), so every line wrapped at about two thirds of the width it
-/// actually had.
+/// window text style stack. If the user selects a proportional UI font,
+/// measuring the `W` sample in that font can wrap lines too early.
 pub(in crate::view) fn diff_text_wrap_char_width(
     window: &mut Window,
     editor_font_family: impl Into<gpui::SharedString>,

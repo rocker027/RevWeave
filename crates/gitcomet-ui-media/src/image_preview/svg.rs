@@ -15,7 +15,7 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     fonts.set_serif_family(sans);
     fonts.set_cursive_family(sans);
     fonts.set_fantasy_family(sans);
-    fonts.set_monospace_family(gitcomet_ui_kit::bundled_fonts::LILEX_FONT_FAMILY);
+    fonts.set_monospace_family(gitcomet_ui_kit::bundled_fonts::OPENMONO_FONT_FAMILY);
     Arc::new(fonts)
 });
 

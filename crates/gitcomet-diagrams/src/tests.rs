@@ -491,6 +491,38 @@ fn requirement_text_baselines_clear_borders_and_dividers() {
     }
 }
 #[test]
+fn mermaid_monospace_resolves_to_openmono_and_preserves_named_families() {
+    for (requested, expected) in [
+        ("monospace", "OpenMono"),
+        ("openmono", "OpenMono"),
+        ("Lilex", "Lilex"),
+    ] {
+        let source = format!(
+            r#"%%{{init: {{"themeVariables":{{"fontFamily":"{requested}"}}}}}}%%
+flowchart LR;A[Label]-->B"#
+        );
+        let output = render(DiagramKind::Mermaid, &source).unwrap();
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let svg = std::str::from_utf8(&output.pages[0].svg).unwrap();
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let labels: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("text"))
+            .collect();
+        assert_eq!(labels.len(), 2, "{requested}");
+        for label in labels {
+            let families: Vec<_> = label
+                .attribute("font-family")
+                .unwrap()
+                .split(',')
+                .map(str::trim)
+                .collect();
+            assert_eq!(families, [expected, "Noto Emoji"], "{requested}");
+        }
+    }
+}
+
+#[test]
 fn bundled_fonts_and_config_diagnostics_are_consistent() {
     let output = render(
         DiagramKind::Mermaid,

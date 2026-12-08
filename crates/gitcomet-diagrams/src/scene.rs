@@ -15,7 +15,7 @@ static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     }
     fonts.set_sans_serif_family(gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY);
     fonts.set_serif_family(gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY);
-    fonts.set_monospace_family(gitcomet_fonts::LILEX_FONT_FAMILY);
+    fonts.set_monospace_family(gitcomet_fonts::OPENMONO_FONT_FAMILY);
     options.font_family = gitcomet_fonts::IBM_PLEX_SANS_FONT_FAMILY.into();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     options

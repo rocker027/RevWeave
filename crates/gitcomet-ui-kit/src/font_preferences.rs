@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 pub const UI_SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
-pub const DEFAULT_UI_FONT_FAMILY: &str = bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY;
-pub const EDITOR_MONOSPACE_FONT_FAMILY: &str = bundled_fonts::LILEX_FONT_FAMILY;
+pub const DEFAULT_UI_FONT_FAMILY: &str = bundled_fonts::OPENMONO_FONT_FAMILY;
+pub const EDITOR_MONOSPACE_FONT_FAMILY: &str = bundled_fonts::OPENMONO_FONT_FAMILY;
 pub const DEFAULT_USE_FONT_LIGATURES: bool = false;
 
 const LEGACY_EDITOR_MONOSPACE_FONT_FAMILY: &str = "monospace";
@@ -327,6 +327,7 @@ fn is_bundled_font_family(font_family: &str) -> bool {
         bundled_fonts::FIRA_CODE_FONT_FAMILY
             | bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY
             | bundled_fonts::LILEX_FONT_FAMILY
+            | bundled_fonts::OPENMONO_FONT_FAMILY
     )
 }
 
@@ -445,6 +446,10 @@ mod tests {
                 Some(EDITOR_MONOSPACE_FONT_FAMILY),
             ),
             (None, Some(LEGACY_EDITOR_MONOSPACE_FONT_FAMILY)),
+            (
+                Some(bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY),
+                Some(bundled_fonts::LILEX_FONT_FAMILY),
+            ),
             (
                 Some(bundled_fonts::FIRA_CODE_FONT_FAMILY),
                 Some(bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY),
@@ -566,6 +571,8 @@ mod tests {
             "Lilex SemiBold".to_string(),
             "Lilex Italic".to_string(),
             "Lilex".to_string(),
+            "OpenMono SemiBold".to_string(),
+            "OpenMono".to_string(),
             " Inter ".to_string(),
             "Inter".to_string(),
         ]);
@@ -578,6 +585,7 @@ mod tests {
                 "Inter".to_string(),
                 "JetBrains Mono".to_string(),
                 "Lilex".to_string(),
+                "OpenMono".to_string(),
             ]
         );
     }
@@ -604,6 +612,7 @@ mod tests {
             bundled_fonts::FIRA_CODE_FONT_FAMILY.to_string(),
             bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY.to_string(),
             bundled_fonts::LILEX_FONT_FAMILY.to_string(),
+            bundled_fonts::OPENMONO_FONT_FAMILY.to_string(),
             "Inter".to_string(),
         ];
 

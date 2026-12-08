@@ -11,6 +11,7 @@ FONT_LICENSES = (
     "crates/gitcomet-fonts/assets/ibm_plex_sans/LICENSE-OFL.txt",
     "crates/gitcomet-fonts/assets/lilex/LICENSE-OFL.txt",
     "crates/gitcomet-fonts/assets/noto_emoji/OFL.txt",
+    "crates/gitcomet-fonts/assets/openmono/LICENSE-OFL.txt",
 )
 
 

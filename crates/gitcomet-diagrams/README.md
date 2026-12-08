@@ -13,7 +13,8 @@ mermaid.js compatibility. Unsupported configuration settings appear as preview
 diagnostics. Supported init directives and YAML `config` frontmatter are applied
 before layout. Malformed input shows an error and its source.
 
-Rendering uses bundled IBM Plex Sans, Lilex, Fira Code and Noto Emoji fonts.
+Rendering uses bundled IBM Plex Sans, OpenMono, Lilex, Fira Code and Noto Emoji
+fonts. OpenMono is the default monospace family.
 It never scans system fonts or launches another renderer. Missing font families
 fall back to the bundled fonts. The source limit is 1 MiB; there are no additional
 node, edge or nesting limits. Very large graph layout can still be expensive.

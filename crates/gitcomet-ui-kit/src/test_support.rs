@@ -17,11 +17,12 @@ fn use_text_backend(cx: &mut gpui::TestAppContext, system_fonts: gpui_parley::Sy
     use gpui::PlatformTextSystem as _;
     let system = std::sync::Arc::new(
         gpui_parley::ParleyTextSystem::new_with_system_font(system_fonts, "IBM Plex Sans")
-            .with_fallback_families(["IBM Plex Sans", "Lilex"]),
+            .with_fallback_families(["IBM Plex Sans", gitcomet_fonts::OPENMONO_FONT_FAMILY]),
     );
     system
         .add_fonts(vec![
             std::borrow::Cow::Borrowed(gitcomet_fonts::IBM_PLEX_SANS_REGULAR_BYTES),
+            std::borrow::Cow::Borrowed(gitcomet_fonts::OPENMONO_REGULAR_BYTES),
             std::borrow::Cow::Borrowed(gitcomet_fonts::LILEX_REGULAR_BYTES),
         ])
         .expect("bundled test fonts");

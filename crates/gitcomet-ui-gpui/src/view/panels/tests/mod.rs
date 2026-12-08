@@ -13,6 +13,16 @@ pub(super) use std::path::Path;
 pub(super) use std::sync::Arc;
 pub(super) use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Separate families make accidental use of the UI font for editor text observable.
+fn use_distinct_ui_and_editor_fonts(cx: &mut gpui::App) {
+    crate::font_preferences::set_current(
+        cx,
+        crate::bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY.into(),
+        crate::bundled_fonts::OPENMONO_FONT_FAMILY.into(),
+        false,
+    );
+}
+
 /// Holds a test store's filesystem engine, so that store's editor saves queued
 /// meanwhile stay in flight until [`HeldEditorSaves::release`]. The UI thread
 /// must not read through the editor while held: that read takes the same lock.

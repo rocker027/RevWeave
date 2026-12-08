@@ -25,6 +25,7 @@ class PackageNoticesTest(unittest.TestCase):
             "crates/gitcomet-fonts/assets/ibm_plex_sans/LICENSE-OFL.txt",
             "crates/gitcomet-fonts/assets/lilex/LICENSE-OFL.txt",
             "crates/gitcomet-fonts/assets/noto_emoji/OFL.txt",
+            "crates/gitcomet-fonts/assets/openmono/LICENSE-OFL.txt",
         ):
             self.assertIn((ROOT / source).read_text(encoding="utf-8").rstrip(), contents)
 
