@@ -1072,8 +1072,9 @@ fn graph_folded_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
         view.read(app).popover_host.clone().update(app, |host, cx| {
             host.open_popover_at(kind.clone(), point(px(20.0), px(20.0)), window, cx);
             let model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
-            // Copy actions are on the first level; only the reset modes fold.
-            assert!(model.entry_labels().contains(&"Copy commit permalink"));
+            // The SHA copy is on the first level; the permalink and the reset
+            // modes fold.
+            assert!(!model.entry_labels().contains(&"Copy commit permalink"));
             assert!(!model.entry_labels().contains(&"Reset (--hard) to here"));
             assert!(model.items.iter().any(|item| matches!(item,
                 ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),

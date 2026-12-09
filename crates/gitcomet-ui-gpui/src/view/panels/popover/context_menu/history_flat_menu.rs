@@ -22,7 +22,7 @@ enum Block {
     Copy,
     Compare,
     View,
-    /// Folded: fixup, bisect, cleanup and extension actions.
+    /// Folded: the rarely used actions; see [`block`].
     More,
 }
 
@@ -356,7 +356,6 @@ fn block(action: &ContextMenuAction, commit_id: &CommitId) -> Block {
         | ContextMenuAction::SetUpstreamBranch { .. }
         | ContextMenuAction::UnsetUpstreamBranch { .. } => Block::Sync,
         ContextMenuAction::MergeRef { .. }
-        | ContextMenuAction::SquashRef { .. }
         | ContextMenuAction::LoadInteractiveRebaseSetup { .. } => Block::Integrate,
         ContextMenuAction::CheckoutBranch { .. }
         | ContextMenuAction::CheckoutCommit { .. }
@@ -366,18 +365,15 @@ fn block(action: &ContextMenuAction, commit_id: &CommitId) -> Block {
         | ContextMenuAction::RevertCommit { .. }
         | ContextMenuAction::EditCommitMessage { .. } => Block::Rewrite,
         ContextMenuAction::DeleteBranch { .. } => Block::Branch,
-        ContextMenuAction::CopyBranchName { .. }
-        | ContextMenuAction::CopyCommitSha { .. }
-        | ContextMenuAction::CopyCommitTitles { .. }
-        | ContextMenuAction::CopyText { .. }
-        | ContextMenuAction::ExportPatch { .. } => Block::Copy,
+        ContextMenuAction::CopyBranchName { .. } | ContextMenuAction::CopyCommitSha { .. } => {
+            Block::Copy
+        }
         ContextMenuAction::MarkForComparison { .. }
         | ContextMenuAction::CompareWithMarked { .. }
         | ContextMenuAction::CompareWithMergeBase { .. }
         | ContextMenuAction::CompareWithWorkingTree { .. } => Block::Compare,
         ContextMenuAction::BrowseRepositoryAtCommit { .. } => Block::Browse,
-        ContextMenuAction::ToggleHistoryFocus { .. }
-        | ContextMenuAction::ToggleBranchPin { .. } => Block::View,
+        ContextMenuAction::ToggleBranchPin { .. } => Block::View,
         ContextMenuAction::OpenPopover { kind } => match kind {
             PopoverKind::PushSetUpstreamPrompt { .. } | PopoverKind::ForcePushConfirm { .. } => {
                 Block::Sync
@@ -404,8 +400,10 @@ fn block(action: &ContextMenuAction, commit_id: &CommitId) -> Block {
             PopoverKind::CreateTagPrompt { .. } => Block::View,
             _ => Block::More,
         },
-        // Fixup, bisect, fetch and prune, extension items, and any action
-        // added later: kept, never dropped.
+        // Kept off the first level so the menu fits a laptop screen: squash,
+        // a single commit's title, permalink and patch, focus, fixup, bisect,
+        // fetch and prune, extension items, and any action added later. They
+        // are kept, never dropped.
         _ => Block::More,
     }
 }
@@ -495,7 +493,11 @@ mod tests {
                     commit_id: sha.clone(),
                 },
             ),
-            entry("Create branch from this commit", None, create_branch(sha.as_ref())),
+            entry(
+                "Create branch from this commit",
+                None,
+                create_branch(sha.as_ref()),
+            ),
             entry(
                 "Cherry-pick",
                 Some("P"),
@@ -571,7 +573,14 @@ mod tests {
     #[test]
     fn a_branch_tip_lists_each_operation_once_and_keeps_every_key() {
         let (commit, branch) = branch_tip_sources();
-        let menu = model(None, &commit, Some(&branch), &tip(), "main", Language::English);
+        let menu = model(
+            None,
+            &commit,
+            Some(&branch),
+            &tip(),
+            "main",
+            Language::English,
+        );
         let labels = menu.entry_labels();
         // Browse leads; the branch's push and named merge reach the first
         // level; reset folds; each shared operation shows once.
@@ -605,7 +614,10 @@ mod tests {
             })
         };
         // The branch's rebase opens the same dialog, so it takes the key.
-        assert_eq!(entry_shortcut("Rebase main onto topic"), Some(Some("B".into())));
+        assert_eq!(
+            entry_shortcut("Rebase main onto topic"),
+            Some(Some("B".into()))
+        );
         // The branch's merge runs at once; M keeps asking first.
         assert_eq!(entry_shortcut("Merge topic into main"), Some(None));
         let key = |key: &str| {
@@ -691,10 +703,7 @@ mod tests {
     #[test]
     fn unknown_actions_land_in_more_instead_of_disappearing() {
         assert_eq!(
-            block(
-                &ContextMenuAction::FetchAll { repo_id: RepoId(1) },
-                &tip()
-            ),
+            block(&ContextMenuAction::FetchAll { repo_id: RepoId(1) }, &tip()),
             Block::More
         );
     }

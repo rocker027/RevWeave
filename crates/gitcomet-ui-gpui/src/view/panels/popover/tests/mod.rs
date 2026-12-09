@@ -72,6 +72,5 @@ mod worktree_badge;
 mod worktree_finish;
 mod worktree_finish_ai_click;
 mod worktree_finish_entries;
-mod zz_menu_dump;
 
 mod appearance_and_refs;
