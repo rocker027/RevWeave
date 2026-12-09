@@ -154,12 +154,21 @@ const CODEX_BACKUPS: HistoryRefPreset = HistoryRefPreset::hidden(
      They keep the earlier history visible alongside the current branches.",
 );
 
+const ORCA_CHECKPOINTS: HistoryRefPreset = HistoryRefPreset::hidden(
+    "orca-checkpoints",
+    "Orca checkpoints",
+    &["refs/orca/checkpoints"],
+    "Snapshots of the working tree Orca saves on every agent turn.\n\
+     Each is an unconnected commit, and each new one rebuilds the history index.",
+);
+
 /// GitComet's presets: the defaults, plus the refs the Pro edition writes into
 /// repositories both editions open.
 const GITCOMET_HISTORY_REF_PRESETS: &[HistoryRefPreset] = &[
     HistoryRefPreset::T3_CODE,
     HistoryRefPreset::CLAUDE_CODE,
     CODEX_BACKUPS,
+    ORCA_CHECKPOINTS,
     HistoryRefPreset::hidden(
         "gitcomet-pro",
         "GitComet Pro review refs",
@@ -176,12 +185,13 @@ const GITCOMET_HISTORY_REF_PRESETS: &[HistoryRefPreset] = &[
     HistoryRefPreset::GERRIT_CHANGES,
 ];
 
-/// RevWeave's presets: the defaults plus Codex backups. RevWeave has no Pro
+/// RevWeave's presets: the defaults plus Codex backups and Orca checkpoints. RevWeave has no Pro
 /// edition, so it offers no switch for Pro review refs.
 const REVWEAVE_HISTORY_REF_PRESETS: &[HistoryRefPreset] = &[
     HistoryRefPreset::T3_CODE,
     HistoryRefPreset::CLAUDE_CODE,
     CODEX_BACKUPS,
+    ORCA_CHECKPOINTS,
     HistoryRefPreset::JUJUTSU,
     HistoryRefPreset::MAGIT_WIP,
     HistoryRefPreset::PREFETCH,

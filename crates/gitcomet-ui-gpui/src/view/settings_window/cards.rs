@@ -1953,6 +1953,15 @@ impl SettingsWindowView {
                         "使用 Codex 變基或改寫分支前保留的參照。\n這些參照會讓舊提交與目前的分支同時出現在歷史圖。",
                     ),
                 )
+            } else if preset.id == "orca-checkpoints" {
+                (
+                    text(cx, preset.label, "Orca 檢查點"),
+                    text(
+                        cx,
+                        preset.description,
+                        "Orca 在每次代理回合保存的工作樹快照。\n每個都是獨立提交，每新增一個就會重建歷史索引。",
+                    ),
+                )
             } else {
                 (preset.label, preset.description)
             };

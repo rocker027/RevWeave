@@ -36,6 +36,7 @@ fn a_window_starts_with_the_default_hidden_refs(cx: &mut gpui::TestAppContext) {
         "refs/t3/checkpoints/thread/turn/1",
         "refs/claude/checkpoint-1",
         "refs/codex-backups/feature-side-bar-before-rebase-20261119T073523Z",
+        "refs/orca/checkpoints/2b770afe3e2e72879469ff34/turn-07d9f5b0c1e635c545b1",
         "refs/pull/7/head",
         "refs/notes/commits",
     ] {
@@ -44,6 +45,7 @@ fn a_window_starts_with_the_default_hidden_refs(cx: &mut gpui::TestAppContext) {
     assert!(!filter.excludes("refs/heads/main"));
     assert!(!filter.excludes("refs/remotes/origin/main"));
     assert!(!filter.excludes("refs/codex-backups-extra/example"));
+    assert!(!filter.excludes("refs/orca/other"));
 }
 
 #[gpui::test]
