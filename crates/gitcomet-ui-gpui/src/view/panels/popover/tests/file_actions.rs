@@ -86,9 +86,9 @@ fn commit_menu_has_add_tag_entry(cx: &mut gpui::TestAppContext) {
                     let collapsed = host
                         .context_menu_model(&kind, cx)
                         .expect("collapsed commit menu");
-                    assert!(!context_menu_has_entry(&collapsed, "Add tag…"));
-                    host.expanded_history_action_group = Some((None, HistoryActionGroup::Manage));
-                    host.context_menu_model(&kind, cx)
+                    // Add tag is on the first level of the graph menu.
+                    assert!(context_menu_has_entry(&collapsed, "Add tag…"));
+                    Some(collapsed)
                 })
             })
             .expect("expected commit context menu model");

@@ -23,7 +23,10 @@ pub(super) fn notify_fingerprint(
         std::mem::discriminant(&repo.bare_mode_conversion).hash(&mut hasher);
     }
     hash_popover_kind(popover, &mut hasher);
-    if matches!(popover, PopoverKind::CommitMenu { .. }) {
+    if matches!(
+        popover,
+        PopoverKind::CommitMenu { .. } | PopoverKind::BranchMenu { .. }
+    ) {
         state.git_log_settings.show_history_tags.hash(&mut hasher);
     }
     if matches!(popover, PopoverKind::PullPicker) {
@@ -395,6 +398,18 @@ fn hash_repo_for_popover<H: Hasher>(
         repo.history_rewrite_busy().hash(hasher);
         repo.detached_head_commit.hash(hasher);
         repo.head_commit.hash(hasher);
+    }
+    // A graph chip's branch menu also lists its tip commit's actions, so it
+    // follows the commit menu's inputs too.
+    if matches!(popover, PopoverKind::BranchMenu { .. }) {
+        repo.bisect_rev.hash(hasher);
+        repo.tags_rev.hash(hasher);
+        repo.remote_tags_rev.hash(hasher);
+        repo.large_file_support_rev.hash(hasher);
+        repo.status_rev.hash(hasher);
+        repo.history_state.selected_commit_rev.hash(hasher);
+        repo.history_state.log_rev.hash(hasher);
+        repo.worktrees_rev.hash(hasher);
     }
 
     match popover {

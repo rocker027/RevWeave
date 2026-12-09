@@ -236,6 +236,80 @@ pub(super) fn model(
     {
         targets[..=ix].rotate_right(1);
     }
+    // A tag picked from the row leads with its own group; otherwise the
+    // first level leads and the commit's other refs follow.
+    let picked_tag_leads = matches!(refs, CommitMenuRefs::Only(HistoryMenuRef::Tag(_)));
+    let mut trailing_actions = None;
+    if let Some(commit) = commit.as_ref() {
+        // The leading branch's actions join the commit's on the first level.
+        let primary = targets.iter().find_map(|target| match target {
+            HistoryMenuRef::Branch(branch) => Some(branch.clone()),
+            HistoryMenuRef::Tag(_) => None,
+        });
+        // A local branch's upstream at the same commit is covered by its
+        // push and delete entries, as GitKraken folds it into the local row.
+        let upstream = primary.as_ref().and_then(|primary| match primary {
+            BranchMenuTarget::Local { name } => repo
+                .branches
+                .ready()?
+                .iter()
+                .find(|branch| branch.name == *name)?
+                .upstream
+                .as_ref()
+                .map(|upstream| {
+                    HistoryMenuRef::Branch(BranchMenuTarget::remote(
+                        &upstream.remote,
+                        &upstream.branch,
+                    ))
+                }),
+            BranchMenuTarget::Remote { .. } => None,
+        });
+        let primary_ref = primary.clone().map(HistoryMenuRef::Branch);
+        targets.retain(|target| {
+            Some(target) != primary_ref.as_ref() && Some(target) != upstream.as_ref()
+        });
+        let branch = primary
+            .as_ref()
+            .map(|primary| branch::model(this, repo_id, primary, false, true, language));
+        // Name the branch the first-level branch actions act on.
+        if let Some(primary) = primary.as_ref() {
+            model.items[0] = ContextMenuItem::Header(
+                format!(
+                    "{} · {} {}",
+                    primary.display_name(),
+                    language.text("Commit", "提交"),
+                    sha.get(..8).unwrap_or(sha)
+                )
+                .into(),
+            );
+        }
+        // The branch a reset moves, named as the branch menu names it.
+        let current_branch = repo
+            .head_branch
+            .ready()
+            .map(String::as_str)
+            .filter(|head| !head.is_empty() && *head != "HEAD")
+            .unwrap_or("HEAD");
+        let flat = super::history_flat_menu::model(
+            this.expanded_history_action_group
+                .as_ref()
+                .filter(|(target, _)| target.is_none())
+                .map(|(_, group)| *group),
+            commit,
+            branch.as_ref(),
+            commit_id,
+            current_branch,
+            language,
+        );
+        if picked_tag_leads {
+            trailing_actions = Some(flat);
+        } else {
+            append_flat_actions(&mut model, flat);
+            if !targets.is_empty() {
+                model.items.push(ContextMenuItem::Separator);
+            }
+        }
+    }
     for target in targets {
         let expanded = this.expanded_history_ref.as_ref() == Some(&target);
         let mut label = match &target {
@@ -353,6 +427,12 @@ pub(super) fn model(
             model.items.push(ContextMenuItem::Separator);
         }
     }
+    if let Some(flat) = trailing_actions {
+        if !matches!(model.items.last(), Some(ContextMenuItem::Separator)) {
+            model.items.push(ContextMenuItem::Separator);
+        }
+        append_flat_actions(&mut model, flat);
+    }
     if chooser {
         append_chooser_load_state(
             &mut model,
@@ -403,14 +483,19 @@ pub(super) fn model(
             _ => language.text("Loading tags…", "正在載入標籤…").into(),
         }));
     }
-    if model.items.len() > 3 {
-        model.items.push(ContextMenuItem::Separator);
-    }
-    if let Some(commit) = commit {
-        let commit = super::history_action_groups::model(this, commit, None, language);
-        append_actions(&mut model, commit, false, None);
-    }
     model
+}
+
+/// Append the single-level actions, keeping their folded groups' ranges.
+fn append_flat_actions(model: &mut ContextMenuModel, flat: ContextMenuModel) {
+    let offset = model.items.len();
+    let groups = flat.groups.clone();
+    append_actions(model, flat, false, None);
+    model.groups.extend(
+        groups
+            .into_iter()
+            .map(|range| range.start + offset..range.end + offset),
+    );
 }
 
 fn append_chooser_load_state<T>(

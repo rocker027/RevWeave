@@ -356,7 +356,8 @@ fn combined_history_ref_groups_keep_exact_targets_and_toggle_with_keyboard(
                 let groups = model.items.iter().filter_map(|item| match item {
                     ContextMenuItem::Entry { label, action, .. } if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryRefGroup { .. }) => Some(label.as_ref()), _ => None,
                 }).collect::<Vec<_>>();
-                assert_eq!(groups, ["Local branch main", "Local branch release", "Remote branch team/alice/release", "Tag release"]);
+                // The checked-out branch leads and its actions join the first level.
+                assert_eq!(groups, ["Local branch release", "Remote branch team/alice/release", "Tag release"]);
                 host.context_menu_selected_ix = model.items.iter().position(|item| matches!(item, ContextMenuItem::Entry { label, .. } if label == "Local branch release"));
             });
         });
@@ -492,7 +493,6 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
         open(state.clone(), CommitMenuRefs::All, cx),
         OpenedMenu {
             groups: vec![
-                "Local branch main".into(),
                 "Local branch release".into(),
                 "Remote branch team/alice/release".into(),
                 "Tag release".into(),
@@ -508,7 +508,8 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
             cx
         ),
         OpenedMenu {
-            groups: vec!["Local branch release".into()],
+            // The picked branch's actions are on the first level.
+            groups: vec![],
             copied_branch_names: vec!["release".into()],
             expanded: Some(local_release),
         }
@@ -520,7 +521,7 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
             cx
         ),
         OpenedMenu {
-            groups: vec!["Remote branch team/alice/release".into()],
+            groups: vec![],
             copied_branch_names: vec!["team/alice/release".into()],
             expanded: Some(remote_release),
         }
@@ -552,7 +553,7 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
             cx,
         )
         .groups,
-        ["Local branch main"]
+        Vec::<String>::new()
     );
     assert_eq!(
         open(state.clone(), CommitMenuRefs::Only(tag_release), cx).groups,
@@ -561,7 +562,6 @@ fn commit_menu_for_one_picked_ref_lists_only_that_ref(cx: &mut gpui::TestAppCont
     assert_eq!(
         open(state, CommitMenuRefs::All, cx).groups,
         [
-            "Local branch main",
             "Local branch release",
             "Remote branch team/alice/release",
             "Loading tags…"
@@ -581,7 +581,8 @@ fn history_ref_submenus_share_the_sidebar_header_surface(cx: &mut gpui::TestAppC
         repos: vec![repo],
         ..AppState::test_default()
     });
-    cx.simulate_resize(gpui::size(px(1200.0), px(1400.0)));
+    // Tall enough to paint the first level and every ref group below it.
+    cx.simulate_resize(gpui::size(px(1200.0), px(2600.0)));
     let (model, theme) = cx.update(|window, app| {
         view.update(app, |this, cx| {
             this.state = state.clone();
@@ -615,15 +616,16 @@ fn history_ref_submenus_share_the_sidebar_header_surface(cx: &mut gpui::TestAppC
     });
     crate::view::test_support::redraw(cx);
 
-    // Every ref is a group; only the open one carries its actions with it.
-    assert_eq!(model.groups.len(), 4);
+    // The folded reset and more rows, and every ref but the leading one, are
+    // groups; only the open ref carries its actions with it.
+    assert_eq!(model.groups.len(), 5);
     let open = model
         .groups
         .iter()
         .find(|range| range.len() > 1)
         .unwrap()
         .clone();
-    assert!(model.groups.iter().filter(|range| range.len() == 1).count() == 3);
+    assert!(model.groups.iter().filter(|range| range.len() == 1).count() == 4);
     assert!(matches!(model.items[open.end], ContextMenuItem::Separator));
     let selector = |ix: usize| -> &'static str {
         match &model.items[ix] {
@@ -656,20 +658,25 @@ fn history_ref_submenus_share_the_sidebar_header_surface(cx: &mut gpui::TestAppC
     let last = cx.debug_bounds(selector(last)).unwrap();
     assert_eq!(block.top(), header.top());
     assert_eq!(block.bottom(), last.bottom());
-    // The commit's own actions stay on the plain menu surface below.
-    let commit_action = (open.end..model.items.len())
-        .rev()
+    // The first-level actions stay on the plain menu surface above.
+    let commit_action = (0..open.start)
         .find(|ix| {
-            matches!(model.items[*ix], ContextMenuItem::Entry { .. })
+            matches!(&model.items[*ix], ContextMenuItem::Entry { label, .. } if label == "Copy commit SHA")
                 && !model.groups.iter().any(|range| range.contains(ix))
         })
         .unwrap();
+    let commit_action_ix = commit_action;
     let commit_action = cx.debug_bounds(selector(commit_action)).unwrap();
-    for range in &model.groups {
+    // The ref groups follow the first level; the folded reset row sits in it.
+    for range in model
+        .groups
+        .iter()
+        .filter(|range| range.start > commit_action_ix)
+    {
         let group = cx
             .debug_bounds(format!("context_menu_group_{}", range.start).leak())
             .unwrap();
-        assert!(commit_action.top() >= group.bottom());
+        assert!(commit_action.bottom() <= group.top());
     }
 
     let entry_at_depth = |depth| {
@@ -1038,7 +1045,7 @@ fn pull_controls_on_adjusted_branches_follow_annex_support_and_settings(
 }
 
 #[gpui::test]
-fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpui::TestAppContext) {
+fn graph_folded_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let mut repo = ref_repo();
     repo.remotes = Loadable::Ready(Arc::new(vec![Remote {
@@ -1065,7 +1072,9 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
         view.read(app).popover_host.clone().update(app, |host, cx| {
             host.open_popover_at(kind.clone(), point(px(20.0), px(20.0)), window, cx);
             let model = host.context_menu_model(host.popover.as_ref().unwrap(), cx).unwrap();
-            assert!(!model.entry_labels().contains(&"Copy commit permalink"));
+            // Copy actions are on the first level; only the reset modes fold.
+            assert!(model.entry_labels().contains(&"Copy commit permalink"));
+            assert!(!model.entry_labels().contains(&"Reset (--hard) to here"));
             assert!(model.items.iter().any(|item| matches!(item,
                 ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
                     ContextMenuAction::CopyCommitSha { commit_id: target } if target == &commit_id))));
@@ -1073,10 +1082,10 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
                 ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
                     ContextMenuAction::OpenPopover { kind: PopoverKind::CreateBranchFromRefPrompt { target, .. } }
                         if target == commit_id.as_ref()))));
-            let copy = model.items.iter().position(|item| matches!(item,
+            let reset = model.items.iter().position(|item| matches!(item,
                 ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(), ContextMenuAction::ToggleHistoryActionGroup {
-                    target: None, group: HistoryActionGroup::CopyCompare }))).unwrap();
-            host.context_menu_selected_ix = Some(copy);
+                    target: None, group: HistoryActionGroup::Reset }))).unwrap();
+            host.context_menu_selected_ix = Some(reset);
         });
         let _ = window.draw(app);
     });
@@ -1085,13 +1094,12 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
         view.read(app).popover_host.clone().update(app, |host, cx| {
             assert_eq!(
                 host.expanded_history_action_group,
-                Some((None, HistoryActionGroup::CopyCompare))
+                Some((None, HistoryActionGroup::Reset))
             );
             let model = host.context_menu_model(&kind, cx).unwrap();
-            let expected_link = format!("https://github.com/example/project/commit/{}", commit_id.as_ref());
             assert!(model.items.iter().any(|item| matches!(item,
-                ContextMenuItem::Entry { label, action, .. } if label == "Copy commit permalink"
-                    && matches!(action.as_ref(), ContextMenuAction::CopyText { text } if text == &expected_link)
+                ContextMenuItem::Entry { label, action, .. } if label == "Reset (--hard) to here"
+                    && matches!(action.as_ref(), ContextMenuAction::OpenPopover { kind: PopoverKind::ResetPrompt { target, mode: ResetMode::Hard, .. } } if target == commit_id.as_ref())
             )));
             assert_eq!(
                 model
@@ -1100,16 +1108,16 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
                     .filter(|label| *label == "Copy commit SHA")
                     .count(),
                 1,
-                "expanding the copy group must not duplicate the primary action"
+                "expanding the reset group must not duplicate a first-level action"
             );
         });
         let _ = window.draw(app);
     });
     let group_icon = cx
-        .debug_bounds("context_menu_entry_icon_Copy and compare")
+        .debug_bounds("context_menu_entry_icon_Reset main to this commit")
         .unwrap();
     let child_icon = cx
-        .debug_bounds("context_menu_entry_icon_Copy commit title")
+        .debug_bounds("context_menu_entry_icon_Reset (--soft) to here")
         .unwrap();
     let sibling_icon = cx
         .debug_bounds("context_menu_entry_icon_Copy commit SHA")
@@ -1133,7 +1141,7 @@ fn graph_action_groups_expand_with_keyboard_and_reset_when_reopened(cx: &mut gpu
                 .popover_host
                 .read(app)
                 .expanded_history_action_group,
-            Some((None, HistoryActionGroup::CopyCompare))
+            Some((None, HistoryActionGroup::Reset))
         )
     });
     simulate_key_press(cx, "enter");

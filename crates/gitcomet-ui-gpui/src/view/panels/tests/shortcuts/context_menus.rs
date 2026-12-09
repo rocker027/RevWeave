@@ -179,7 +179,7 @@ fn extension_ref_menu_entries_run_with_the_menus_target(cx: &mut gpui::TestAppCo
     ];
     for (kind, expected, next) in cases {
         let model = if matches!(kind, PopoverKind::CommitMenu { .. }) {
-            open_context_menu_group_for(cx, &view, kind.clone(), HistoryActionGroup::Manage)
+            open_context_menu_group_for(cx, &view, kind.clone(), HistoryActionGroup::More)
         } else {
             cx.update(|_window, app| context_menu_model_for(&view, app, kind.clone()))
         };
@@ -195,10 +195,11 @@ fn extension_ref_menu_entries_run_with_the_menus_target(cx: &mut gpui::TestAppCo
                 "the entry closes the view-shaping entries in {kind:?}"
             );
         } else {
-            assert!(labels.contains(&"Create and manage"));
+            // Extension entries fold into the graph menu's More group.
+            assert!(labels.contains(&"More"));
             assert!(
-                !labels.contains(&"Export patch…"),
-                "the Copy group stays collapsed when Manage is opened"
+                !labels.contains(&"Reset (--hard) to here"),
+                "the reset group stays collapsed when More is opened"
             );
         }
         let action = model
@@ -1019,9 +1020,11 @@ fn file_and_diff_context_menu_shortcuts_match_expected_actions(cx: &mut gpui::Te
             },
         )
     });
+    // Shortcuts follow the graph menu's blocks: integrate, checkout,
+    // rewrite, copy, then tags.
     assert_declared_shortcuts(
         &commit_model,
-        &["C", "T", "D", "P", "E", "R", "B", "I", "M"],
+        &["B", "I", "M", "D", "P", "E", "R", "C", "T"],
     );
     assert_shortcut_action!(
         commit_model,
@@ -1518,7 +1521,8 @@ fn commit_context_menu_disables_history_rewrites_during_active_operations(
                 commit_id: commit_id.clone(),
                 refs: CommitMenuRefs::All,
             },
-            HistoryActionGroup::History,
+            // Any folded group: the rewrites themselves are on the first level.
+            HistoryActionGroup::Reset,
         )
     };
     assert!(
@@ -1537,7 +1541,8 @@ fn commit_context_menu_disables_history_rewrites_during_active_operations(
                 commit_id: commit_id.clone(),
                 refs: CommitMenuRefs::All,
             },
-            HistoryActionGroup::History,
+            // Any folded group: the rewrites themselves are on the first level.
+            HistoryActionGroup::Reset,
         );
         assert!(
             context_menu_entry_disabled_by_label(&model, "Cherry-pick"),

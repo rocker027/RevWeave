@@ -2747,7 +2747,7 @@ fn fixup_menu_entry(
                             refs: crate::view::CommitMenuRefs::All,
                         },
                         None,
-                        Some(crate::view::panels::HistoryActionGroup::History),
+                        Some(crate::view::panels::HistoryActionGroup::More),
                         cx,
                     )
                     .expect("expected the commit menu");

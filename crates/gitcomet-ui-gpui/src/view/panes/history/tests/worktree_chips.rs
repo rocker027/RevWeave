@@ -412,8 +412,8 @@ fn graph_branch_chip_delete_group_confirms_the_clicked_local_and_its_named_upstr
         crate::view::test_support::redraw(cx);
     };
     open_branch_menu(cx);
+    // The delete choices are on the graph menu's first level.
     let both = "context_menu_delete_local_and_remote_branches";
-    assert!(cx.debug_bounds(both).is_none());
     let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
         let bounds = cx
             .debug_bounds(selector)
@@ -422,7 +422,6 @@ fn graph_branch_chip_delete_group_confirms_the_clicked_local_and_its_named_upstr
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         crate::view::test_support::redraw(cx);
     };
-    click(cx, "context_menu_graph_group_delete");
     assert!(
         cx.debug_bounds("context_menu_delete_local_branch")
             .is_some()
@@ -461,7 +460,6 @@ fn graph_branch_chip_delete_group_confirms_the_clicked_local_and_its_named_upstr
     assert_closed_on_graph(cx);
     assert_eq!(store.snapshot().repos[0].local_actions_in_flight, 0);
     open_branch_menu(cx);
-    click(cx, "context_menu_graph_group_delete");
     click(cx, both);
     click(cx, "branch_delete_go");
     assert_closed_on_graph(cx);
@@ -551,9 +549,20 @@ fn graph_linked_branch_menu_opens_exact_worktree_first_without_checkout(
         })
     });
     let expected_path = worktree_path("target-linked");
+    // Sync and integrate rows come first; the checkout block opens on the
+    // linked worktree.
+    let first_checkout = actions.iter().find(|action| {
+        matches!(
+            action,
+            ContextMenuAction::OpenRepo { .. }
+                | ContextMenuAction::CheckoutBranch { .. }
+                | ContextMenuAction::CheckoutCommit { .. }
+                | ContextMenuAction::OpenWorktreeAddPrompt { .. }
+        )
+    });
     assert!(
-        matches!(actions.first(), Some(ContextMenuAction::OpenRepo {path}) if path == &expected_path),
-        "the first actionable row must open the precise linked worktree, not check out its branch"
+        matches!(first_checkout, Some(ContextMenuAction::OpenRepo {path}) if path == &expected_path),
+        "the first checkout row must open the precise linked worktree, not check out its branch"
     );
     assert_eq!(
         actions

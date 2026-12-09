@@ -85,6 +85,10 @@ pub(in crate::view) enum HistoryActionGroup {
     CopyCompare,
     History,
     Delete,
+    /// The single-level graph menu's folded reset modes.
+    Reset,
+    /// The single-level graph menu's folded rarely used actions.
+    More,
 }
 
 #[derive(Clone)]

@@ -210,7 +210,7 @@ fn settle(
 fn rebased_graph_branch_push_confirms_the_selected_branch_without_switching_head(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::view::panels::{ContextMenuAction, HistoryActionGroup};
+    use crate::view::panels::ContextMenuAction;
 
     cx.update(|app| {
         app.set_global(crate::localization::Language::TraditionalChinese);
@@ -277,6 +277,9 @@ fn rebased_graph_branch_push_confirms_the_selected_branch_without_switching_head
         })
     });
     let push_selected = |cx: &mut gpui::VisualTestContext| {
+        // The graph chip's menu reads the branch tip, so the host must hold
+        // the settled snapshot.
+        publish(cx, &view, store.snapshot());
         cx.update(|window, app| {
             let host = view.read(app).popover_host.clone();
             host.update(app, |host, cx| {
@@ -291,20 +294,7 @@ fn rebased_graph_branch_push_confirms_the_selected_branch_without_switching_head
                     window,
                     cx,
                 );
-                let group = host
-                    .context_menu_actions_for_test(&kind, cx)
-                    .into_iter()
-                    .find(|action| {
-                        matches!(
-                            action,
-                            ContextMenuAction::ToggleHistoryActionGroup {
-                                group: HistoryActionGroup::Sync,
-                                ..
-                            }
-                        )
-                    })
-                    .expect("graph remote group");
-                host.context_menu_activate_action(group, window, cx);
+                // Push is on the graph menu's first level.
                 let action = host
                     .context_menu_actions_for_test(&kind, cx)
                     .into_iter()

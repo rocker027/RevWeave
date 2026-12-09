@@ -36,6 +36,7 @@ pub(in crate::view) use fixup_commit::fixup_target_blocker as fixup_target_block
 mod focus;
 mod history_action_groups;
 mod history_branch_filter;
+mod history_flat_menu;
 mod history_refs;
 mod large_file;
 mod local_file_link;
@@ -817,6 +818,21 @@ impl PopoverHost {
                     .active_invoker
                     .as_ref()
                     .is_some_and(|id| id.starts_with("history_branch_chip_menu_"));
+                // A graph chip offers its commit's actions too, with the
+                // branch leading, as the row's menu does for its refs.
+                let tip = graph_actions
+                    .then(|| self.state.repos.iter().find(|repo| repo.id == *repo_id))
+                    .flatten()
+                    .and_then(|repo| crate::view::rows::sidebar::branch_commit_id(repo, target));
+                if let Some(tip) = tip {
+                    return history_refs::model(
+                        self,
+                        *repo_id,
+                        &tip,
+                        &CommitMenuRefs::Only(HistoryMenuRef::Branch(target.clone())),
+                        language,
+                    );
+                }
                 let model = branch::model(self, *repo_id, target, true, graph_actions, language);
                 if graph_actions {
                     history_action_groups::model(

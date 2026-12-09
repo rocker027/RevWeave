@@ -1347,19 +1347,19 @@ fn branch_menu_groups_actions_in_sidebar_and_history(cx: &mut gpui::TestAppConte
                         action.as_ref(), ContextMenuAction::MergeRef { reference, .. }
                             if reference == tip.as_ref()
                     ))), "the merge action immediately targets the selected remote tip");
-                assert!(history.items.iter().any(|item| matches!(item,
-                    ContextMenuItem::Entry { label, action, .. }
-                        if label == "Create and manage" && matches!(action.as_ref(),
-                            ContextMenuAction::ToggleHistoryActionGroup { group: HistoryActionGroup::Manage, .. }))));
+                // The picked branch's actions share the first level with the
+                // commit's: no category groups, one tag entry (the commit's).
+                assert!(!history.items.iter().any(|item| matches!(item,
+                    ContextMenuItem::Entry { action, .. } if matches!(action.as_ref(),
+                        ContextMenuAction::ToggleHistoryActionGroup { group: HistoryActionGroup::Manage, .. }))));
                 assert!(!history.items.iter().any(|item| matches!(item,
                     ContextMenuItem::Entry { label, .. } if label == "Create tag…")));
-                host.expanded_history_action_group = Some((Some(history_ref), HistoryActionGroup::Manage));
-                let expanded = host.context_menu_model(&kind, cx).expect("expanded history actions");
-                for model in [&remote, &expanded] {
+                let _ = history_ref;
+                for (model, label) in [(&remote, "Create tag…"), (&history, "Add tag…")] {
                     let tag_index = model.items.iter().position(|item| matches!(
                         item,
-                        ContextMenuItem::Entry { label, disabled: true, .. } if label.as_ref() == "Create tag…"
-                    )).expect("disabled Create tag action");
+                        ContextMenuItem::Entry { label: candidate, disabled: true, .. } if candidate.as_ref() == label
+                    )).expect("disabled tag action");
                     assert!(model.entry_tooltips[&tag_index].contains("Show tags in history view"));
                 }
 
@@ -2130,13 +2130,10 @@ fn branch_menu_interactive_rebase_uses_the_local_tip_and_respects_head_and_busy_
                             ))
                         })
                     };
-                    assert!(!ordinary_rebase(&menu));
+                    // The graph menu lists the ordinary rebase beside the
+                    // interactive one, on the first level.
                     if tip != &head {
-                        let group_target = matches!(kind, PopoverKind::BranchMenu { .. })
-                            .then(|| HistoryMenuRef::Branch(target.clone()));
-                        host.expanded_history_action_group =
-                            Some((group_target, HistoryActionGroup::History));
-                        assert!(ordinary_rebase(&host.context_menu_model(kind, cx).unwrap()));
+                        assert!(ordinary_rebase(&menu));
                     }
                 }
                 host.open_popover_at(
@@ -3071,8 +3068,9 @@ fn commit_menu_leaves_out_branches_of_remotes_hidden_from_history(cx: &mut gpui:
         })
         .collect::<Vec<_>>()
     });
+    // The visible remote branch leads, so its actions are on the first level.
     assert!(
-        labels.contains(&"Remote branch origin/main".to_string()),
+        labels.contains(&"Mark origin/main for comparison".to_string()),
         "{labels:?}"
     );
     assert!(

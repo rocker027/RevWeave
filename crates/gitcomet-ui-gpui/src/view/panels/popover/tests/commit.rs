@@ -745,7 +745,8 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
         ]
     );
 
-    // Many branches: the copies move into each branch's own group.
+    // Many branches: the commit offers none, and the leading branch, whose
+    // actions are on the first level, offers its own.
     assert_eq!(
         copy_entries(
             cx,
@@ -754,7 +755,7 @@ fn copy_branch_name_entries_follow_the_commits_branches(cx: &mut gpui::TestAppCo
                 .to_vec(),
             Vec::new(),
         ),
-        Vec::<(String, String)>::new()
+        vec![("Copy branch name".into(), "feat/a".into())]
     );
 
     // Only a remote branch: copy it the way its own menu does.
@@ -833,29 +834,38 @@ fn commit_menu_lists_the_checked_out_branch_first(cx: &mut gpui::TestAppContext)
             .copied()
             .filter(|label| label.starts_with("Local branch"))
             .collect::<Vec<_>>(),
+        // The checked-out branch leads, on the first level.
         [
-            "Local branch main",
             "Local branch feat/a",
             "Local branch menu-a",
             "Local branch menu-b"
         ]
     );
-    // Four branches put "Copy branch name" in each branch's own group only.
-    assert!(
-        !labels
+    // Four branches leave the commit's copies out; only the leading branch
+    // offers its name on the first level.
+    assert_eq!(
+        labels
             .iter()
-            .any(|label| label.starts_with("Copy branch name"))
+            .filter(|label| label.starts_with("Copy branch name"))
+            .count(),
+        1
     );
     let expanded = menu(cx, Some("menu-a"));
-    let mut copies = expanded.items.iter().filter_map(|item| match item {
-        ContextMenuItem::Entry {
-            label,
-            action,
-            disabled: false,
-            ..
-        } if label == "Copy branch name" => Some(action.as_ref().clone()),
-        _ => None,
-    });
+    let mut copies = expanded
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| match item {
+            ContextMenuItem::Entry {
+                label,
+                action,
+                disabled: false,
+                ..
+            } if label == "Copy branch name" && expanded.entry_depths.contains_key(&ix) => {
+                Some(action.as_ref().clone())
+            }
+            _ => None,
+        });
     let copy = copies.next().expect("the expanded branch offers its name");
     assert!(copies.next().is_none());
     cx.update(|window, app| {
