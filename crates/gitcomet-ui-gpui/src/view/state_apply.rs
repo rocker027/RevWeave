@@ -751,6 +751,7 @@ impl GitCometView {
             && canvas_requested(&self.state, next.as_ref());
         let commit_selected = newly_selected_commit(&self.state, next.as_ref());
         self.state = next;
+        self.observe_worktree_sync_handoff(cx);
         if commit_selected {
             // The details pane shows the highlighted commit: a selection
             // opens it, as closing it drops the selection.

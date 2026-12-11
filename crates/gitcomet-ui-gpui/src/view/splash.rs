@@ -694,6 +694,17 @@ impl GitCometView {
     ) -> AnyElement {
         let home_active = self.is_home_screen_active();
         self.home.update(cx, |home, _| home.set_active(home_active));
+        let repository_chrome = renders_full_chrome(self.view_mode)
+            && !self.is_startup_repository_loading_screen_active()
+            && !home_active;
+        let finish_workspace = self.finish_workspace_is_open(cx);
+        let sidebar_visible = repository_chrome
+            && self.focused_diff_pane.is_none()
+            && !finish_workspace
+            && !self.sidebar_collapsed;
+        self.sidebar_pane.update(cx, |pane, cx| {
+            pane.set_worktree_workspace_mounted(sidebar_visible, cx);
+        });
         if let Some(pane) = &self.focused_diff_pane {
             let language = Language::current(cx);
             return div()
@@ -745,9 +756,6 @@ impl GitCometView {
         // With a repository open the viewer takes only the main slot below, so
         // the sidebar, details and action bar stay put. Without one there is no
         // chrome to keep, and the viewer gets the whole content card.
-        let repository_chrome = renders_full_chrome(self.view_mode)
-            && !self.is_startup_repository_loading_screen_active()
-            && !self.is_home_screen_active();
         if self.documents_active && !repository_chrome {
             return div()
                 .flex()
@@ -801,7 +809,7 @@ impl GitCometView {
                     self.action_bar.clone(),
                     action_bar_height(cx),
                 ))
-                .child(if self.finish_workspace_is_open(cx) {
+                .child(if finish_workspace {
                     div()
                         .flex_1()
                         .min_w_0()

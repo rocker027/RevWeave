@@ -532,6 +532,27 @@ mod badges {
     }
 
     #[gpui::test]
+    fn worktree_workspace_return_control_follows_the_active_checkout(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let repo_id = RepoId(1);
+        let (view, cx) = draw_with_repo(cx, repo_with_worktrees(repo_id), repo_id);
+        assert!(cx.debug_bounds("worktree_return_primary").is_none());
+        let mut linked = repo_with_worktrees(repo_id);
+        linked.spec.workdir = PathBuf::from("/tmp/ws/feature");
+        linked.head_branch = Loadable::Ready("feat/badges".into());
+        linked.worktrees_rev += 1;
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                push_test_state(this, app_state_with_repo(linked, repo_id), cx);
+            });
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("worktree_return_primary").is_some());
+        assert!(cx.debug_bounds("worktree_badge").is_some());
+    }
+
+    #[gpui::test]
     fn pull_and_push_follow_the_local_branch_without_an_upstream_badge(
         cx: &mut gpui::TestAppContext,
     ) {

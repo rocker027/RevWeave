@@ -92,6 +92,10 @@ pub(crate) fn push_read_only_diff_flags(cmd: &mut Command) {
 
 pub(crate) fn git_workdir_cmd_for(workdir: &Path) -> Command {
     let mut cmd = git_command();
+    if LOCAL_OBJECTS_ONLY.get() {
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+    }
     if super::background::background_git_enabled() {
         credentials_without_prompts(&mut cmd);
     }
@@ -99,6 +103,23 @@ pub(crate) fn git_workdir_cmd_for(workdir: &Path) -> Command {
     crate::test_support::apply_git_command_environment(&mut cmd);
     cmd.arg("-C").arg(workdir);
     cmd
+}
+
+thread_local! {
+    static LOCAL_OBJECTS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keep every Git helper in a local-only operation from fetching a missing
+/// promisor object, including older Git versions without GIT_NO_LAZY_FETCH.
+pub(crate) fn with_local_objects_only<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOCAL_OBJECTS_ONLY.set(self.0);
+        }
+    }
+    let _restore = Restore(LOCAL_OBJECTS_ONLY.replace(true));
+    run()
 }
 
 pub(super) fn command_may_require_auth(cmd: &Command) -> bool {

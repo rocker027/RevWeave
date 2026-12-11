@@ -21,6 +21,7 @@ pub enum SidebarMode {
     #[default]
     Branches,
     Files,
+    Worktrees,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

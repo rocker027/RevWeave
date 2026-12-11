@@ -1181,6 +1181,11 @@ pub enum Msg {
         repo_id: RepoId,
         context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
     },
+    SyncWorktree {
+        repo_id: RepoId,
+        preview: std::sync::Arc<gitcomet_core::worktree_sync::WorktreeSyncPreview>,
+        strategy: gitcomet_core::worktree_sync::WorktreeSyncStrategy,
+    },
     MergeRef {
         repo_id: RepoId,
         reference: String,

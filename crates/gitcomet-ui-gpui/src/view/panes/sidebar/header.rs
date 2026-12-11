@@ -2,8 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SidebarTabTarget {
-    Branches,
-    Files,
+    Host(SidebarMode),
     History,
     Extension(usize),
 }
@@ -19,9 +18,11 @@ impl SidebarTabTarget {
     /// The tools after the tabs while this tab is selected, in order.
     fn tools(self) -> &'static [SidebarTool] {
         match self {
-            Self::Branches => &[SidebarTool::LocateBranch],
-            Self::Files => &[SidebarTool::ExplorerSettings, SidebarTool::LocateFile],
-            Self::History | Self::Extension(_) => &[],
+            Self::Host(SidebarMode::Branches) => &[SidebarTool::LocateBranch],
+            Self::Host(SidebarMode::Files) => {
+                &[SidebarTool::ExplorerSettings, SidebarTool::LocateFile]
+            }
+            Self::Host(SidebarMode::Worktrees) | Self::History | Self::Extension(_) => &[],
         }
     }
 }
@@ -44,10 +45,7 @@ impl SidebarPaneView {
         } else if let Some(index) = contributed {
             SidebarTabTarget::Extension(index)
         } else {
-            match self.state.sidebar_mode {
-                SidebarMode::Branches => SidebarTabTarget::Branches,
-                SidebarMode::Files => SidebarTabTarget::Files,
-            }
+            SidebarTabTarget::Host(self.state.sidebar_mode)
         };
         let mut tabs: Vec<(
             SidebarTabTarget,
@@ -64,18 +62,26 @@ impl SidebarPaneView {
             let branches = text(cx, "Branches", "分支");
             let files = text(cx, "Files", "檔案");
             tabs.push((
-                SidebarTabTarget::Branches,
+                SidebarTabTarget::Host(SidebarMode::Branches),
                 "sidebar_tab_branches".into(),
                 branches.into(),
                 Some("icons/git_branch.svg".into()),
                 branches.into(),
             ));
             tabs.push((
-                SidebarTabTarget::Files,
+                SidebarTabTarget::Host(SidebarMode::Files),
                 "sidebar_tab_files".into(),
                 files.into(),
                 Some("icons/folder.svg".into()),
                 files.into(),
+            ));
+            let worktrees = text(cx, "Worktrees", "工作樹");
+            tabs.push((
+                SidebarTabTarget::Host(SidebarMode::Worktrees),
+                "sidebar_tab_worktrees".into(),
+                worktrees.into(),
+                Some(crate::view::rows::sidebar::WORKTREE_ICON_PATH.into()),
+                worktrees.into(),
             ));
         }
         if self.file_history_visible(cx) {
@@ -133,7 +139,7 @@ impl SidebarPaneView {
         let scaled_px = ui_scale::scaler(ui_scale_percent);
         let (header, targets, active) = self.header(cx);
         let bg = crate::theme::content_header_bg(theme);
-        let bg = if active == SidebarTabTarget::Files
+        let bg = if active == SidebarTabTarget::Host(SidebarMode::Files)
             && self
                 .active_repo()
                 .is_some_and(|repo| repo.browsing_commit().is_some())
@@ -290,12 +296,7 @@ impl SidebarPaneView {
                 cx,
                 move |this, index, window, cx| {
                     match targets[index] {
-                        SidebarTabTarget::Branches | SidebarTabTarget::Files => {
-                            let mode = if targets[index] == SidebarTabTarget::Branches {
-                                SidebarMode::Branches
-                            } else {
-                                SidebarMode::Files
-                            };
+                        SidebarTabTarget::Host(mode) => {
                             this.file_history_selected = false;
                             this.store.dispatch(Msg::SetSidebarMode { mode });
                             this.select_routed_tab(None, window, cx);
@@ -306,6 +307,7 @@ impl SidebarPaneView {
                             this.select_routed_tab(Some(index), window, cx);
                         }
                     }
+                    this.sync_worktree_workspace(cx);
                     cx.emit(SidebarHeaderChanged);
                     cx.notify();
                 },

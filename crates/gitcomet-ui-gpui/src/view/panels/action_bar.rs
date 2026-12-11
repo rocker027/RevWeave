@@ -431,6 +431,7 @@ impl ActionBarView {
             repo.open_rev.hash(&mut hasher);
             repo.repository_mode.hash(&mut hasher);
             std::mem::discriminant(&repo.bare_mode_conversion).hash(&mut hasher);
+            repo.worktrees_rev.hash(&mut hasher);
             repo.head_branch_rev.hash(&mut hasher);
             repo.branches_rev.hash(&mut hasher);
             repo.remotes_rev.hash(&mut hasher);
@@ -1156,9 +1157,14 @@ impl BarItemOwner for ActionBarView {
             let repo_id = repo.id;
             let label = super::repo_tabs_bar::workdir_label(repo, &self.state.repos);
             let workdir = repo.spec.workdir.display().to_string();
-            let repository = crate::view::path_display::repo_path_name(
-                super::repo_tabs_bar::primary_workdir(repo),
-            );
+            let primary = super::repo_tabs_bar::primary_workdir(repo);
+            let linked = primary != repo.spec.workdir;
+            let label = if linked {
+                format!("WT · {label}").into()
+            } else {
+                label
+            };
+            let repository = crate::view::path_display::repo_path_name(primary);
             let worktree = crate::view::path_display::repo_path_name(&repo.spec.workdir);
             let identity = match repo.head_branch.ready() {
                 Some(branch) => format!("{repository} / {worktree} · {branch}"),
@@ -1168,7 +1174,7 @@ impl BarItemOwner for ActionBarView {
             let is_active = active_invoker
                 .as_ref()
                 .is_some_and(|id| id.as_ref() == invoker.as_ref());
-            components::Button::new("worktree_badge", label)
+            let picker = components::Button::new("worktree_badge", label)
                 .truncate_label()
                 .start_slot(icon("icons/git_worktree.svg", icon_primary))
                 .style(components::ButtonStyle::Subtle)
@@ -1193,7 +1199,37 @@ impl BarItemOwner for ActionBarView {
                         language.text("Switch worktree", "切換工作樹")
                     )
                     .into(),
-                )
+                );
+            if !linked {
+                return picker.into_any_element();
+            }
+
+            let primary = primary.to_path_buf();
+            let tooltip = format!(
+                "{}\n{}",
+                language.text("Return to primary checkout", "返回主工作樹"),
+                primary.display()
+            );
+            let return_to_primary = components::Button::new("worktree_return_primary", "")
+                .style(components::ButtonStyle::Transparent)
+                .start_slot(icon("icons/arrow_left.svg", icon_muted))
+                .on_click(theme, cx, move |_this, _event, window, cx| {
+                    crate::app::open_worktree_from_view(
+                        cx,
+                        window.window_handle().window_id(),
+                        repo_id,
+                        primary.clone(),
+                    );
+                })
+                .debug_selector(|| "worktree_return_primary".to_string())
+                .gitcomet_tooltip(theme, tooltip.into());
+            div()
+                .flex()
+                .min_w(px(0.0))
+                .items_center()
+                .child(picker)
+                .child(return_to_primary)
+                .into_any_element()
         });
 
         let branch_badge = self.active_repo().and_then(|repo| {

@@ -2317,6 +2317,21 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    fn preview_worktree_sync(
+        &self,
+        _base: crate::worktree_sync::WorktreeSyncBase,
+    ) -> Result<crate::worktree_sync::WorktreeSyncPreview> {
+        Err(Error::new(ErrorKind::Unsupported("worktree sync")))
+    }
+
+    fn sync_worktree(
+        &self,
+        _preview: &crate::worktree_sync::WorktreeSyncPreview,
+        _strategy: crate::worktree_sync::WorktreeSyncStrategy,
+    ) -> Result<crate::worktree_sync::WorktreeSyncOutcome> {
+        Err(Error::new(ErrorKind::Unsupported("worktree sync")))
+    }
+
     /// Tip-commit author/date/summary for every local and remote-tracking ref,
     /// as `(short refname, metadata)` pairs. Purely decorative — callers render
     /// name-only rows when this is unavailable, so backends may leave it

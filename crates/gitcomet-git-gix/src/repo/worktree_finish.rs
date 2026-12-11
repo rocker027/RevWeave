@@ -845,7 +845,7 @@ impl GixRepo {
         self.refuse_untracked_restore_paths("Merge", &paths)
     }
 
-    fn range_is_linear(
+    pub(super) fn range_is_linear(
         &self,
         target: &CommitId,
         source: &CommitId,
@@ -1077,6 +1077,54 @@ impl GixRepo {
             cancellation,
         )?;
         parse_porcelain_v2_status(&bytes)
+    }
+
+    /// Sync only snapshots edits it might autostash. Ignored trees can be very
+    /// large; exact destination collision checks belong to the requested write.
+    pub(super) fn worktree_sync_changes(
+        &self,
+        token: &CancellationToken,
+    ) -> Result<super::worktree_sync::SyncChanges> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-branch",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]);
+        let bytes = run_git_capture_bytes_cancellable(cmd, "git status for worktree sync", token)?;
+        let status = parse_porcelain_v2_status(&bytes)?;
+        let state = crate::refs::operation_state(&self.repo())?;
+        let operation = classify_operation(
+            self.sequencer_state_impl()?,
+            state == Some(gix::state::InProgress::Merge),
+            state == Some(gix::state::InProgress::Bisect),
+            !status.unmerged.is_empty(),
+        );
+        let tracked =
+            status.staged_count > 0 || status.unstaged_count > 0 || !status.unmerged.is_empty();
+        let verified = build_dirty_entries(
+            &self.spec.workdir,
+            &status.raw_dirty_entries,
+            status.dirty_entries_truncated,
+            token,
+        )?;
+        let fingerprint = verified.map(|entries| {
+            let mut fingerprint = DefaultHasher::new();
+            bytes.hash(&mut fingerprint);
+            entries.hash(&mut fingerprint);
+            format!("{:016x}", fingerprint.finish())
+        });
+        Ok(super::worktree_sync::SyncChanges {
+            tracked,
+            dirty: tracked || status.untracked_count > 0,
+            operation,
+            fingerprint,
+        })
     }
 
     fn has_initialized_submodules_impl(&self, cancellation: &CancellationToken) -> Result<bool> {

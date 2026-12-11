@@ -767,6 +767,9 @@ impl GitCometView {
         if current == index {
             return;
         }
+        if matches!(area, RoutedArea::Main | RoutedArea::Sidebar) {
+            self.worktree_sync_handoff = None;
+        }
         // Built before the router is borrowed again: the builder may reach
         // the router through the host.
         let built = build.and_then(|build| self.build_routed(build, &repo, window, cx));

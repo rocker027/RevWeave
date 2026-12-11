@@ -1143,6 +1143,8 @@ pub struct GitCometView {
     pub(super) deferred_repo_bootstrap: Option<DeferredRepoBootstrap>,
     pub(super) startup_repo_runtime_adoption: Option<gitcomet_core::process::GitRuntimeState>,
     pub(super) pending_repo_open_reservations: FxHashMap<std::path::PathBuf, PendingRepoOpen>,
+    pub(super) worktree_switch_task: Option<gpui::Task<()>>,
+    pub(super) worktree_sync_handoff: Option<super::worktree_sync::PendingHandoff>,
     pub(super) pending_repo_open_active: Option<std::path::PathBuf>,
     pub(super) startup_repo_bootstrap_pending: bool,
     pub(super) splash_backdrop_image: Arc<gpui::Image>,

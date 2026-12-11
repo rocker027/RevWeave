@@ -1542,7 +1542,9 @@ impl GitCometView {
     }
 
     /// Drops any queued foreground open so a late reply cannot steal focus.
-    fn supersede_document_routing(&mut self) {
+    pub(super) fn supersede_document_routing(&mut self) {
+        self.worktree_sync_handoff = None;
+        self.worktree_switch_task = None;
         for (_, _, display) in &mut self.document_routing.pending {
             *display = false;
         }
@@ -1684,6 +1686,10 @@ impl GitCometView {
         display: bool,
         cx: &mut gpui::Context<Self>,
     ) {
+        // A foreground document can also arrive directly from another window.
+        if display {
+            self.worktree_switch_task = None;
+        }
         self.document_routing
             .previous_failures
             .entry(repository.clone())

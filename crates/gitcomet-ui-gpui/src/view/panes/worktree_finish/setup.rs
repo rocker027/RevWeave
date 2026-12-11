@@ -443,6 +443,43 @@ pub(in crate::view) fn execution_location_summary(
     }
 }
 
+fn confirm_label(
+    language: Language,
+    mode: FinishMode,
+    sources: &[FinishSourceRequest],
+    target: &str,
+) -> String {
+    if sources.is_empty() || target.is_empty() {
+        return match mode {
+            FinishMode::MergeInto => language.text("Merge", "合併"),
+            FinishMode::RebaseOnto => language.text("Rebase", "變基"),
+        }
+        .to_owned();
+    }
+    match language {
+        Language::English => {
+            let source = match sources {
+                [only] => only.branch.clone(),
+                batch => format!("{} branches", batch.len()),
+            };
+            match mode {
+                FinishMode::MergeInto => format!("Merge {source} into {target}"),
+                FinishMode::RebaseOnto => format!("Rebase {source} onto {target}"),
+            }
+        }
+        Language::TraditionalChinese => {
+            let action = match mode {
+                FinishMode::MergeInto => "合併至",
+                FinishMode::RebaseOnto => "變基至",
+            };
+            match sources {
+                [only] => format!("將 {} {action} {target}", only.branch),
+                batch => format!("將 {} 個分支{action} {target}", batch.len()),
+            }
+        }
+    }
+}
+
 fn title(theme: AppTheme, label: &'static str) -> gpui::Div {
     div()
         .px_2()
@@ -1330,6 +1367,13 @@ pub(in crate::view) fn panel(
         }
     }
 
+    let confirm_label: SharedString = confirm_label(
+        language,
+        draft.mode,
+        &selected_requests,
+        &draft.target_branch,
+    )
+    .into();
     let confirm_ready = matching_run.as_ref().and_then(|run| {
         if !run.can_confirm() {
             return None;
@@ -1429,27 +1473,68 @@ pub(in crate::view) fn panel(
                     .on_click(theme, cx, |this, _event, _window, cx| this.close(cx)),
                 )
                 .child(
-                    components::Button::new(
-                        "worktree_finish_confirm_go",
-                        language.text("Confirm & Start", "確認並開始"),
-                    )
-                    .style(components::ButtonStyle::Filled)
-                    .disabled(confirm_ready.is_none())
-                    .on_click(theme, cx, move |this, _e, _window, cx| {
-                        let Some((run_id, fingerprint)) = confirm_ready else {
-                            return;
-                        };
-                        let terminals = running_terminal_paths(this);
-                        this.store
-                            .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
-                                run_id,
-                                fingerprint,
-                                running_terminal_paths: terminals,
-                            }));
-                        this.open_queue(repo_id, run_id, cx);
-                    })
-                    .debug_selector(|| "worktree_finish_confirm_go".to_string()),
+                    components::Button::new("worktree_finish_confirm_go", confirm_label.clone())
+                        .style(components::ButtonStyle::Filled)
+                        .truncate_label()
+                        .disabled(confirm_ready.is_none())
+                        .on_click(theme, cx, move |this, _e, _window, cx| {
+                            let Some((run_id, fingerprint)) = confirm_ready else {
+                                return;
+                            };
+                            let terminals = running_terminal_paths(this);
+                            this.store
+                                .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+                                    run_id,
+                                    fingerprint,
+                                    running_terminal_paths: terminals,
+                                }));
+                            this.open_queue(repo_id, run_id, cx);
+                        })
+                        .gitcomet_tooltip(theme, confirm_label)
+                        .debug_selector(|| "worktree_finish_confirm_go".to_string()),
                 ),
         )
         .children(target_menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn githalo_gui_finish_label_names_the_operation_sources_and_target() {
+        let sources = ["feature/login", "feature/logout"]
+            .map(|name| FinishSourceRequest::new(PathBuf::from(name), name.to_owned()));
+        assert_eq!(
+            confirm_label(
+                Language::English,
+                FinishMode::MergeInto,
+                &sources[..1],
+                "main"
+            ),
+            "Merge feature/login into main"
+        );
+        assert_eq!(
+            confirm_label(
+                Language::TraditionalChinese,
+                FinishMode::RebaseOnto,
+                &sources[..1],
+                "main"
+            ),
+            "將 feature/login 變基至 main"
+        );
+        assert_eq!(
+            confirm_label(
+                Language::TraditionalChinese,
+                FinishMode::MergeInto,
+                &sources,
+                "develop"
+            ),
+            "將 2 個分支合併至 develop"
+        );
+        assert_eq!(
+            confirm_label(Language::English, FinishMode::RebaseOnto, &[], "main"),
+            "Rebase"
+        );
+    }
 }

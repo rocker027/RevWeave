@@ -1290,6 +1290,8 @@ impl GitCometView {
         let mut view = Self {
             state: Arc::clone(&initial_state),
             window_handle: window.window_handle(),
+            worktree_switch_task: None,
+            worktree_sync_handoff: None,
             ui_model,
             store,
             _poller: poller,

@@ -56,6 +56,7 @@ impl Msg {
             | Self::MergeAbort { repo_id, .. }
             | Self::RetryFastForward { repo_id, .. }
             | Self::MergeRef { repo_id, .. }
+            | Self::SyncWorktree { repo_id, .. }
             | Self::OpenFileEditor { repo_id, .. }
             | Self::OpenInteractiveCherryPickSetup { repo_id, .. }
             | Self::PopStash { repo_id, .. }

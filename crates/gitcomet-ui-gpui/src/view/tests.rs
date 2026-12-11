@@ -375,6 +375,7 @@ mod sidebar_focus;
 mod sidebar_header;
 mod sidebar_layout;
 mod window_lifecycle;
+mod worktree_workspace;
 
 mod large_file_tools_home;
 mod large_file_tools_probe;

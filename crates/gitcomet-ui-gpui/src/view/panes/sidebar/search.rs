@@ -54,6 +54,19 @@ impl SidebarPaneView {
             })
     }
 
+    fn has_sidebar_search(&self, cx: &App) -> bool {
+        self.collapsed_popover_section.is_some()
+            || (matches!(
+                self.state.sidebar_mode,
+                SidebarMode::Files | SidebarMode::Branches
+            ) && !self.file_history_shown(cx)
+                && self
+                    .extension_tabs
+                    .as_ref()
+                    .and_then(SidebarExtensionTabs::showing)
+                    .is_none())
+    }
+
     /// Cmd/Ctrl-F with focus in the sidebar: open the search of the list it
     /// shows, or refocus it with its query selected when already open.
     /// Returns false where there is no list to search (the History tab, an
@@ -64,12 +77,7 @@ impl SidebarPaneView {
         cx: &mut gpui::Context<Self>,
     ) -> bool {
         let files = self.search_targets_files();
-        if self.collapsed_popover_section.is_none()
-            && !matches!(
-                self.state.sidebar_mode,
-                SidebarMode::Files | SidebarMode::Branches
-            )
-        {
+        if !self.has_sidebar_search(cx) {
             return false;
         }
         if files {
@@ -96,6 +104,9 @@ impl SidebarPaneView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
+        if !self.has_sidebar_search(cx) {
+            return false;
+        }
         let files = self.search_targets_files();
         let open = if files {
             self.file_search_open
@@ -180,12 +191,19 @@ impl SidebarPaneView {
         if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
             return;
         }
+        if self.cancel_worktree_sync(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if cx.active_drag().is_some_and(|drag| {
             drag.value
                 .is::<crate::view::rows::branch_drag::BranchDrag>()
         }) {
             window.cancel_drag(cx);
             cx.stop_propagation();
+            return;
+        }
+        if !self.has_sidebar_search(cx) {
             return;
         }
         let files = self.search_targets_files();

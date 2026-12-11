@@ -52,6 +52,7 @@ mod upstream_divergence;
 mod worktree_finish;
 mod worktree_finish_abort_restore;
 mod worktree_finish_squash_restore;
+mod worktree_sync;
 mod worktrees;
 
 // Staged auth and cached passphrases are process-wide: hold this while staging

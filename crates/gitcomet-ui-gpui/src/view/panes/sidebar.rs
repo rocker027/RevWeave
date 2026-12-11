@@ -1,5 +1,9 @@
 mod contributions;
 mod header;
+mod worktree_workspace;
+mod worktree_workspace_refresh;
+mod worktree_workspace_status;
+mod worktree_workspace_sync;
 
 pub(in crate::view) struct SidebarHeaderChanged;
 
@@ -404,6 +408,13 @@ pub(in super::super) struct SidebarPaneView {
     pub(in crate::view) tooltip_host: WeakEntity<TooltipHost>,
     notify_fingerprint: SidebarNotifyFingerprint,
     sidebar_request_fingerprint: SidebarRequestFingerprint,
+    worktree_workspace_scan: Option<worktree_workspace_refresh::Scan>,
+    worktree_workspace_tick: Option<gpui::Task<()>>,
+    worktree_workspace_status:
+        std::collections::HashMap<PathBuf, worktree_workspace_status::WorktreeStatus>,
+    worktree_workspace_loading: bool,
+    worktree_workspace_mounted: bool,
+    worktree_sync: Option<worktree_workspace_sync::Draft>,
     pub(in super::super) active_context_menu_invoker: Option<SharedString>,
     selected_branch: Option<SelectedBranch>,
     // A branch can appear in several pinned groups and as an individual pin.
@@ -450,6 +461,7 @@ struct SidebarNotifyFingerprint {
     /// changes. Hashed because this fingerprint is `Copy`.
     history_focus_hash: u64,
     status_revs: (u64, u64),
+    worktree_sync_busy: bool,
     selected_commit: Option<CommitId>,
 }
 
@@ -492,6 +504,8 @@ impl SidebarNotifyFingerprint {
             diff_target_rev,
             history_focus_hash,
             status_revs,
+            worktree_sync_busy: state.sidebar_mode == SidebarMode::Worktrees
+                && repo.is_some_and(RepoState::git_operation_in_flight),
             selected_commit: repo.and_then(|repo| repo.history_state.selected_commit.clone()),
         }
     }
@@ -509,7 +523,8 @@ impl SidebarPaneView {
         file_history_pane: Entity<panes::file_history::FileHistoryPaneView>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let file_history_subscription = cx.observe(&file_history_pane, |_, _, cx| {
+        let file_history_subscription = cx.observe(&file_history_pane, |this, _, cx| {
+            this.sync_worktree_workspace(cx);
             cx.emit(SidebarHeaderChanged);
             cx.notify();
         });
@@ -555,6 +570,7 @@ impl SidebarPaneView {
                 this.selected_branch_pin_key = None;
             }
             this.dispatch_sidebar_data_request_if_needed(cx);
+            this.sync_worktree_workspace(cx);
 
             // Reflect the newly-active repo's stored search query in the input.
             // Guarded by repo change so it never fights per-keystroke edits.
@@ -712,6 +728,12 @@ impl SidebarPaneView {
             tooltip_host,
             notify_fingerprint: initial_fingerprint,
             sidebar_request_fingerprint: SidebarRequestFingerprint::default(),
+            worktree_workspace_scan: None,
+            worktree_workspace_tick: None,
+            worktree_workspace_status: Default::default(),
+            worktree_workspace_loading: false,
+            worktree_workspace_mounted: false,
+            worktree_sync: None,
             active_context_menu_invoker: None,
             selected_branch: None,
             selected_branch_pin_key: None,
@@ -1393,7 +1415,7 @@ impl SidebarPaneView {
         Some(presentation)
     }
 
-    /// Shows Branches or Files (`None`) or contributed tab `index`.
+    /// Shows the selected host tab (`None`) or contributed tab `index`.
     /// Deferred: a tab is clicked inside this pane's update, and the root
     /// updates this pane again as the selection changes.
     fn select_routed_tab(
@@ -1435,6 +1457,7 @@ impl SidebarPaneView {
                 self.file_history_selected = false;
             }
             self.extension_tabs = tabs;
+            self.sync_worktree_workspace(cx);
             cx.emit(SidebarHeaderChanged);
             cx.notify();
         }
@@ -1460,6 +1483,7 @@ impl SidebarPaneView {
         cx: &mut gpui::Context<Self>,
     ) {
         self.file_history_selected = true;
+        self.sync_worktree_workspace(cx);
         if self
             .extension_tabs
             .as_ref()
@@ -1499,6 +1523,7 @@ impl SidebarPaneView {
                 .into_any_element(),
             (None, SidebarMode::Branches) => self.render_branches_content(theme, cx),
             (None, SidebarMode::Files) => self.render_file_browser_content(theme, cx),
+            (None, SidebarMode::Worktrees) => self.render_worktree_workspace(theme, cx),
         };
 
         // `size_full`, not just `h_full`: mounted as a cached view this is laid

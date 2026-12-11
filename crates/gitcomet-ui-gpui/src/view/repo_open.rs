@@ -1,6 +1,23 @@
 use super::*;
 use crate::localization::{Language, text};
 
+fn listed_worktree<'a>(
+    state: &'a AppState,
+    repo_id: RepoId,
+    path: &std::path::Path,
+) -> Option<(&'a RepoState, &'a gitcomet_core::domain::Worktree)> {
+    if state.active_repo != Some(repo_id) {
+        return None;
+    }
+    let repo = state.repos.iter().find(|repo| repo.id == repo_id)?;
+    let entry = repo
+        .worktrees
+        .ready()?
+        .iter()
+        .find(|tree| tree.path == path)?;
+    Some((repo, entry))
+}
+
 fn initialize_repository_command(path: &std::path::Path) -> std::process::Command {
     let mut command = gitcomet_core::process::git_command();
     command.arg("-C").arg(path).args(["init", "--quiet"]);
@@ -258,6 +275,74 @@ impl GitCometView {
         } else {
             self.open_repo_path_locally(path, cx);
         }
+    }
+
+    /// An externally removed checkout may already have been replaced by a
+    /// different repository at the same path. Recheck ownership on each click.
+    pub(crate) fn open_registered_worktree(
+        &mut self,
+        repo_id: RepoId,
+        path: std::path::PathBuf,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let snapshot = self.store.snapshot();
+        let Some((repo, tree)) = listed_worktree(&snapshot, repo_id, &path) else {
+            return;
+        };
+        if repo.spec.workdir == path {
+            self.worktree_switch_task = None;
+            return;
+        }
+        self.supersede_document_routing();
+        let lifetime = repo.lifetime();
+        let source = repo.spec.workdir.clone();
+        let owner = repo.common_dir.clone();
+        let common_dir = owner.clone();
+        let tree = tree.clone();
+        let check = cx.background_spawn(async move {
+            common_dir
+                .is_some_and(|dir| crate::worktree_identity::is_registered_worktree(&dir, &tree))
+        });
+        self.worktree_switch_task = Some(cx.spawn(async move |root, cx| {
+            let verified = check.await;
+            let _ = root.update(cx, |root, cx| {
+                let snapshot = root.store.snapshot();
+                let Some((repo, _)) = listed_worktree(&snapshot, repo_id, &path) else {
+                    return;
+                };
+                if repo.lifetime() != lifetime
+                    || repo.spec.workdir != source
+                    || repo.common_dir != owner
+                {
+                    return;
+                }
+                if !verified {
+                    root.push_toast(
+                        components::ToastKind::Warning,
+                        text(
+                            cx,
+                            "This path is no longer a worktree of the active repository.",
+                            "此路徑已不屬於目前儲存庫的工作樹。",
+                        )
+                        .to_owned(),
+                        cx,
+                    );
+                    root.store.dispatch(Msg::LoadWorktrees { repo_id });
+                    return;
+                }
+                if let gitcomet_extension_api::GateDecision::Deny { reason } =
+                    super::extension_host::entry_decision(
+                        &path,
+                        gitcomet_extension_api::EntryOrigin::Chooser,
+                        cx,
+                    )
+                {
+                    root.show_repository_entry_denial(reason, cx);
+                    return;
+                }
+                root.activate_or_open_repo_path(path, cx);
+            });
+        }));
     }
 
     pub(crate) fn close_active_repo_tab(&mut self, cx: &mut gpui::Context<Self>) -> bool {

@@ -272,6 +272,7 @@ impl DiffRenderer {
     pub(super) fn render_selected_file_diff(
         &mut self,
         theme: AppTheme,
+        text_rows_rendered: &mut bool,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
@@ -610,7 +611,7 @@ impl DiffRenderer {
                         components::empty_state(theme, "Diff", "Processing file...")
                             .into_any_element()
                     } else {
-                        self.render_text_diff(theme, window, cx)
+                        self.render_text_diff(theme, text_rows_rendered, window, cx)
                     }
                 }
             }

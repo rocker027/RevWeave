@@ -339,6 +339,7 @@ mod state_apply;
 mod status_actions;
 mod status_position_cache;
 mod text_geometry;
+mod worktree_sync;
 pub(in crate::view) use gitcomet_text::tab_width;
 mod terminal_panel;
 mod terminal_preferences;
