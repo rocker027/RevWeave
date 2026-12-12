@@ -1531,6 +1531,13 @@ pub enum Msg {
         repo_id: RepoId,
         index: usize,
     },
+    /// Recovery panel actions must still refer to the displayed operation.
+    RecoverGitOperation {
+        repo_id: RepoId,
+        lifetime: u64,
+        direction: crate::model::GitUndoDirection,
+        entry_id: u64,
+    },
     /// Undoes the newest recorded ref-moving operation of this run (commit,
     /// branch creation or deletion, soft reset).
     UndoGitOperation {

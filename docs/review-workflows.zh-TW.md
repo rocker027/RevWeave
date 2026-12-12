@@ -19,5 +19,6 @@
 ## 找回提交
 
 - **Reflog → AI 檢查點**　最多列出 500 筆本機提交參照，涵蓋 `refs/claude/`、`refs/codex-backups/`、`refs/orca/checkpoints/` 和 `refs/t3/checkpoints/`。可與 HEAD 比較，也可以「設為基準」後選另一筆。要保留某個提交，選「建立救援分支…」，預設不切換工作樹。
+- **Reflog → 復原中心**　可比較本次工作階段的操作前後版本，或從任一可用版本建立救援分支。每個儲存庫最多保留 50 筆操作。只有各堆疊最新一筆能復原或重做。近期 HEAD 快照另列最多 30 筆，其他項目請查看完整 Reflog。未曾提交的工作不在這些快照內。
 
 更多細節見 [Worktree Finish](worktree-finish.md) 與 [Reflog](reflog.md)。

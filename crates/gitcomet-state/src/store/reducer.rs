@@ -395,6 +395,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::ApplyStash { .. }
             | Msg::PopStash { .. }
             | Msg::DropStash { .. }
+            | Msg::RecoverGitOperation { .. }
             | Msg::UndoGitOperation { .. }
             | Msg::RedoGitOperation { .. }
     )
@@ -2347,6 +2348,36 @@ fn reduce_inner(
             Some(effects) => effects,
             None => actions_emit_effects::pull_branch(repos, state, repo_id, remote, branch),
         },
+        Msg::RecoverGitOperation {
+            repo_id,
+            lifetime,
+            direction,
+            entry_id,
+        } => {
+            let current = state.active_repo == Some(repo_id)
+                && state
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == repo_id && repo.lifetime() == lifetime)
+                    .and_then(|repo| repo.git_undo.entries(direction).next())
+                    .is_some_and(|(id, _)| id == entry_id);
+            if !current {
+                report_error(
+                    inputs,
+                    state,
+                    Some(repo_id),
+                    "Recovery history changed. Review the latest entry and try again.".to_owned(),
+                );
+                return Vec::new();
+            }
+            // Reuse every normal check, including protected Finish branches,
+            // without yielding the state lock between validation and reduction.
+            let action = match direction {
+                crate::model::GitUndoDirection::Undo => Msg::UndoGitOperation { repo_id },
+                crate::model::GitUndoDirection::Redo => Msg::RedoGitOperation { repo_id },
+            };
+            reduce_inner(inputs, repos, id_alloc, state, action)
+        }
         Msg::UndoGitOperation { repo_id } => {
             git_undo::request(inputs, state, repo_id, crate::model::GitUndoDirection::Undo)
         }

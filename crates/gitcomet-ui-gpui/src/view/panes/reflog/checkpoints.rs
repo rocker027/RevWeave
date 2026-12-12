@@ -11,6 +11,7 @@ pub(super) enum Page {
     #[default]
     Reflog,
     Checkpoints,
+    Recovery,
 }
 
 pub(super) struct Browser {
