@@ -3,6 +3,7 @@
 mod detail;
 pub(super) mod keyboard;
 mod layout;
+pub(super) mod overview;
 use super::worktree_workspace_refresh::WorkspaceAction;
 use super::*;
 use crate::kit::interaction::ControlInteractionExt as _;
@@ -138,6 +139,9 @@ impl SidebarPaneView {
             .into_iter()
             .map(|row| (row.path, row.handle))
             .collect();
+        if page_width.is_some() && self.worktree_overview.is_some() {
+            return self.overview_page(previous, theme, cx);
+        }
         if let Some(panel) = self.render_worktree_sync(theme, cx) {
             return panel;
         }
@@ -694,6 +698,17 @@ impl SidebarPaneView {
                             .child(heading.clone())
                             .gitcomet_tooltip(theme, format!("{heading}\n{legend}").into()),
                     )
+                    .when(main_page, |header| {
+                        header.child(
+                            components::Button::new(
+                                "worktree_overview_open",
+                                language.text("All repositories", "所有儲存庫"),
+                            )
+                            .style(components::ButtonStyle::Subtle)
+                            .on_click(theme, cx, |this, _, _, cx| this.load_overview(cx))
+                            .debug_selector(|| "worktree_overview_open".to_owned()),
+                        )
+                    })
                     .child(refresh)
                     .child(
                         components::Button::new(

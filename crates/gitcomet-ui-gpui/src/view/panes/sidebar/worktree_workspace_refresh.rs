@@ -75,6 +75,14 @@ impl SidebarPaneView {
     }
 
     pub(super) fn sync_worktree_workspace(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.worktree_workspace_mount != WorktreeWorkspaceMount::Main
+            || !self.workspace_visible(cx)
+        {
+            self.worktree_overview = None;
+        }
+        if self.worktree_overview.is_some() {
+            return;
+        }
         if !self.workspace_visible(cx) {
             self.worktree_sync = None;
             self.worktree_workspace_scan = None;

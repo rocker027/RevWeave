@@ -80,3 +80,16 @@ For a merge, the preview identifies ignored files in the target checkout that in
 - RevWeave records each terminal tab’s launch directory. A later shell `cd` into a different worktree is invisible to cleanup. Close that terminal before removing the worktree.
 
 - **Finish protection spans windows of one RevWeave process.** A confirmed queue reserves its repository, source and target branches, and integration sites. Other windows can navigate to its owner and can still edit and stage conflict resolutions. They cannot take over the queue, advance or abort the protected operation, or fetch into a protected branch. Closing the owner stops queued writes from starting. Already running writes keep their reservation until they return. Another process, terminal or Git client can still change the checkout. Inspect the Git state after closing a window during a run.
+
+## All open repositories
+
+In the main **Worktrees** page, select **All repositories** to inspect this
+window's open repositories. A shared Git directory appears once, even when
+several of its checkouts are open. Search by branch or path and filter by
+local changes, commits behind the primary checkout, conflicts, or the last
+observed agent reports from active Finish queues in this window. A missing
+report gives no information about agents running elsewhere.
+
+This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
+with unknown status may still have changes. Selecting a row verifies its Git
+registration again and opens the checkout, reusing an existing tab when possible.

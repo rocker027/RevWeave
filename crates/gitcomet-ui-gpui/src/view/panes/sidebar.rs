@@ -415,6 +415,7 @@ pub(in super::super) struct SidebarPaneView {
     pub(in crate::view) tooltip_host: WeakEntity<TooltipHost>,
     notify_fingerprint: SidebarNotifyFingerprint,
     sidebar_request_fingerprint: SidebarRequestFingerprint,
+    worktree_overview: Option<worktree_workspace::overview::Overview>,
     worktree_workspace_scan: Option<worktree_workspace_refresh::Scan>,
     worktree_workspace_tick: Option<gpui::Task<()>>,
     worktree_workspace_status:
@@ -763,6 +764,7 @@ impl SidebarPaneView {
             tooltip_host,
             notify_fingerprint: initial_fingerprint,
             sidebar_request_fingerprint: SidebarRequestFingerprint::default(),
+            worktree_overview: None,
             worktree_workspace_scan: None,
             worktree_workspace_tick: None,
             worktree_workspace_status: Default::default(),

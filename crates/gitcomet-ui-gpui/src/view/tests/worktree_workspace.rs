@@ -756,3 +756,66 @@ fn worktree_workspace_refresh_picks_up_external_members_commits_and_edits(
         shows(cx, "worktree_workspace_row_0") && !shows(cx, "worktree_workspace_row_1")
     });
 }
+
+#[gpui::test]
+fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, root, primary) = primary_repo();
+    git(&primary, &["worktree", "add", "-qb", "topic", "../linked"]);
+    let linked = root.join("linked");
+    std::fs::write(linked.join("draft"), "keep").unwrap();
+    let (_other_dir, _root, other) = primary_repo();
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    store.dispatch(Msg::OpenRepo(linked.clone()));
+    pump_until(cx, "linked checkout opened before deactivation", |cx| {
+        sync_view_snapshot(cx, &view);
+        let state = store.snapshot();
+        state
+            .repos
+            .iter()
+            .any(|r| r.spec.workdir == linked && r.common_dir.is_some() && r.open.ready().is_some())
+    });
+    store.dispatch(Msg::OpenRepo(other.clone()));
+    pump_until(cx, "three open checkouts", |cx| {
+        sync_view_snapshot(cx, &view);
+        let snapshot = store.snapshot();
+        snapshot.repos.len() == 3
+            && snapshot
+                .repos
+                .iter()
+                .all(|r| r.common_dir.is_some() && r.open.ready().is_some())
+            && snapshot
+                .repos
+                .iter()
+                .any(|r| Some(r.id) == snapshot.active_repo && r.spec.workdir == other)
+            && cx.update(|_, app| {
+                view.read(app).active_repo().is_some_and(|repo| {
+                    repo.spec.workdir == other
+                        && repo.log.ready().is_some()
+                        && repo.status.ready().is_some()
+                })
+            })
+    });
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_add", cx, &view);
+    assert!(shows(cx, "worktree_overview_open"));
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_overview_row_2", cx, &view);
+    assert!(!shows(cx, "worktree_overview_row_3"));
+    click(cx, "worktree_overview_changes");
+    assert!(shows(cx, "worktree_overview_row_0"));
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_row_0");
+    pump_until(cx, "activate linked checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        let snapshot = store.snapshot();
+        snapshot
+            .repos
+            .iter()
+            .any(|r| Some(r.id) == snapshot.active_repo && r.spec.workdir == linked)
+    });
+    assert_eq!(store.snapshot().repos.len(), 3);
+    assert_eq!(std::fs::read(linked.join("draft")).unwrap(), b"keep");
+}
