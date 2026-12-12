@@ -1303,9 +1303,8 @@ type PaintedRowMap<T> = RefCell<std::collections::HashMap<(u64, String, bool), T
 thread_local! {
     static PAINTED_HISTORY_OVERFLOW: PaintedRowMap<Option<(Bounds<Pixels>, bool)>> =
         RefCell::default();
-    static PAINTED_HISTORY_REF_BOUNDS: RefCell<std::collections::HashMap<
-        (u64, String, bool), Vec<(Bounds<Pixels>, HistoryMenuRef)>
-    >> = RefCell::new(std::collections::HashMap::new());
+    static PAINTED_HISTORY_REF_BOUNDS: PaintedRowMap<Vec<(Bounds<Pixels>, HistoryMenuRef)>> =
+        RefCell::default();
 }
 
 #[cfg(test)]
