@@ -1425,14 +1425,30 @@ impl DetailsPaneView {
         let filter = self.file_list_filter_for(list);
         let source = self.file_source_key(repo_id, range_files_rev, None);
         let key = crate::view::rows::file_list_projection_key(repo_id.0, source, sort, filter);
+        let key = self.review_projection_key(repo_id, list, key);
+        let index = self
+            .state
+            .repos
+            .iter()
+            .find(|r| r.id == repo_id)
+            .and_then(|r| self.review_index(r));
         let controller = self.file_controller(repo_id, list);
         let mut controller = controller.borrow_mut();
         controller.sort = sort;
         controller.kind_filter = filter;
-        let (query, options) = (controller.query.clone(), controller.search_options);
-        controller
-            .projection_cache
-            .projection_for_query(&key, files, sort, filter, &query, options)
+        let (query, options, progress) = (
+            controller.query.clone(),
+            controller.search_options,
+            controller.review.filter,
+        );
+        controller.projection_cache.projection_for_subset(
+            &key,
+            files,
+            sort,
+            filter,
+            (&query, options),
+            |ix| index.as_ref().is_none_or(|i| i.includes(progress, ix)),
+        )
     }
 
     fn file_list_plan_from_projection(

@@ -6,11 +6,15 @@ impl DetailsPaneView {
     pub(super) fn review_projection_key(&self, repo: RepoId, list: FileListId, key: u64) -> u64 {
         let controller = self.file_controller(repo, list);
         let controller = controller.borrow();
-        if controller.query.is_empty() {
+        if controller.query.is_empty() && list != FileListId::RangeFiles {
             return key;
         }
         let mut hash = rustc_hash::FxHasher::default();
         key.hash(&mut hash);
+        if list == FileListId::RangeFiles {
+            controller.review.filter.hash(&mut hash);
+            self.review_fingerprint(repo).hash(&mut hash);
+        }
         controller.query.hash(&mut hash);
         controller.search_options.hash(&mut hash);
         hash.finish()

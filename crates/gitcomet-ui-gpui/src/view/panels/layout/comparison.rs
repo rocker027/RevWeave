@@ -665,6 +665,16 @@ impl DetailsPaneView {
                 .text_color(theme.colors.foreground.secondary)
                 .child(text(cx, "No files.", "沒有檔案。"))
                 .into_any_element(),
+            RangeFilesState::Loaded(_) if range_row_count == 0 => div()
+                .debug_selector(|| "range_review_no_matches".to_string())
+                .text_size(theme.ui_text(13.0))
+                .text_color(theme.colors.foreground.secondary)
+                .child(text(
+                    cx,
+                    "No files match these filters.",
+                    "沒有符合篩選條件的檔案。",
+                ))
+                .into_any_element(),
             RangeFilesState::Loaded(_) => Self::vertical_scroll_frame_content(
                 theme,
                 ("range_files_container", repo_id.0),
@@ -871,6 +881,7 @@ impl DetailsPaneView {
                                     .child(visible_bounds_probe())
                                     .child(range_filters)
                             })
+                            .children(self.review_bar(cx))
                             .child(
                                 self.review_file_container(
                                     crate::view::rows::FileListId::RangeFiles,

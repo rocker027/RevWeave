@@ -1719,3 +1719,65 @@ fn comparison_folder_menu_applies_the_range_to_its_files(cx: &mut gpui::TestAppC
         "{labels:?}"
     );
 }
+
+#[gpui::test]
+fn incremental_review_only_shows_marks_for_resolved_commit_files(cx: &mut gpui::TestAppContext) {
+    use gitcomet_core::domain::{FileMode, ObjectHash};
+    let (view, cx) = draw_comparison_view(cx, RepoId(971), 3, 0, Files::Loaded(2));
+    assert!(
+        cx.debug_bounds("range_review_all").is_none(),
+        "missing object ids must not be markable"
+    );
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let mut state = (*this.store.snapshot()).clone();
+            let history = &mut state.repos[0].history_state;
+            let Loadable::Ready(files) = &mut history.range_files else {
+                panic!()
+            };
+            for f in Arc::make_mut(files) {
+                f.old_mode = Some(FileMode::Regular);
+                f.new_mode = Some(FileMode::Regular);
+                f.old_id = Some(ObjectHash(sha(11).into()));
+                f.new_id = Some(ObjectHash(sha(12).into()));
+            }
+            history.range_files_rev += 1;
+            let state = Arc::new(state);
+            this.store.replace_snapshot_for_test(state.clone());
+            push_test_state(this, state, cx);
+        })
+    });
+    crate::test_support::refresh_and_draw(cx);
+    let filter = cx
+        .debug_bounds("range_review_changed")
+        .expect("review filters");
+    assert!(cx.debug_bounds("range_review_file_0").is_some());
+    cx.simulate_click(filter.center(), gpui::Modifiers::default());
+    crate::test_support::refresh_and_draw(cx);
+    assert!(cx.debug_bounds("range_review_no_matches").is_some());
+    assert!(cx.debug_bounds("range_review_file_0").is_none());
+    let all = cx.debug_bounds("range_review_all").unwrap();
+    cx.simulate_click(all.center(), gpui::Modifiers::default());
+    crate::test_support::refresh_and_draw(cx);
+    let mark = cx.debug_bounds("range_review_file_0").unwrap();
+    cx.simulate_click(mark.center(), gpui::Modifiers::default());
+    let store = cx.update(|_, app| view.read(app).store.clone());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let state = store.snapshot();
+        let repo = &state.repos[0];
+        if repo
+            .shared_preferences
+            .as_ref()
+            .is_some_and(|p| p.preferences.reviewed_files.len() == 1)
+        {
+            assert!(
+                repo.diff_state.diff_target.is_none(),
+                "marking must not open a diff"
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < limit, "review was not saved");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
