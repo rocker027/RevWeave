@@ -27,3 +27,14 @@ Selecting a group leaves the index and HEAD unchanged.
 Review partly staged files by hunk. For a single changed file, load a diff
 with multiple hunks to see the suggestion. While Git is busy, conflicts are
 unresolved or either list has more than 512 entries, use the regular controls.
+
+## Check branches before cleanup
+
+Open **Branches** and choose a base. The three filters for unused local
+branches exclude protected and checked-out branches.
+
+| Filter | What it tells you |
+| --- | --- |
+| In base | The base contains every commit. A possible squash merge does not qualify. |
+| Tip ≥30 days | The latest commit is at least 30 days old. The branch may still be in use. |
+| Missing tracking ref | An upstream is configured but the local tracking ref is missing. Fetch and check the remote before drawing conclusions. |

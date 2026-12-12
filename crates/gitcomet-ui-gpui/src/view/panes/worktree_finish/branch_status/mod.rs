@@ -28,6 +28,7 @@ pub(in crate::view) struct BranchStatusDraft {
     /// Measurement identity for the current selection and confirmation.
     selection_key: Option<u64>,
     pub filter: Option<BranchBaseState>,
+    lifecycle: Option<model::Lifecycle>,
     pub collapsed: BTreeSet<BranchBaseState>,
     pub checked: BTreeSet<String>,
     pub selected: Option<String>,

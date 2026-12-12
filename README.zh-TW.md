@@ -37,6 +37,7 @@ Git 2.53 以上可使用完整功能。使用較舊的 Git 時，依賴新版 Gi
 - 完整的本機優先桌面工作流程
 - Git 遠端、[以分支為範圍的 Pull](docs/pull.md)、push、暫存與提交
 - 可設定的開啟中工作區自動背景 fetch（[說明](docs/automatic-fetch.md)）
+- [跨儲存庫工作樹總覽、批次收尾與分支狀況](docs/review-workflows.zh-TW.md)
 - [增量審查、拆分提交建議、AI 檢查點與復原中心](docs/review-workflows.zh-TW.md#審查與拆分提交)
 - 分支與完整歷史，可隱藏 agent 檢查點與其他工具產生的 ref（[說明](docs/hidden-refs.md)）
 - 瀏覽與轉換 bare repository（[說明](docs/bare-repositories.md)）

@@ -2476,3 +2476,67 @@ fn timing_all_branches_tips_hidden_refs() {
         );
     }
 }
+
+#[test]
+fn branch_lifecycle_distinguishes_missing_tracking_ref_from_unconfigured_and_changed_tips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    init_test_repo(path);
+    commit_file(path, "one", "initial", "first");
+    let oid = CommitId(git_stdout(path, &["rev-parse", "HEAD"]).into());
+    git_success(path, &["remote", "add", "origin", "../unused"]);
+    git_success(path, &["branch", "topic"]);
+    git_success(path, &["branch", "local"]);
+    git_success(path, &["config", "branch.topic.remote", "origin"]);
+    git_success(
+        path,
+        &["config", "branch.topic.merge", "refs/heads/renamed/topic"],
+    );
+    let repo = open_repo(path);
+    let rows = [
+        ("topic".to_owned(), oid.clone()),
+        ("local".to_owned(), oid.clone()),
+        ("origin/new".to_owned(), oid.clone()),
+    ];
+    let measure = || {
+        repo.branch_base_statuses_impl(&oid, &rows, &CancellationToken::new())
+            .unwrap()
+    };
+    let before = measure();
+    let topic = before[0]
+        .local_activity
+        .as_ref()
+        .expect("missing local activity");
+    assert_eq!(
+        topic.missing_tracking_ref.as_deref(),
+        Some("origin/renamed/topic")
+    );
+    assert!(topic.committed_at > 0);
+    assert!(
+        before[1]
+            .local_activity
+            .as_ref()
+            .unwrap()
+            .missing_tracking_ref
+            .is_none()
+    );
+    assert!(before[2].local_activity.is_none());
+    git_success(
+        path,
+        &["update-ref", "refs/remotes/origin/renamed/topic", "HEAD"],
+    );
+    assert!(
+        measure()[0]
+            .local_activity
+            .as_ref()
+            .unwrap()
+            .missing_tracking_ref
+            .is_none()
+    );
+    commit_file(path, "one", "advanced", "second");
+    git_success(path, &["branch", "-f", "topic", "HEAD"]);
+    assert!(
+        measure()[0].local_activity.is_none(),
+        "moved branch must not inherit fresh activity"
+    );
+}

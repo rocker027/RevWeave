@@ -4,7 +4,7 @@ use super::GixRepo;
 use crate::util::{
     run_git_capture_bytes_cancellable, unix_seconds_to_system_time_or_epoch, validate_hex_commit_id,
 };
-use gitcomet_core::branch_status::{BranchBaseStatus, BranchUniqueCommits};
+use gitcomet_core::branch_status::{BranchBaseStatus, BranchUniqueCommits, LocalBranchActivity};
 use gitcomet_core::domain::{Commit, CommitId, CommitParentIds};
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::{CancellationToken, Result};
@@ -25,6 +25,10 @@ impl GixRepo {
         validate_hex_commit_id(base)?;
         // Resolved once: the squash check compares every merge against it.
         let mut base_tree = None;
+        // A metadata failure must not invent an upstream state or break
+        // containment checks. Cancellation still stops the whole measurement.
+        let activity = self.local_branch_activity(cancellation).unwrap_or_default();
+        cancellation.check_cancelled()?;
         let mut statuses = Vec::with_capacity(branches.len());
         for (name, tip) in branches {
             cancellation.check_cancelled()?;
@@ -47,9 +51,84 @@ impl GixRepo {
                 ahead,
                 behind,
                 likely_squashed,
+                local_activity: activity
+                    .get(name)
+                    .filter(|(observed, _)| observed == tip)
+                    .map(|(_, record)| record.clone()),
             });
         }
         Ok(statuses)
+    }
+
+    /// Read local tips and the exact upstream refnames Git maps them to in one
+    /// pass. A missing ref on this machine does not establish remote deletion.
+    fn local_branch_activity(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<std::collections::HashMap<String, (CommitId, LocalBranchActivity)>> {
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(upstream)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ]);
+        let bytes = run_git_capture_bytes_cancellable(
+            cmd,
+            "git for-each-ref (branch activity)",
+            cancellation,
+        )?;
+        let mut remote_refs = std::collections::HashSet::new();
+        let mut local = Vec::new();
+        for row in bytes.split(|b| *b == b'\n').filter(|r| !r.is_empty()) {
+            cancellation.check_cancelled()?;
+            let mut fields = row.split(|b| *b == 0);
+            let Some(name) = fields.next() else {
+                continue;
+            };
+            if name.starts_with(b"refs/remotes/") {
+                remote_refs.insert(name);
+                continue;
+            }
+            let Some(name) = name.strip_prefix(b"refs/heads/") else {
+                continue;
+            };
+            let (Some(oid), Some(ts), Some(upstream), Some(b"")) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let (Ok(name), Ok(oid), Some(committed_at)) = (
+                std::str::from_utf8(name),
+                std::str::from_utf8(oid),
+                std::str::from_utf8(ts)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                continue;
+            };
+            local.push((name, oid, committed_at, upstream));
+        }
+        Ok(local
+            .into_iter()
+            .map(|(name, oid, committed_at, upstream)| {
+                let missing_tracking_ref = upstream
+                    .strip_prefix(b"refs/remotes/")
+                    .filter(|s| !s.is_empty() && !remote_refs.contains(upstream))
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .map(str::to_owned);
+                (
+                    name.to_owned(),
+                    (
+                        CommitId(oid.into()),
+                        LocalBranchActivity {
+                            committed_at,
+                            missing_tracking_ref,
+                        },
+                    ),
+                )
+            })
+            .collect())
     }
 
     pub(super) fn branch_unique_commits_impl(
