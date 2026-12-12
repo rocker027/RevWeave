@@ -50,11 +50,12 @@ fn strategy_label(strategy: Strategy, language: Language) -> &'static str {
     }
 }
 
+#[cfg(test)]
+type SyncChoices<'a> = (Strategy, Strategy, &'a [(String, String)]);
+
 impl SidebarPaneView {
     #[cfg(test)]
-    pub(in crate::view) fn sync_choices_for_test(
-        &self,
-    ) -> Option<(Strategy, Strategy, &[(String, String)])> {
+    pub(in crate::view) fn sync_choices_for_test(&self) -> Option<SyncChoices<'_>> {
         let draft = self.worktree_sync.as_ref()?;
         Some((
             draft.preview.ready()?.recommended?,
