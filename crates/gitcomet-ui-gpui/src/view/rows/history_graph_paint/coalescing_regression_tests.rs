@@ -311,9 +311,10 @@ fn stash_stroke_has_short_gaps_at_each_scale() {
             path.move_to(point(px(0.0), px(0.0)));
             path.line_to(point(px(0.0), px(width * 10.0)));
             let mesh = path.build().unwrap();
+            let (triangles, _) = mesh.vertices.as_chunks::<3>();
             for (sample, in_dash) in [(1.0, true), (2.75, false), (4.5, true), (6.25, false)] {
                 let y = px(width * sample);
-                let painted = mesh.vertices.chunks_exact(3).any(|triangle| {
+                let painted = triangles.iter().any(|triangle| {
                     triangle.iter().any(|v| v.xy_position.y < y)
                         && triangle.iter().any(|v| v.xy_position.y > y)
                 });
