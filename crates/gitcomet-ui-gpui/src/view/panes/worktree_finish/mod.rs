@@ -5,12 +5,18 @@ use gitcomet_state::model::WorktreeFinishRunId;
 use std::path::PathBuf;
 
 pub(in crate::view) mod branch_status;
+pub(in crate::view) mod conflict_file;
+mod keyboard;
+mod overlap;
+mod preview;
 mod queue;
+pub(in crate::view) use queue::result_summary;
 pub(in crate::view) mod setup;
 
 pub(in crate::view) struct VisibilityChanged;
 
 pub(in crate::view) struct WorktreeFinishView {
+    root_view: WeakEntity<GitCometView>,
     state: Arc<AppState>,
     store: crate::view::pane_store::PaneStore,
     pub(super) theme: AppTheme,
@@ -26,6 +32,7 @@ pub(in crate::view) struct WorktreeFinishView {
     agent_poll: Option<queue::AgentPoll>,
     pub(in crate::view) focus: FocusHandle,
     target_picker_focus: FocusHandle,
+    sources_scroll: ScrollHandle,
     focus_return: Option<FocusHandle>,
     window: gpui::AnyWindowHandle,
     _subscriptions: [gpui::Subscription; 3],
@@ -35,6 +42,7 @@ impl gpui::EventEmitter<VisibilityChanged> for WorktreeFinishView {}
 
 impl WorktreeFinishView {
     pub(super) fn new(
+        root_view: WeakEntity<GitCometView>,
         store: Arc<AppStore>,
         model: Entity<AppUiModel>,
         theme: AppTheme,
@@ -73,8 +81,19 @@ impl WorktreeFinishView {
         );
         let subscriptions = [
             cx.observe(&model, |this, model, cx| {
-                this.state = model.read(cx).state.clone();
+                let next = &model.read(cx).state;
+                let windows_changed =
+                    this.state.finish_window_revision != next.finish_window_revision;
+                this.state = next.clone();
                 let Some((repo_id, _)) = this.route.as_ref() else {
+                    if this
+                        .worktree_finish_setup
+                        .as_ref()
+                        .is_some_and(|draft| Some(draft.repo_id) != this.state.active_repo)
+                    {
+                        this.worktree_finish_setup = None;
+                        this.selected_path = None;
+                    }
                     return;
                 };
                 if Some(*repo_id) != this.state.active_repo
@@ -84,7 +103,7 @@ impl WorktreeFinishView {
                     this.close(cx);
                     return;
                 }
-                setup::sync_pending_setup(this, cx);
+                setup::sync_pending_setup(this, windows_changed, cx);
                 if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
                     branch_status::sync(this, repo_id, cx);
                     branch_status::finish_action::sync_pending(this, repo_id, cx);
@@ -104,6 +123,7 @@ impl WorktreeFinishView {
             }),
         ];
         Self {
+            root_view,
             state,
             store: store.into(),
             theme,
@@ -119,6 +139,7 @@ impl WorktreeFinishView {
             agent_poll: None,
             focus: cx.focus_handle(),
             target_picker_focus: cx.focus_handle(),
+            sources_scroll: ScrollHandle::new(),
             focus_return: None,
             window: window.window_handle(),
             _subscriptions: subscriptions,
@@ -136,6 +157,18 @@ impl WorktreeFinishView {
         if self.state.active_repo != Some(repo_id) {
             return;
         }
+        // A second setup cannot run while this repository is busy. Reopen
+        // the existing queue instead of presenting a disabled confirmation.
+        let kind = if matches!(kind, WorktreePopoverKind::FinishSetup { .. })
+            && let Some(run) = self
+                .state
+                .worktree_finish_run_for_repo(repo_id)
+                .filter(|run| run.is_active())
+        {
+            WorktreePopoverKind::FinishQueue { run_id: run.id }
+        } else {
+            kind
+        };
         let was_open = self.route.is_some();
         if was_open
             && self
@@ -149,7 +182,20 @@ impl WorktreeFinishView {
         if !was_open {
             self.focus_return = focus_return;
         }
-        self.show(repo_id, kind, cx);
+        // A source comparison hides the workspace without discarding its draft.
+        if !was_open
+            && matches!(&kind, WorktreePopoverKind::FinishSetup { preselected, target: None, mode: None } if preselected.is_empty())
+            && let Some(draft) = self
+                .worktree_finish_setup
+                .as_mut()
+                .filter(|d| d.repo_id == repo_id)
+        {
+            draft.refresh_after_comparison();
+            self.route = Some((repo_id, kind));
+            setup::trigger_preview_if_needed(self);
+        } else {
+            self.show(repo_id, kind, cx);
+        }
         window.focus(&self.focus, cx);
         if !was_open {
             cx.emit(VisibilityChanged);
@@ -182,6 +228,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         if kind == WorktreePopoverKind::BranchStatus {
             self.branch_status_filter_input
@@ -211,6 +258,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         cx.notify();
     }
@@ -222,6 +270,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         if let Some(focus) = self.focus_return.take() {
             let handle = self.window;
@@ -250,7 +299,9 @@ impl Render for WorktreeFinishView {
             .key_context("WorktreeFinish")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if setup::handle_reorder_key(this, event, window, cx) {
+                if setup::handle_source_key(this, event, window, cx)
+                    || keyboard::navigate(this, event, window, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }

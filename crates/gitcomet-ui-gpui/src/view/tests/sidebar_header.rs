@@ -25,6 +25,7 @@ fn all_sidebar_tabs_share_one_track_and_keep_the_active_label(cx: &mut gpui::Tes
     for selector in [
         "sidebar_tab_branches",
         "sidebar_tab_files",
+        "sidebar_tab_worktrees",
         "sidebar_tab_extension_0",
         "sidebar_tab_extension_1",
     ] {
@@ -70,6 +71,52 @@ fn all_sidebar_tabs_share_one_track_and_keep_the_active_label(cx: &mut gpui::Tes
     click(cx, "sidebar_tab_extension_0");
     assert!(shows(cx, "panels_files"));
     assert!(!shows(cx, "sidebar_locate_open_file"));
+}
+
+#[gpui::test]
+fn worktree_workspace_tab_coexists_with_files_history_and_extensions(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::SidebarMode;
+
+    let (view, cx) = open_view(cx);
+    cx.update(|_, app| {
+        let root = view.read(app);
+        root.store
+            .replace_snapshot_for_test(root.ui_model.read(app).state.clone());
+    });
+    click(cx, "repository_view_0");
+    click(cx, "sidebar_tab_worktrees");
+    pump_until(cx, "Worktrees selection", |cx| {
+        cx.update(|_, app| view.read(app).store.snapshot().sidebar_mode == SidebarMode::Worktrees)
+    });
+    sync_view_snapshot(cx, &view);
+    assert!(shows(cx, "sidebar_tab_worktrees_label"));
+    assert!(!shows(cx, "panels_files"));
+    assert!(!shows(cx, "sidebar_locate_active_branch"));
+
+    cx.update(|window, app| {
+        view.update(app, |root, cx| {
+            root.open_file_history(RepoId(1), "src/main.rs".into(), window, cx);
+        });
+    });
+    test_support::redraw(cx);
+    assert!(shows(cx, "sidebar_file_history_content"));
+    click(cx, "sidebar_tab_worktrees");
+    assert!(!shows(cx, "sidebar_file_history_content"));
+    // File history opened the History main view. These extension tabs belong
+    // to the Review main view and only return when Review is opened again.
+    click(cx, "repository_view_0");
+    click(cx, "sidebar_tab_worktrees");
+    click(cx, "sidebar_tab_extension_1");
+    assert!(shows(cx, "panels_extra_history"));
+    click(cx, "sidebar_tab_files");
+    pump_until(cx, "Files selection", |cx| {
+        cx.update(|_, app| view.read(app).store.snapshot().sidebar_mode == SidebarMode::Files)
+    });
+    sync_view_snapshot(cx, &view);
+    assert!(shows(cx, "sidebar_explorer_settings"));
+    assert!(!shows(cx, "panels_extra_history"));
 }
 
 #[gpui::test]

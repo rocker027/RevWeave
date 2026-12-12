@@ -42,3 +42,6 @@ The setting applies to every open workspace window. Each repository showing
 A hidden ref does not start the walk. HEAD is always walked, and a commit that a
 shown branch reaches stays visible. Other history modes walk only HEAD, so the
 setting does not affect them.
+
+Use [AI checkpoints in Reflog](reflog.md#ai-checkpoints) to compare or rescue
+agent commits without changing these filters.

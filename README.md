@@ -37,7 +37,9 @@ Git 2.53 or newer enables every feature. With an older Git, features that need n
 - Full local-first desktop workflow
 - Git remotes, [branch-scoped Pull](docs/pull.md), push, staging, commits
 - Configurable automatic background fetch across open workspaces ([docs](docs/automatic-fetch.md))
-- Worktrees, branching, and full history, without agent checkpoints and other tool refs ([docs](docs/hidden-refs.md))
+- [Worktree Finish](docs/worktree-finish.md), branch status filters and an overview of open repositories
+- [Incremental file review and local commit split suggestions](docs/review-workflows.md), plus [checkpoint recovery](docs/reflog.md#ai-checkpoints)
+- Branching and full history with [optional tool ref filters](docs/hidden-refs.md)
 - Bare repository browsing and conversion ([docs](docs/bare-repositories.md))
 - Multi-repository workspaces and windows
 - Inline and side-by-side diffs, line-level staging, and [Difftastic](docs/difftastic.md)

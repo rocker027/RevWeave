@@ -297,6 +297,12 @@ fn tracking_card(
                 "僅存在遠端，本機沒有對應分支",
             )
             .to_owned(),
+        _ if let Some(missing) = model::missing_tracking_ref(status) => match language {
+            Language::English => {
+                format!("{missing} not found locally. Fetch and verify before cleanup.")
+            }
+            Language::TraditionalChinese => format!("本機找不到 {missing}，請先擷取並確認。"),
+        },
         Some((upstream, Some(div))) if div.ahead > 0 => match language {
             Language::English => format!("{upstream} ({} unpushed)", div.ahead),
             Language::TraditionalChinese => format!("{upstream}（未推送 {}）", div.ahead),

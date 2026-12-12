@@ -21,6 +21,12 @@ pub(super) struct HistoryCache {
     pub(super) decorations: HistoryDecorationCache,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HistoryBranchSteps {
+    pub(super) newer: bool,
+    pub(super) older: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct HistoryBaseCache {
     pub(super) request: HistoryBaseCacheRequest,
@@ -32,6 +38,9 @@ pub(super) struct HistoryBaseCache {
     /// and the selected lane's colour -- each need a handful of lookups but are
     /// called during layout, where a scan of a 50k-commit page is a scan too many.
     pub(super) visible_ix_by_commit: Arc<FxHashMap<CommitId, usize>>,
+    /// Direction buttons must not scan the page during paint. Indexed history
+    /// uses the projection's branch table, independent of its loaded window.
+    pub(super) paged_branch_steps: Arc<[HistoryBranchSteps]>,
     pub(super) graph_rows: Arc<[history_graph::GraphRow]>,
     pub(super) row_vms: Vec<HistoryBaseRowVm>,
 }

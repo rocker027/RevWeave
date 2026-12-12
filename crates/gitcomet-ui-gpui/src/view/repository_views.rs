@@ -269,6 +269,8 @@ pub(in crate::view) struct ViewTabs {
     pub(in crate::view) views: Vec<ViewTab>,
     /// The selected view's index; `None` is History.
     pub(in crate::view) selected: Option<usize>,
+    pub(in crate::view) worktrees_selected: bool,
+    pub(in crate::view) history_selected: bool,
 }
 
 /// What fills a repository's main slot, first match wins.
@@ -278,6 +280,7 @@ pub(in crate::view) enum MainSlot {
     Document,
     /// An extension's canvas overlay, built or not yet.
     Overlay(usize),
+    Worktrees,
     /// The selected repository view.
     View(usize),
     History,
@@ -293,6 +296,9 @@ impl GitCometView {
         RepositoryViewContext,
         Option<gitcomet_extension_api::ViewNavigation>,
     )> {
+        if self.main_slot() == MainSlot::Worktrees {
+            return None;
+        }
         let repo = self.active_repo()?;
         let router = self.repository_views.as_ref()?;
         let selected = router.selected(repo)?;
@@ -311,28 +317,23 @@ impl GitCometView {
 
     pub(in crate::view) fn sync_extension_navigation(&self, cx: &mut gpui::Context<Self>) {
         let navigation = self.extension_navigation_context();
-        let active_view = self
-            .active_repo()
-            .and_then(|repo| {
-                self.repository_views.as_ref().and_then(|router| {
-                    router.selected(repo).and_then(|index| {
-                        router.views.get(index).map(|(id, _)| {
-                            gitcomet_extension_api::ViewTarget::Extension(id.clone())
-                        })
-                    })
-                })
-            })
-            .unwrap_or(gitcomet_extension_api::ViewTarget::History);
+        let worktrees = self.main_slot() == MainSlot::Worktrees;
+        let active_view = (!worktrees).then(|| {
+            self.active_repo()
+                .map_or(ViewTarget::History, |repo| self.active_view_target(repo))
+        });
         self.bottom_status_bar
             .update(cx, |bar, cx| bar.set_active_view(active_view.clone(), cx));
-        let covered =
-            self.finish_workspace_is_open(cx) || matches!(self.main_slot(), MainSlot::Overlay(_));
+        let covered = self.finish_workspace_is_open(cx)
+            || matches!(self.main_slot(), MainSlot::Overlay(_) | MainSlot::Worktrees);
         let enabled = !self.window_gated && navigation.is_none() && !covered;
         let slot = navigation.as_ref().and_then(|_| {
             let repo = self.active_repo()?;
             self.repository_views.as_ref()?.active_action_bar(repo)
         });
-        let tabs = self.repository_view_tabs();
+        let tabs = (!self.finish_workspace_is_open(cx))
+            .then(|| self.repository_view_tabs())
+            .flatten();
         self.action_bar.update(cx, |bar, cx| {
             bar.set_active_view(active_view, cx);
             bar.set_extension_navigation(navigation, slot, cx);
@@ -369,14 +370,16 @@ impl GitCometView {
     }
 
     /// The action bar's view tabs for the active repository: `None` when no
-    /// view is registered or no repository is open, so the bar is as before.
+    /// repository is open.
     pub(in crate::view) fn repository_view_tabs(&self) -> Option<ViewTabs> {
-        let router = self.repository_views.as_ref()?;
         let repo = self.active_repo()?;
+        let router = self.repository_views.as_ref();
+        let worktrees_selected = !self.documents_active && self.worktree_page_selected();
+        let selected = router.and_then(|router| router.selected(repo));
         Some(ViewTabs {
             views: router
-                .views
-                .iter()
+                .into_iter()
+                .flat_map(|router| router.views.iter())
                 .enumerate()
                 .map(|(index, (_, view))| ViewTab {
                     index,
@@ -385,8 +388,66 @@ impl GitCometView {
                     under_more: view.under_more,
                 })
                 .collect(),
-            selected: router.selected(repo),
+            selected: selected.filter(|_| !self.documents_active && !worktrees_selected),
+            history_selected: !self.documents_active && !worktrees_selected && selected.is_none(),
+            worktrees_selected,
         })
+    }
+
+    /// Linked checkouts share a Git directory, so switching rows keeps the page open.
+    pub(in crate::view) fn worktree_page_selected(&self) -> bool {
+        let Some(anchor) = self.worktree_page_repo else {
+            return false;
+        };
+        let Some(repo) = self.active_repo() else {
+            return false;
+        };
+        anchor == repo.id
+            || repo.common_dir.as_ref().is_some_and(|dir| {
+                self.state
+                    .repos
+                    .iter()
+                    .any(|r| r.id == anchor && r.common_dir.as_ref() == Some(dir))
+            })
+    }
+
+    pub(in crate::view) fn open_worktree_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(repo_id) = self.active_repo_id() else {
+            return;
+        };
+        if self.window_gated || self.finish_workspace_is_open(cx) {
+            return;
+        }
+        self.show_repository_canvas(cx);
+        self.hide_active_canvas_overlay(cx);
+        self.close_sidebar_collapsed_popover(cx);
+        self.worktree_page_repo = Some(repo_id);
+        self.sync_extension_navigation(cx);
+        let focus = self.sidebar_pane.read(cx).sidebar_focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::view) fn leave_worktree_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        if !self.worktree_page_selected() {
+            return false;
+        }
+        self.worktree_page_repo = None;
+        self.supersede_document_routing();
+        if let Some(repo) = self.active_repo() {
+            self.focus_main_view(repo, window, cx);
+        }
+        self.sync_extension_navigation(cx);
+        cx.notify();
+        true
     }
 
     /// The views listed under More, as a menu below `anchor`.
@@ -724,6 +785,9 @@ impl GitCometView {
         // Asking for the main canvas, even the view already behind an
         // overlay, uncovers it.
         if matches!(area, RoutedArea::Main) {
+            if self.active_repo_id() == Some(repo.id) {
+                self.leave_worktree_page(window, cx);
+            }
             self.hide_canvas_overlay_for(key, cx);
         }
         let (count, current, build, bar_build) = match area {
@@ -766,6 +830,9 @@ impl GitCometView {
         let index = index.filter(|index| *index < count);
         if current == index {
             return;
+        }
+        if matches!(area, RoutedArea::Main | RoutedArea::Sidebar) {
+            self.worktree_sync_handoff = None;
         }
         // Built before the router is borrowed again: the builder may reach
         // the router through the host.
@@ -834,6 +901,11 @@ impl GitCometView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        if self.main_slot() == MainSlot::Worktrees {
+            let focus = self.sidebar_pane.read(cx).sidebar_focus.clone();
+            window.focus(&focus, cx);
+            return;
+        }
         if self.main_slot() == MainSlot::Document {
             self.documents
                 .update(cx, |documents, cx| documents.focus_active(window, cx));
@@ -920,6 +992,9 @@ impl GitCometView {
         if let Some(index) = self.shown_canvas_overlay() {
             return MainSlot::Overlay(index);
         }
+        if self.worktree_page_selected() {
+            return MainSlot::Worktrees;
+        }
         let selected = self
             .repository_views
             .as_ref()
@@ -965,6 +1040,7 @@ impl GitCometView {
                     None => stable_cached_fill_view(self.main_pane.clone()),
                 }
             }
+            MainSlot::Worktrees => stable_cached_fill_view(self.sidebar_pane.clone()),
             MainSlot::History => stable_cached_fill_view(self.main_pane.clone()),
         }
     }

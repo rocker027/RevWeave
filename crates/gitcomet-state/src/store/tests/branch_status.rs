@@ -41,6 +41,7 @@ fn loaded(repo_id: RepoId, generation: u64) -> Msg {
             ahead: 0,
             behind: 2,
             likely_squashed: false,
+            local_activity: None,
         }]),
     })
 }

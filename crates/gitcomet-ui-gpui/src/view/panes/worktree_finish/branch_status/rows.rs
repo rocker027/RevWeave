@@ -20,6 +20,30 @@ pub(super) fn measured(this: &WorktreeFinishView, repo_id: RepoId) -> Option<Mea
     };
     let repo = model::repo_by_id(&this.state, repo_id)?;
     let statuses = model::measurement_is_current(repo, &base, &model::measured_tips(repo))?;
+    // Apply the same projection to pointer selection, keyboard navigation,
+    // inspector, group checks, and the existing bulk confirmation.
+    let statuses = match this.branch_status.as_ref().and_then(|d| d.lifecycle) {
+        None => statuses,
+        Some(filter) => {
+            let now = model::now_seconds();
+            Arc::new(
+                statuses
+                    .iter()
+                    .filter(|status| {
+                        model::lifecycle_matches(
+                            &this.state,
+                            repo,
+                            &base.refname,
+                            status,
+                            filter,
+                            now,
+                        )
+                    })
+                    .cloned()
+                    .collect(),
+            )
+        }
+    };
     Some(Measured { base, statuses })
 }
 
@@ -226,6 +250,11 @@ fn empty_filter_state(
             .on_click(theme, cx, move |this, _, window, cx| {
                 if let Some(draft) = this.branch_status.as_mut() {
                     draft.filter = None;
+                    if draft.lifecycle.take().is_some() {
+                        draft.checked.clear();
+                        draft.allow_unmerged = false;
+                        draft.confirm_open = false;
+                    }
                 }
                 this.branch_status_filter_input
                     .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -575,6 +604,14 @@ fn append_row_tags(
     // A worktree holding the branch is shown by the kind icon, not a tag.
     if let Some(lock) = lock {
         line = line.child(tag(theme, lock_label(language, lock)));
+    }
+    if model::missing_tracking_ref(status).is_some() {
+        line = line.child(info_tag(
+            theme,
+            language.text("Upstream missing", "缺少追蹤參照"),
+        ));
+    } else if model::old_tip(status, model::now_seconds()) {
+        line = line.child(info_tag(theme, language.text("Tip ≥30d", "提交 ≥30 天")));
     }
     let unpushed = repo.map_or(0, |repo| model::unpushed(repo, &status.name));
     if unpushed > 0 {

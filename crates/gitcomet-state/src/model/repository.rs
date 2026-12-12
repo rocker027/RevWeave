@@ -20,6 +20,14 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RepoId(pub u64);
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeSyncConflict {
+    pub lifetime: RepoLifetime,
+    pub seq: u64,
+    pub preview: Arc<gitcomet_core::worktree_sync::WorktreeSyncPreview>,
+    pub path: PathBuf,
+}
+
 /// Identifies one repository lifetime across all stores in this process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct RepoLifetime(u64);
@@ -95,6 +103,8 @@ pub struct RepoState {
     pub worktree_pull_in_flight: u32,
     pub push_in_flight: u32,
     pub worktrees_in_flight: u32,
+    pub(crate) worktree_sync_request: Option<u64>,
+    pub worktree_sync_conflict: Option<WorktreeSyncConflict>,
     pub local_actions_in_flight: u32,
     /// Commands that write sequencer state or move HEAD. Continue and Abort
     /// wait for these alone, so a merge tool cannot lock them out.
@@ -411,6 +421,8 @@ impl RepoState {
             worktree_pull_in_flight: 0,
             push_in_flight: 0,
             worktrees_in_flight: 0,
+            worktree_sync_request: None,
+            worktree_sync_conflict: None,
             local_actions_in_flight: 0,
             sequencer_actions_in_flight: 0,
             commit_in_flight: 0,
@@ -530,6 +542,11 @@ impl RepoState {
     }
 
     pub(crate) fn retire_repository_lifetime(&mut self) {
+        if self.worktree_sync_request.take().is_some() {
+            self.local_actions_in_flight = self.local_actions_in_flight.saturating_sub(1);
+            self.sequencer_actions_in_flight = self.sequencer_actions_in_flight.saturating_sub(1);
+        }
+        self.worktree_sync_conflict = None;
         self.bump_load_epoch();
         self.history_state.commit_signatures_cancellation.cancel();
         for session in self.diff_sessions.values() {
@@ -710,6 +727,11 @@ impl RepoState {
         self.pending.force_push_lease = None;
         self.head_gitlink_paths.clear();
         self.set_recent_commit_messages(Loadable::NotLoaded);
+    }
+
+    /// Last successful worktree listing, including reads whose rows did not change.
+    pub fn worktrees_read_sequence(&self) -> u64 {
+        self.worktrees_read_seq
     }
 
     pub(crate) fn set_worktrees(&mut self, worktrees: Loadable<Vec<Worktree>>) {

@@ -12,13 +12,13 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
     });
 }
 
-fn graph_node_at(
+pub(super) fn graph_discs_at(
     quads: &[gpui::Quad],
     graph: Bounds<Pixels>,
     row_y: Pixels,
     scale: f32,
-) -> Option<&gpui::Quad> {
-    quads.iter().find(|quad| {
+) -> impl Iterator<Item = &gpui::Quad> {
+    quads.iter().filter(move |quad| {
         let center = quad.bounds.center();
         center.x.0 >= f32::from(graph.left()) * scale
             && center.x.0 < f32::from(graph.right()) * scale
@@ -79,9 +79,15 @@ fn assert_ref_node_paint(
             (q.bounds.center().y.0 - f32::from(row.center().y) * scale).abs() < 0.6
         };
         if let Some(graph) = graph {
-            let node = graph_node_at(&quads, graph, row.center().y, scale)
+            let node = graph_discs_at(&quads, graph, row.center().y, scale).next()
                 .expect("the graph column contains the tip's author node");
-            assert_eq!(node.bounds.size.width.0 / scale, EXPANDED_AUTHOR_PX);
+            let inner = quads.iter().find(|q|
+                q.bounds.center() == node.bounds.center()
+                    && q.border_widths.top.0 > 0.
+                    && !q.background.is_transparent()
+                    && q.bounds.size.width.0 / scale == EXPANDED_AUTHOR_PX
+            ).expect("an author disc inside the HEAD ring");
+            assert!(node.bounds.size.width > inner.bounds.size.width);
             let marker = tip_ref_marker(mode);
             let lane_marker = quads
                 .iter()
@@ -121,14 +127,14 @@ fn assert_ref_node_paint(
                 dots.iter().all(|dot| dot.background == lane_marker.background),
                 "{mode:?}: the leader and message edge show the same lane color"
             );
-            let ring_error = solid_color_error(node.border_color, lane_marker.background);
+            let ring_error = solid_color_error(inner.border_color, lane_marker.background);
             assert!(
                 ring_error < 1.0 / 255.0,
                 "{mode:?}: tip ring and leader colors diverged ({ring_error})"
             );
             println!(
                 "{mode:?}: graph={:?}, ref={marker:?}, node={:?}, dots={}, ring_exact={}, max_ring_channel_delta={ring_error}",
-                graph.size, node.bounds, dots.len(), node.border_color == lane_marker.background,
+                graph.size, node.bounds, dots.len(), inner.border_color == lane_marker.background,
             );
             match mode {
                 HistoryBranchNamesMode::SeparateColumn => {
@@ -284,7 +290,8 @@ fn history_repeated_author_dot_animates_with_cached_selection_frames(
             // Cached frames replay their quads, so the scene holds the node a
             // reused row last painted; a progressing animation must replace it.
             let quads = window.painted_quads();
-            let node = graph_node_at(&quads, graph, row.center().y, scale)
+            let node = graph_discs_at(&quads, graph, row.center().y, scale)
+                .next()
                 .expect("author node in its lane");
             node.bounds.size.width.0 / scale
         })

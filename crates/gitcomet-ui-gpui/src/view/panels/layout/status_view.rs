@@ -1,6 +1,8 @@
 //! The details pane with nothing selected: the status sections with their
 //! actions and resize handles, and the commit box.
 
+mod commit_split;
+
 use super::*;
 use crate::localization::{Language, text};
 
@@ -147,6 +149,7 @@ impl DetailsPaneView {
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
+                    .children(self.commit_split_view(cx))
                     .child(status_sections)
                     .child(
                         // A rule above the commit box, in the same hairline as
@@ -485,7 +488,14 @@ impl DetailsPaneView {
                 cx,
             )
         });
-        let mut actions = div().flex().items_center().gap_2();
+        let state = v.state(names.section);
+        let compact = state.labels == StatusActionLabels::Compact;
+        let fit = |button: Stateful<Div>| button.when(compact, |b| b.px(v.ui_scale.px(4.0)));
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(compact, |d| d.gap_1().flex_wrap());
         if let Some(controls) = controls {
             actions = actions.child(controls);
         }
@@ -502,12 +512,12 @@ impl DetailsPaneView {
                 .into_any_element(),
             );
         }
-        if v.state(names.section).selected > 0 {
+        if state.selected > 0 {
             for button in selection_buttons {
-                actions = actions.child(button);
+                actions = actions.child(fit(button));
             }
         }
-        actions.child(all_button).into_any_element()
+        actions.child(fit(all_button)).into_any_element()
     }
 
     /// The dashed card an empty section shows, in the style of the sidebar's
@@ -1248,32 +1258,29 @@ fn status_section_header(
         .id(id)
         .debug_selector(move || id.to_string())
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .gap_2()
-        .h(components::content_header_height(
+        .gap_1()
+        .min_h(components::content_header_height(
             ui_scale::UiScale::from_percent(v.ui_scale_percent).with_appearance(v.theme.metrics),
         ))
         .px_2()
         .overflow_hidden()
-        // The title gives up space first. At extreme widths, clip the actions
-        // ahead of the close button so the panel can still be dismissed.
+        // Move the actions below the title when even compact labels do not fit.
+        // Keep the close button outside that flow so it stays reachable.
         .child(
             div()
                 .flex()
                 .flex_1()
-                .min_w(px(0.0))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .min_w_0()
                 .overflow_hidden()
-                .child(title),
+                .child(div().flex_none().child(title))
+                .children(actions.map(|actions| div().flex_none().max_w_full().child(actions))),
         )
-        .children(actions.map(|actions| {
-            div()
-                .flex_none()
-                .when(close_button.is_some(), |d| {
-                    d.flex_shrink(1.0).min_w(px(0.0)).overflow_hidden()
-                })
-                .child(actions)
-        }))
         .children(close_button)
         .into_any_element()
 }

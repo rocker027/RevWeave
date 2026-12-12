@@ -86,13 +86,17 @@ pub(super) fn notify_fingerprint(
                 }
             }
         },
-        PopoverKind::RepoPicker { .. } => {
+        PopoverKind::RepoPicker { scope } => {
             state.active_repo.hash(&mut hasher);
             state.repos.len().hash(&mut hasher);
             // Repo picker list is usually small; hashing all ids+workdirs is fine and avoids stale lists.
             for repo in &state.repos {
                 repo.id.hash(&mut hasher);
                 repo.spec.workdir.hash(&mut hasher);
+                repo.last_active_at.hash(&mut hasher);
+                if *scope == RepoPickerScope::All {
+                    repo_picker::RowStatus::from_repo(repo).hash(&mut hasher);
+                }
                 view_fingerprint::hash_loadable_kind(&repo.open, &mut hasher);
             }
         }

@@ -61,6 +61,9 @@ pub struct SharedRepositoryPreferences {
     pub history_hidden_remotes: BTreeSet<String>,
     /// Full ref name of the branch status view's base, once the user picks one.
     pub branch_status_base: Option<String>,
+    /// Oldest first, keyed by the comparison base and exact path. No file contents.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_files: Vec<(String, String)>,
 }
 
 impl Default for SharedRepositoryPreferences {
@@ -74,6 +77,7 @@ impl Default for SharedRepositoryPreferences {
             show_ignored_files: false,
             history_hidden_remotes: BTreeSet::new(),
             branch_status_base: None,
+            reviewed_files: Vec::new(),
         }
     }
 }
@@ -105,6 +109,11 @@ pub enum RepositoryPreferenceUpdate {
         hidden: bool,
     },
     BranchStatusBase(Option<String>),
+    ReviewFile {
+        key: String,
+        version: String,
+        reviewed: bool,
+    },
 }
 
 impl SharedRepositoryPreferences {
@@ -143,6 +152,20 @@ impl SharedRepositoryPreferences {
                     self.history_hidden_remotes.remove(remote);
                 }
             }
+            RepositoryPreferenceUpdate::ReviewFile {
+                key,
+                version,
+                reviewed,
+            } => {
+                // Clearing an old window's check must not erase a newer review.
+                self.reviewed_files
+                    .retain(|(k, v)| k != key || (!reviewed && v != version));
+                if *reviewed {
+                    self.reviewed_files.push((key.clone(), version.clone()));
+                    let expired = self.reviewed_files.len().saturating_sub(4096);
+                    self.reviewed_files.drain(..expired);
+                }
+            }
             RepositoryPreferenceUpdate::BranchStatusBase(base) => {
                 self.branch_status_base = base.clone();
             }
@@ -155,6 +178,31 @@ pub struct RepositoryPreferencesSnapshot {
     pub key: RepositoryKey,
     pub revision: u64,
     pub preferences: Arc<SharedRepositoryPreferences>,
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn review_file_updates_are_local_to_a_version_and_survive_reload() {
+        let mut prefs: SharedRepositoryPreferences = serde_json::from_str("{}").unwrap();
+        let mark = |version: &str, reviewed| RepositoryPreferenceUpdate::ReviewFile {
+            key: "base/path".into(),
+            version: version.into(),
+            reviewed,
+        };
+        prefs.apply(&mark("v1", true));
+        prefs.apply(&mark("v2", true));
+        prefs.apply(&mark("v1", false));
+        let mut saved: SharedRepositoryPreferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(
+            saved.reviewed_files,
+            vec![("base/path".to_owned(), "v2".to_owned())]
+        );
+        saved.apply(&mark("v2", false));
+        assert!(saved.reviewed_files.is_empty());
+    }
 }
 
 mod history_mode_serde {

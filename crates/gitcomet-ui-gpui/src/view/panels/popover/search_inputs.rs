@@ -2,6 +2,32 @@ use super::picker_nav::{PickerNavKeys, PickerNavOutcome, PickerNavRows, handle_p
 use super::*;
 use crate::localization::Language;
 
+/// Page through the same measured rows that scroll-to-selection reveals.
+/// Include the first partially visible row rather than skipping over it.
+fn repo_page_step(
+    geometry: &components::PickerPromptGeometry,
+    count: usize,
+    selected: usize,
+    viewport: Pixels,
+    up: bool,
+) -> usize {
+    let last = count.saturating_sub(1);
+    let selected = selected.min(last);
+    let anchor = if up || selected == 0 {
+        px(0.0)
+    } else {
+        geometry.total_height()
+    };
+    let page = geometry.reveal_offset(selected, viewport, anchor);
+    let outside = |&row: &usize| geometry.reveal_offset(row, viewport, page) != page;
+    let next = if up {
+        (0..selected).rev().find(outside).unwrap_or(0)
+    } else {
+        (selected + 1..count).find(outside).unwrap_or(last)
+    };
+    selected.abs_diff(next).max(1)
+}
+
 impl PopoverHost {
     fn ensure_search_input_entity(
         slot: &mut Option<Entity<components::TextInput>>,
@@ -145,14 +171,34 @@ impl PopoverHost {
 
             let page_rows = if keys.page_up || keys.page_down {
                 let ui_scale = super::popover_ui_scale(cx);
-                let two_line = branch_picker::is_checkout_picker(this)
-                    || worktree_badge_picker_state(this).is_some()
-                    || upstream_picker_state(this).is_some();
-                let row_height = components::picker_row_height(ui_scale, two_line);
                 let viewport = this.picker_prompt_scroll.bounds().size.height;
-                let viewport: f32 = viewport.into();
-                let row_height: f32 = row_height.into();
-                (viewport / row_height).floor().max(1.0) as usize
+                if matches!(
+                    this.popover,
+                    Some(PopoverKind::RepoPicker {
+                        scope: RepoPickerScope::All
+                    })
+                ) && !this.repo_picker_sort_menu_open
+                    && this.picker_row_menu.is_none()
+                {
+                    let selected = this.repo_picker_selected_index.unwrap_or(0);
+                    let rows =
+                        repo_picker::cached_for_language(this, &query, Language::current(cx));
+                    repo_page_step(
+                        &rows.geometry(ui_scale),
+                        rows.filtered_len(),
+                        selected,
+                        viewport,
+                        keys.page_up,
+                    )
+                } else {
+                    let two_line = branch_picker::is_checkout_picker(this)
+                        || worktree_badge_picker_state(this).is_some()
+                        || upstream_picker_state(this).is_some();
+                    let row_height = components::picker_row_height(ui_scale, two_line);
+                    let viewport: f32 = viewport.into();
+                    let row_height: f32 = row_height.into();
+                    (viewport / row_height).floor().max(1.0) as usize
+                }
             } else {
                 1
             };

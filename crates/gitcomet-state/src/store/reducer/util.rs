@@ -1452,6 +1452,7 @@ fn summarize_command(
 
     if !ok {
         let label = match command {
+            RepoCommandKind::SyncWorktree(_) => "Sync worktree",
             RepoCommandKind::FetchAll
             | RepoCommandKind::FetchRemote { .. }
             | RepoCommandKind::FetchRefspecs { .. } => "Fetch",
@@ -1610,6 +1611,17 @@ fn summarize_command(
         }
         RepoCommandKind::RetryFastForward { context } => {
             format!("Fast-forwarded to {}", context.incoming)
+        }
+        RepoCommandKind::SyncWorktree(sync) => {
+            format!(
+                "Sync worktree from {}: {}",
+                sync.preview.base_ref,
+                if output.stdout == "Already up to date" {
+                    "Already up to date"
+                } else {
+                    "Completed"
+                }
+            )
         }
         RepoCommandKind::MergeRef { reference } => {
             let base = if output.stdout.contains("Already up to date") {

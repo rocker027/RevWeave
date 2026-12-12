@@ -421,6 +421,7 @@ fn preferences_sync_across_tabs_and_windows_without_lost_fields_or_clone_leakage
         show_ignored_files: true,
         history_hidden_remotes: BTreeSet::from(["upstream".into()]),
         branch_status_base: Some("refs/remotes/origin/main".into()),
+        reviewed_files: Vec::new(),
     };
     wait_until("all tabs and windows share all preferences", || {
         [

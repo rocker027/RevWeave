@@ -396,11 +396,8 @@ fn move_rebase_entry(st: &mut IRebaseViewState, ix: usize, toward_top: bool) -> 
 /// moves the selected row up, `Some(false)` down.
 fn rebase_move_direction(keystroke: &gpui::Keystroke) -> Option<bool> {
     let mods = keystroke.modifiers;
-    let move_modifier = match (mods.alt, mods.platform) {
-        (true, false) => true,
-        (false, true) => cfg!(target_os = "macos"),
-        _ => false,
-    };
+    let move_modifier =
+        (mods.alt && !mods.platform) || (cfg!(target_os = "macos") && mods.platform && !mods.alt);
     if !move_modifier || mods.control || mods.shift || mods.function {
         return None;
     }

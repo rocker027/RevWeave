@@ -234,15 +234,8 @@ impl HistoryView {
                 .into_any_element()
         };
 
-        let find_bar = {
-            let ui_scale = ui_scale::UiScale::from_percent(self.ui_scale_percent)
-                .with_appearance(theme.metrics);
-            let header_height = ui_scale.row_height(
-                HISTORY_HEADER_HEIGHT_PX,
-                HISTORY_HEADER_COMFORTABLE_HEIGHT_PX,
-            );
-            self.render_history_find(header_height, scrollbar_gutter, cx)
-        };
+        let toolbar = self.graph_toolbar(window, cx);
+        let find_bar = self.render_history_find(scrollbar_gutter, cx);
 
         div()
             .relative()
@@ -316,14 +309,16 @@ impl HistoryView {
                     return;
                 }
 
-                // macOS's Command+Up/Down reach the first and last row, as
-                // Home/End do (and as in GitKraken).
-                let command_edge = cfg!(target_os = "macos")
-                    && mods.platform
-                    && mods.number_of_modifiers() == 1
+                let command_edge = mods.number_of_modifiers() == 1
                     && match key {
-                        "up" => this.history_select_edge(-1, cx),
-                        "down" => this.history_select_edge(1, cx),
+                        "up" if cfg!(target_os = "macos") && mods.platform => {
+                            this.history_select_edge(-1, cx)
+                        }
+                        "down" if cfg!(target_os = "macos") && mods.platform => {
+                            this.history_select_edge(1, cx)
+                        }
+                        "home" if mods.control => this.history_select_edge(-1, cx),
+                        "end" if mods.control => this.history_select_edge(1, cx),
                         _ => false,
                     };
                 let handled = command_edge
@@ -336,8 +331,12 @@ impl HistoryView {
                             ("down" | "j", true) => this.history_select_on_branch(1, cx),
                             ("up" | "k", false) => this.history_select_adjacent_commit(-1, cx),
                             ("down" | "j", false) => this.history_select_adjacent_commit(1, cx),
+                            ("m", compare) => {
+                                e.is_held || this.graph_comparison_key(compare, window, cx)
+                            }
                             ("pageup", false) => this.history_select_page(-1, cx),
                             ("pagedown", false) => this.history_select_page(1, cx),
+                            ("." | "period", false) => this.jump_to_head(window, cx),
                             ("home", false) => this.history_select_edge(-1, cx),
                             ("end", false) => this.history_select_edge(1, cx),
                             ("enter", false) => {
@@ -375,6 +374,7 @@ impl HistoryView {
                     window.refresh();
                 }
             }))
+            .children(toolbar)
             .child(
                 div()
                     .w_full()
@@ -389,13 +389,16 @@ impl HistoryView {
             )
             .child(
                 div()
+                    // Anchor find to the list. Both the actions and the
+                    // author filter can add a row above it at narrow widths.
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(div().flex_1().min_h(px(0.0)).child(body)),
+                    .child(div().flex_1().min_h(px(0.0)).child(body))
+                    .children(find_bar),
             )
-            .children(find_bar)
     }
 
     pub(in crate::view) fn complete_history_double_click(
@@ -634,7 +637,11 @@ impl HistoryView {
 
     /// Move along the first-parent path of the selected commit. Worktree rows
     /// have no branch position for this shortcut.
-    fn history_select_on_branch(&mut self, direction: i8, cx: &mut gpui::Context<Self>) -> bool {
+    pub(super) fn history_select_on_branch(
+        &mut self,
+        direction: i8,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
         use super::branch_navigation::{indexed_branch_neighbor, paged_branch_neighbor};
 
         let Some(repo_id) = self.active_repo_id() else {
@@ -1155,6 +1162,45 @@ impl HistoryView {
         }
     }
 
+    /// HEAD can be well below the newest row when other branches have moved.
+    pub(super) fn jump_to_head(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some((repo_id, head)) = self
+            .active_repo()
+            .and_then(|repo| Some((repo.id, repo.head_commit_id()?)))
+        else {
+            return false;
+        };
+        self.reveal_graph_commit(repo_id, head, window, cx);
+        true
+    }
+
+    pub(super) fn reveal_graph_commit(
+        &mut self,
+        repo_id: RepoId,
+        commit_id: CommitId,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.cancel_history_find_navigation();
+        self.cancel_history_scroll_reveal();
+        self.branch_navigation = None;
+        window.focus(&self.history_panel_focus_handle, cx);
+        self.store.dispatch(Msg::RevealCommit {
+            repo_id,
+            reference: commit_id.clone(),
+        });
+        self.request_reveal_commit(
+            repo_id,
+            commit_id,
+            Some(gitcomet_core::domain::LogScope::AllBranches),
+            cx,
+        );
+    }
+
     fn history_column_headers(&mut self, cx: &mut gpui::Context<Self>) -> gpui::Div {
         let theme = self.theme;
         let scaled_px = ui_scale::scaler(self.ui_scale_percent);
@@ -1673,6 +1719,7 @@ impl HistoryView {
                     .when_some(message_control, |cell, control| {
                         cell.items_center().gap_2().child(control)
                     })
+                    .items_center()
                     .child(div().flex_none().child(text(cx, "MESSAGE", "提交訊息")))
                     .when(!filter_toolbar, |cell| cell.children(status_control.take()))
                     .when(

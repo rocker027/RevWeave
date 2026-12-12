@@ -45,34 +45,6 @@ fn branch_at(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drag_hit_testing_ignores_tags_overflow_and_clipped_away_pixels() {
-        let tag = Bounds::new(point(px(0.0), px(0.0)), size(px(20.0), px(20.0)));
-        let visible = Bounds::new(point(px(30.0), px(0.0)), size(px(8.0), px(20.0)));
-        let overflow = Bounds::new(point(px(50.0), px(0.0)), size(px(20.0), px(20.0)));
-        let local = BranchMenuTarget::local("a");
-        let targets = HistoryRefHitTargets {
-            refs: vec![
-                (tag, HistoryMenuRef::Tag("a".into())),
-                (visible, HistoryMenuRef::Branch(local.clone())),
-            ],
-            overflow: Some(overflow),
-            ..Default::default()
-        };
-        assert_eq!(
-            branch_at(&targets, visible.center()),
-            Some((visible, local))
-        );
-        assert_eq!(branch_at(&targets, tag.center()), None);
-        assert_eq!(branch_at(&targets, overflow.center()), None);
-        assert_eq!(branch_at(&targets, point(px(40.0), px(10.0))), None);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_and_register(
     view: Entity<HistoryView>,
@@ -261,4 +233,32 @@ pub(super) fn paint_and_register(
             cx.stop_propagation();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_hit_testing_ignores_tags_overflow_and_clipped_away_pixels() {
+        let tag = Bounds::new(point(px(0.0), px(0.0)), size(px(20.0), px(20.0)));
+        let visible = Bounds::new(point(px(30.0), px(0.0)), size(px(8.0), px(20.0)));
+        let overflow = Bounds::new(point(px(50.0), px(0.0)), size(px(20.0), px(20.0)));
+        let local = BranchMenuTarget::local("a");
+        let targets = HistoryRefHitTargets {
+            refs: vec![
+                (tag, HistoryMenuRef::Tag("a".into())),
+                (visible, HistoryMenuRef::Branch(local.clone())),
+            ],
+            overflow: Some(overflow),
+            ..Default::default()
+        };
+        assert_eq!(
+            branch_at(&targets, visible.center()),
+            Some((visible, local))
+        );
+        assert_eq!(branch_at(&targets, tag.center()), None);
+        assert_eq!(branch_at(&targets, overflow.center()), None);
+        assert_eq!(branch_at(&targets, point(px(40.0), px(10.0))), None);
+    }
 }

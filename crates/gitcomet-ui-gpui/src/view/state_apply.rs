@@ -747,16 +747,35 @@ impl GitCometView {
             .any(|repo| !next.repos.iter().any(|next_repo| next_repo.id == repo.id));
         // Asking for the repository's canvas, as opening a file or commit
         // does, takes the main slot back from the document viewer or an overlay.
-        let uncover = (self.documents_active || self.canvas_overlay_shown())
+        let had_worktree_page = self.worktree_page_selected();
+        let uncover = (self.documents_active || self.canvas_overlay_shown() || had_worktree_page)
             && canvas_requested(&self.state, next.as_ref());
         let commit_selected = newly_selected_commit(&self.state, next.as_ref());
         self.state = next;
+        if self.worktree_page_selected() {
+            self.worktree_page_repo = self.active_repo_id();
+        } else if repos_closed
+            && self
+                .worktree_page_repo
+                .is_some_and(|id| !self.state.repos.iter().any(|repo| repo.id == id))
+        {
+            self.worktree_page_repo = None;
+        }
+        self.observe_worktree_sync_handoff(cx);
+        if uncover {
+            self.worktree_action = None;
+            self.worktree_switch_task = None;
+        } else if self.worktree_action.is_some() {
+            cx.notify();
+        }
+        self.observe_finish_file(cx);
         if commit_selected {
             // The details pane shows the highlighted commit: a selection
             // opens it, as closing it drops the selection.
             self.set_details_collapsed(false, cx);
         }
         if uncover {
+            self.worktree_page_repo = None;
             if self.documents_active {
                 self.show_repository_canvas(cx);
             }
@@ -767,7 +786,11 @@ impl GitCometView {
         }
         self.retain_open_repository_views();
         self.retain_open_canvas_overlays(cx);
-        if self.repository_views.is_some() || self.canvas_overlays_registered() {
+        if workspace_membership_changed
+            || had_worktree_page != self.worktree_page_selected()
+            || self.repository_views.is_some()
+            || self.canvas_overlays_registered()
+        {
             self.sync_extension_navigation(cx);
         }
         if self.sidebar_tabs.is_some() {
@@ -978,6 +1001,20 @@ fn canvas_requested(prev: &AppState, next: &AppState) -> bool {
     matches!((requests(prev), requests(next)), (Some(prev), Some(next)) if prev != next)
 }
 
+/// Whether `next` selects a commit in the active repository that `prev` did
+/// not: a new commit, the same one selected again, or another repository's
+/// selection after switching to it.
+fn newly_selected_commit(prev: &AppState, next: &AppState) -> bool {
+    let selection = |state: &AppState| {
+        let repo_id = state.active_repo?;
+        let repo = state.repos.iter().find(|repo| repo.id == repo_id)?;
+        repo.history_state.selected_commit.as_ref()?;
+        Some((repo_id, repo.history_state.selected_commit_rev))
+    };
+    let next_selection = selection(next);
+    next_selection.is_some() && next_selection != selection(prev)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1133,18 +1170,4 @@ mod tests {
             vec![PathBuf::from("/tmp/repo-new")]
         );
     }
-}
-
-/// Whether `next` selects a commit in the active repository that `prev` did
-/// not: a new commit, the same one selected again, or another repository's
-/// selection after switching to it.
-fn newly_selected_commit(prev: &AppState, next: &AppState) -> bool {
-    let selection = |state: &AppState| {
-        let repo_id = state.active_repo?;
-        let repo = state.repos.iter().find(|repo| repo.id == repo_id)?;
-        repo.history_state.selected_commit.as_ref()?;
-        Some((repo_id, repo.history_state.selected_commit_rev))
-    };
-    let next_selection = selection(next);
-    next_selection.is_some() && next_selection != selection(prev)
 }

@@ -228,6 +228,7 @@ impl DetailsPaneView {
         use std::hash::{Hash, Hasher};
         let mut hasher = rustc_hash::FxHasher::default();
         repo.id.hash(&mut hasher);
+        repo.lifetime().hash(&mut hasher);
         repo.log_rev.hash(&mut hasher);
         start.hash(&mut hasher);
         ids.hash(&mut hasher);
@@ -275,9 +276,76 @@ impl DetailsPaneView {
         *self.range_comparison_commits_cache.borrow_mut() = Some(ComparisonCardCache {
             key,
             cards: cards.clone(),
+            endpoint_lookup: None,
             _blocks: blocks.into_vec(),
         });
         cards
+    }
+
+    /// A comparison can name commits outside the displayed branch. Resolve only
+    /// its missing endpoints, without changing the log filter or the selection.
+    fn load_missing_endpoints(
+        &self,
+        repo: &RepoState,
+        ids: &[CommitId],
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let mut slot = self.range_comparison_commits_cache.borrow_mut();
+        let Some(cache) = slot.as_mut() else {
+            return;
+        };
+        if cache.endpoint_lookup.is_some() {
+            return;
+        }
+        let missing: Vec<_> = ids
+            .iter()
+            .zip(cache.cards.iter())
+            .enumerate()
+            .filter(|(_, (_, card))| card.unix_secs.is_none())
+            .map(|(index, (id, _))| (index, id.clone()))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+
+        let (repo_id, lifetime, key) = (repo.id, repo.lifetime(), cache.key);
+        let store = Arc::downgrade(&self.store);
+        // Replacing the visible card set drops this task. Keep the handle after a
+        // failed lookup too, so an unavailable object cannot cause a repaint loop.
+        cache.endpoint_lookup = Some(cx.spawn(async move |pane, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(git) = store
+                        .upgrade()
+                        .and_then(|s| s.repository(repo_id, lifetime))
+                    else {
+                        return Vec::new();
+                    };
+                    missing
+                        .into_iter()
+                        .filter_map(|(index, id)| {
+                            let commit = git.resolve_commit(&id).ok()?;
+                            (commit.id == id).then_some((index, commit))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if resolved.is_empty() {
+                return;
+            }
+            let _ = pane.update(cx, |pane, cx| {
+                let mut slot = pane.range_comparison_commits_cache.borrow_mut();
+                let Some(cache) = slot.as_mut().filter(|cache| cache.key == key) else {
+                    return;
+                };
+                let cards = std::rc::Rc::make_mut(&mut cache.cards);
+                for (index, commit) in resolved {
+                    cards[index] = CommitCard::new(commit);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// One selected/compared-commit preview card: avatar, summary, an author +
@@ -381,9 +449,19 @@ impl DetailsPaneView {
             return Vec::new();
         };
         let ordered = &order.ids;
-        let start = range.start.min(ordered.len());
-        let end = range.end.min(ordered.len());
-        let cards = this.comparison_cards(repo, &ordered[start..end], start);
+        // A uniform list measures one row before rendering the visible range.
+        // Keep both endpoints in one cache so measurement cannot evict the lookup.
+        let endpoints = Self::endpoint_range(repo).is_some();
+        let (start, ids) = if endpoints {
+            (0, ordered.as_slice())
+        } else {
+            let start = range.start.min(ordered.len());
+            (start, &ordered[start..range.end.min(ordered.len())])
+        };
+        let cards = this.comparison_cards(repo, ids, start);
+        if endpoints {
+            this.load_missing_endpoints(repo, ids, cx);
+        }
         let last_ix = ordered.len().saturating_sub(1);
         let now = std::time::SystemTime::now();
         range
@@ -665,6 +743,16 @@ impl DetailsPaneView {
                 .text_color(theme.colors.foreground.secondary)
                 .child(text(cx, "No files.", "沒有檔案。"))
                 .into_any_element(),
+            RangeFilesState::Loaded(_) if range_row_count == 0 => div()
+                .debug_selector(|| "range_review_no_matches".to_string())
+                .text_size(theme.ui_text(13.0))
+                .text_color(theme.colors.foreground.secondary)
+                .child(text(
+                    cx,
+                    "No files match these filters.",
+                    "沒有符合篩選條件的檔案。",
+                ))
+                .into_any_element(),
             RangeFilesState::Loaded(_) => Self::vertical_scroll_frame_content(
                 theme,
                 ("range_files_container", repo_id.0),
@@ -871,6 +959,7 @@ impl DetailsPaneView {
                                     .child(visible_bounds_probe())
                                     .child(range_filters)
                             })
+                            .children(self.review_bar(cx))
                             .child(
                                 self.review_file_container(
                                     crate::view::rows::FileListId::RangeFiles,

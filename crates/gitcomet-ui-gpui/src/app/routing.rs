@@ -365,6 +365,22 @@ pub(crate) fn repository_entry_allowed(
     false
 }
 
+/// Route a worktree selection back to the exact window where it was made.
+pub(crate) fn open_worktree_from_view<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    source_window_id: gpui::WindowId,
+    repo_id: gitcomet_state::model::RepoId,
+    path: PathBuf,
+) {
+    cx.defer(move |cx| {
+        if let Some(source) = normal_gitcomet_window_by_id(cx, source_window_id) {
+            let _ = source.view.update(cx, |view, cx| {
+                view.open_registered_worktree(repo_id, path, cx);
+            });
+        }
+    });
+}
+
 pub(crate) fn open_repository_from_view<T>(
     cx: &mut gpui::Context<T>,
     source_window_id: gpui::WindowId,

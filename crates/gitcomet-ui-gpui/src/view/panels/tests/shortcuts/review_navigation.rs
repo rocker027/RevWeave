@@ -892,9 +892,11 @@ fn review_arrows_cross_blocks_and_files_once_and_wait_for_loading(cx: &mut gpui:
     open_file(cx, &view, "a.rs");
     diff_content(cx, &view, false, false);
     let first = diff_selection_anchor(cx, &view).unwrap();
+    assert!(cx.debug_bounds("diff_change_position_1_2").is_some());
     cx.simulate_keystrokes("down");
     draw_and_drain_test_window(cx);
     let last = diff_selection_anchor(cx, &view).unwrap();
+    assert!(cx.debug_bounds("diff_change_position_2_2").is_some());
     assert!(
         last > first,
         "Down moves to a block, not the next line or file"
@@ -907,6 +909,7 @@ fn review_arrows_cross_blocks_and_files_once_and_wait_for_loading(cx: &mut gpui:
     wait_until_store_diff_target_path(cx, &view, std::path::Path::new("b.rs"));
     sync_store_snapshot(cx, &view);
     diff_content(cx, &view, true, false);
+    assert!(cx.debug_bounds("diff_change_position_2_2").is_none());
     cx.simulate_keystrokes("down down alt-down");
     draw_and_drain_test_window(cx);
     assert_eq!(
@@ -915,6 +918,7 @@ fn review_arrows_cross_blocks_and_files_once_and_wait_for_loading(cx: &mut gpui:
     );
     diff_content(cx, &view, false, false);
     assert_eq!(diff_selection_anchor(cx, &view), Some(first));
+    assert!(cx.debug_bounds("diff_change_position_1_2").is_some());
     cx.simulate_keystrokes("up");
     wait_until_store_diff_target_path(cx, &view, std::path::Path::new("a.rs"));
     sync_store_snapshot(cx, &view);
@@ -932,6 +936,8 @@ fn review_arrows_cross_blocks_and_files_once_and_wait_for_loading(cx: &mut gpui:
     wait_until_store_diff_target_path(cx, &view, std::path::Path::new("c.png"));
     sync_store_snapshot(cx, &view);
     diff_content(cx, &view, false, true);
+    assert!(cx.debug_bounds("diff_change_position_2_2").is_none());
+    assert!(cx.debug_bounds("diff_change_position_1_2").is_none());
     cx.simulate_keystrokes("down");
     draw_and_drain_test_window(cx);
     assert_eq!(

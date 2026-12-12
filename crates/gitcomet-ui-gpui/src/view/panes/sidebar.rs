@@ -1,5 +1,9 @@
 mod contributions;
 mod header;
+mod worktree_workspace;
+mod worktree_workspace_refresh;
+mod worktree_workspace_status;
+mod worktree_workspace_sync;
 
 pub(in crate::view) struct SidebarHeaderChanged;
 
@@ -328,6 +332,13 @@ impl SidebarExtensionTabs {
 /// A visible-row list and the indices of its rows the file search matches.
 type FileSearchMatchRows = (Rc<[FileBrowserVisibleRow]>, Rc<[usize]>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::view) enum WorktreeWorkspaceMount {
+    Hidden,
+    Sidebar,
+    Main,
+}
+
 pub(in super::super) struct SidebarPaneView {
     /// Tabs contributed after Branches and Files; `None` without any.
     extension_tabs: Option<SidebarExtensionTabs>,
@@ -404,6 +415,21 @@ pub(in super::super) struct SidebarPaneView {
     pub(in crate::view) tooltip_host: WeakEntity<TooltipHost>,
     notify_fingerprint: SidebarNotifyFingerprint,
     sidebar_request_fingerprint: SidebarRequestFingerprint,
+    worktree_overview: Option<worktree_workspace::overview::Overview>,
+    worktree_workspace_scan: Option<worktree_workspace_refresh::Scan>,
+    worktree_workspace_tick: Option<gpui::Task<()>>,
+    worktree_workspace_status:
+        std::collections::HashMap<PathBuf, worktree_workspace_status::WorktreeStatus>,
+    worktree_workspace_loading: bool,
+    worktree_workspace_mount: WorktreeWorkspaceMount,
+    worktree_sync: Option<worktree_workspace_sync::Draft>,
+    workspace_rows: Vec<worktree_workspace::keyboard::RowFocus>,
+    workspace_scroll: ScrollHandle,
+    workspace_filter: u8,
+    workspace_owner: Option<Arc<std::path::Path>>,
+    workspace_selected: Vec<PathBuf>,
+    workspace_search: Entity<TextInput>,
+    _workspace_search_subscription: gpui::Subscription,
     pub(in super::super) active_context_menu_invoker: Option<SharedString>,
     selected_branch: Option<SelectedBranch>,
     // A branch can appear in several pinned groups and as an individual pin.
@@ -450,6 +476,8 @@ struct SidebarNotifyFingerprint {
     /// changes. Hashed because this fingerprint is `Copy`.
     history_focus_hash: u64,
     status_revs: (u64, u64),
+    worktree_sync_busy: bool,
+    active_worktree_finish: Option<gitcomet_state::model::WorktreeFinishRunId>,
     selected_commit: Option<CommitId>,
 }
 
@@ -492,6 +520,9 @@ impl SidebarNotifyFingerprint {
             diff_target_rev,
             history_focus_hash,
             status_revs,
+            worktree_sync_busy: repo.is_some_and(RepoState::git_operation_in_flight),
+            active_worktree_finish: active_repo_id
+                .and_then(|id| worktree_workspace::active_finish_run(state, id)),
             selected_commit: repo.and_then(|repo| repo.history_state.selected_commit.clone()),
         }
     }
@@ -509,7 +540,8 @@ impl SidebarPaneView {
         file_history_pane: Entity<panes::file_history::FileHistoryPaneView>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let file_history_subscription = cx.observe(&file_history_pane, |_, _, cx| {
+        let file_history_subscription = cx.observe(&file_history_pane, |this, _, cx| {
+            this.sync_worktree_workspace(cx);
             cx.emit(SidebarHeaderChanged);
             cx.notify();
         });
@@ -555,6 +587,7 @@ impl SidebarPaneView {
                 this.selected_branch_pin_key = None;
             }
             this.dispatch_sidebar_data_request_if_needed(cx);
+            this.sync_worktree_workspace(cx);
 
             // Reflect the newly-active repo's stored search query in the input.
             // Guarded by repo change so it never fights per-keystroke edits.
@@ -573,6 +606,25 @@ impl SidebarPaneView {
                 cx.notify();
             }
         });
+
+        let workspace_search = cx.new(|cx| {
+            TextInput::new_inert(
+                TextInputOptions {
+                    placeholder: text(
+                        cx,
+                        "Search branch or path · ↓ results",
+                        "搜尋分支或路徑 · ↓ 選取結果",
+                    )
+                    .into(),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let workspace_search_subscription = cx.subscribe(
+            &workspace_search,
+            |_, _, _: &crate::kit::TextInputChanged, cx| cx.notify(),
+        );
 
         let file_search_scroll = ScrollHandle::new();
         let file_browser_search_input = cx.new(|cx| {
@@ -712,6 +764,20 @@ impl SidebarPaneView {
             tooltip_host,
             notify_fingerprint: initial_fingerprint,
             sidebar_request_fingerprint: SidebarRequestFingerprint::default(),
+            worktree_overview: None,
+            worktree_workspace_scan: None,
+            worktree_workspace_tick: None,
+            worktree_workspace_status: Default::default(),
+            worktree_workspace_loading: false,
+            worktree_workspace_mount: WorktreeWorkspaceMount::Hidden,
+            worktree_sync: None,
+            workspace_rows: Vec::new(),
+            workspace_scroll: ScrollHandle::new(),
+            workspace_filter: 0,
+            workspace_owner: None,
+            workspace_selected: Vec::new(),
+            workspace_search,
+            _workspace_search_subscription: workspace_search_subscription,
             active_context_menu_invoker: None,
             selected_branch: None,
             selected_branch_pin_key: None,
@@ -1393,7 +1459,7 @@ impl SidebarPaneView {
         Some(presentation)
     }
 
-    /// Shows Branches or Files (`None`) or contributed tab `index`.
+    /// Shows the selected host tab (`None`) or contributed tab `index`.
     /// Deferred: a tab is clicked inside this pane's update, and the root
     /// updates this pane again as the selection changes.
     fn select_routed_tab(
@@ -1435,6 +1501,7 @@ impl SidebarPaneView {
                 self.file_history_selected = false;
             }
             self.extension_tabs = tabs;
+            self.sync_worktree_workspace(cx);
             cx.emit(SidebarHeaderChanged);
             cx.notify();
         }
@@ -1460,6 +1527,7 @@ impl SidebarPaneView {
         cx: &mut gpui::Context<Self>,
     ) {
         self.file_history_selected = true;
+        self.sync_worktree_workspace(cx);
         if self
             .extension_tabs
             .as_ref()
@@ -1499,6 +1567,7 @@ impl SidebarPaneView {
                 .into_any_element(),
             (None, SidebarMode::Branches) => self.render_branches_content(theme, cx),
             (None, SidebarMode::Files) => self.render_file_browser_content(theme, cx),
+            (None, SidebarMode::Worktrees) => self.render_worktree_workspace(theme, None, cx),
         };
 
         // `size_full`, not just `h_full`: mounted as a cached view this is laid
@@ -2295,6 +2364,49 @@ impl Render for SidebarPaneView {
         {
             self.render_count += 1;
             self.rendered_rows = 0;
+        }
+        if self.worktree_workspace_mount == WorktreeWorkspaceMount::Main {
+            let theme = self.theme;
+            let scale = ui_scale::UiScale::current(cx);
+            let max_width = scale.px(1280.0);
+            let padding = scale.px(16.0);
+            // The main page spans the window inside the two 2px frame edges.
+            let page_width =
+                (window.viewport_size().width - px(4.0)).min(max_width) - padding * 2.0;
+            return div()
+                .id("worktree_workspace_page")
+                .debug_selector(|| "worktree_workspace_page".to_owned())
+                .size_full()
+                .min_h_0()
+                .flex()
+                .justify_center()
+                .track_focus(&self.sidebar_focus)
+                .capture_any_mouse_down(cx.listener(Self::focus_sidebar_on_press))
+                .on_key_down(cx.listener(Self::on_sidebar_key_down))
+                .child(
+                    div()
+                        .size_full()
+                        .min_h_0()
+                        .max_w(max_width)
+                        .p(padding)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(theme.ui_text(22.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(text(cx, "Worktrees", "工作樹")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(self.render_worktree_workspace(theme, Some(page_width), cx)),
+                        ),
+                )
+                .into_any_element();
         }
         match self.collapsed_popover_section {
             Some(section) => self.render_collapsed_popover(section, window, cx),

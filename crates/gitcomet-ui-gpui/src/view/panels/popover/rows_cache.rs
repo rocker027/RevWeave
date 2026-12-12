@@ -222,6 +222,18 @@ impl<T> Default for RowsCache<T> {
 }
 
 impl<T> RowsCache<T> {
+    /// Last displayed row before a store event refilters the picker.
+    pub(super) fn displayed_payload(&self, query: &str, index: usize) -> Option<T>
+    where
+        T: Clone,
+    {
+        let slot = self.slot.borrow();
+        let (key, rows) = slot.as_ref()?;
+        (key.query == query)
+            .then(|| rows.filtered_payload(index).cloned())
+            .flatten()
+    }
+
     /// Observe completed filtering without doing the work being measured.
     pub(in crate::view) fn filtered_len_for_query(&self, query: &str) -> Option<usize> {
         self.slot

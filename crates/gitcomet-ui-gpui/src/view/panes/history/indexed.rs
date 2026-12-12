@@ -1,7 +1,7 @@
 use super::indexed_graph::IndexedGraph;
 use super::*;
 use crate::view::caches::{
-    HISTORY_AUTHOR_RUN_MAX_LINK_ROWS, HistoryAuthorRunRow, HistoryListRow,
+    HISTORY_AUTHOR_RUN_MAX_LINK_ROWS, HistoryAuthorRunRow, HistoryBranchSteps, HistoryListRow,
     history_author_run_interiors,
 };
 use gitcomet_core::domain::WorktreeDirtySummary;
@@ -146,6 +146,7 @@ impl Drop for PendingPresentation {
 #[derive(Default)]
 pub(in crate::view) struct IndexedViewState {
     pub presentation: Option<Arc<Presentation>>,
+    branch_step_cache: Option<(std::sync::Weak<IndexedGraph>, CommitId, HistoryBranchSteps)>,
     pending: Option<PendingPresentation>,
     building: Option<(HistoryBaseCacheRequest, CancellationToken)>,
     pub window: Option<Rc<WindowCache>>,
@@ -179,6 +180,29 @@ impl RetainedTab {
 }
 
 impl IndexedViewState {
+    /// Avoid following a long hidden first-parent chain on every scroll
+    /// frame. A replaced graph invalidates the answer even for the same id.
+    pub(super) fn branch_steps(
+        &mut self,
+        repo_id: RepoId,
+        id: &CommitId,
+    ) -> Option<HistoryBranchSteps> {
+        let shown = self
+            .presentation
+            .as_ref()
+            .filter(|shown| shown.key.repo_id == repo_id)?;
+        let graph = &shown.graph;
+        if let Some((cached, commit, steps)) = &self.branch_step_cache
+            && commit == id
+            && cached.as_ptr() == Arc::as_ptr(graph)
+        {
+            return Some(*steps);
+        }
+        let steps = graph.branch_children.steps(&graph.projection, id)?;
+        self.branch_step_cache = Some((Arc::downgrade(graph), id.clone(), steps));
+        Some(steps)
+    }
+
     fn repo_id(&self) -> Option<RepoId> {
         self.presentation
             .as_ref()
@@ -1226,6 +1250,7 @@ impl HistoryView {
                         row.author_run_interior = *interior;
                     }
                     let base = HistoryBaseCache {
+                        paged_branch_steps: Arc::default(),
                         request: request.clone(),
                         visible_indices: HistoryVisibleIndices::all(page.commits.len()),
                         visible_ix_by_commit: Arc::new(

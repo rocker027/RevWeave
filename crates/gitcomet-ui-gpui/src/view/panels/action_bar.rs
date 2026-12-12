@@ -1,7 +1,7 @@
 use super::bar_items::{self, BarItemOwner, BarItems, ExtensionBarItem, RelocatedBarItems};
 use super::*;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
-use crate::localization::Language;
+use crate::localization::{Language, text};
 use crate::view::repository_views::{MORE_VIEWS_INVOKER, RoutedArea, ViewTabs};
 use gitcomet_extension_api::{BarItemLocation, BuiltinBarItem};
 use rustc_hash::FxHasher;
@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod sequencer_ai;
 
 const ACTION_BAR_HEIGHT_PX: f32 = components::CONTROL_HEIGHT_PX + 12.0;
 const TOOLBAR_TILE_MIN_WIDTH_PX: f32 = 850.0;
@@ -393,10 +395,23 @@ fn push_tooltip_text(
     }
 }
 
+fn has_operation_banner(state: &AppState) -> bool {
+    state
+        .active_repo
+        .and_then(|id| state.repos.iter().find(|repo| repo.id == id))
+        .is_some_and(|repo| {
+            merge_in_progress(repo)
+                || active_sequencer_state(repo) != gitcomet_core::services::SequencerState::None
+                || matches!(repo.bisect, Loadable::Ready(Some(_)))
+                || state.worktree_finish_run_for_repo(repo.id).is_some()
+                || state.finish_in_other_window(repo.id).is_some()
+        })
+}
+
 pub(in super::super) struct ActionBarView {
     pub(super) relocated_items: RelocatedBarItems,
     extension_items: Vec<ExtensionBarItem>,
-    active_view: gitcomet_extension_api::ViewTarget,
+    active_view: Option<gitcomet_extension_api::ViewTarget>,
     /// Set while an extension's repository view is selected.
     extension_navigation: Option<(
         gitcomet_extension_api::RepositoryViewContext,
@@ -416,6 +431,7 @@ pub(in super::super) struct ActionBarView {
     root_view: WeakEntity<GitCometView>,
     notify_fingerprint: u64,
     active_context_menu_invoker: Option<SharedString>,
+    sequencer_ai_running: FxHashSet<(RepoId, u64)>,
     open_terminal_repo_ids: FxHashSet<RepoId>,
     terminal_button_target: TerminalButtonTarget,
 }
@@ -431,6 +447,7 @@ impl ActionBarView {
             repo.open_rev.hash(&mut hasher);
             repo.repository_mode.hash(&mut hasher);
             std::mem::discriminant(&repo.bare_mode_conversion).hash(&mut hasher);
+            repo.worktrees_rev.hash(&mut hasher);
             repo.head_branch_rev.hash(&mut hasher);
             repo.branches_rev.hash(&mut hasher);
             repo.remotes_rev.hash(&mut hasher);
@@ -456,6 +473,7 @@ impl ActionBarView {
             repo.navigation.main_history.entries.len().hash(&mut hasher);
         }
 
+        state.finish_window_revision.hash(&mut hasher);
         state.worktree_finish_runs.len().hash(&mut hasher);
         for run in &state.worktree_finish_runs {
             run.id.hash(&mut hasher);
@@ -484,6 +502,14 @@ impl ActionBarView {
             let next = Arc::clone(&model.read(cx).state);
             let next_fingerprint = Self::notify_fingerprint(&next);
 
+            if has_operation_banner(&this.state) != has_operation_banner(&next) {
+                // The outer cache owns the bar height. Invalidate it only on
+                // entry to or exit from an operation, not every progress tick.
+                let root = this.root_view.clone();
+                cx.defer(move |cx| {
+                    let _ = root.update(cx, |_, cx| cx.notify());
+                });
+            }
             this.state = next;
             if next_fingerprint != this.notify_fingerprint {
                 this.notify_fingerprint = next_fingerprint;
@@ -494,7 +520,7 @@ impl ActionBarView {
         Self {
             relocated_items: Vec::new(),
             extension_items: Vec::new(),
-            active_view: gitcomet_extension_api::ViewTarget::History,
+            active_view: Some(gitcomet_extension_api::ViewTarget::History),
             extension_navigation: None,
             extension_slot: None,
             view_tabs: None,
@@ -506,6 +532,7 @@ impl ActionBarView {
             root_view,
             notify_fingerprint,
             active_context_menu_invoker: None,
+            sequencer_ai_running: FxHashSet::default(),
             open_terminal_repo_ids: FxHashSet::default(),
             terminal_button_target: TerminalButtonTarget::default(),
         }
@@ -527,7 +554,7 @@ impl ActionBarView {
 
     pub(in crate::view) fn set_active_view(
         &mut self,
-        view: gitcomet_extension_api::ViewTarget,
+        view: Option<gitcomet_extension_api::ViewTarget>,
         cx: &mut gpui::Context<Self>,
     ) {
         if self.active_view != view {
@@ -605,6 +632,7 @@ impl ActionBarView {
         let root = self.root_view.clone();
         window.defer(cx, move |window, cx| {
             let _ = root.update(cx, |root, cx| {
+                root.show_repository_canvas(cx);
                 root.select_routed_view(RoutedArea::Main, index, window, cx)
             });
         });
@@ -631,7 +659,7 @@ impl ActionBarView {
             .h_full();
         let history = (
             None,
-            SharedString::from("History"),
+            SharedString::from(text(cx, "History", "歷史")),
             Some(SharedString::from("icons/history.svg")),
         );
         let entries = std::iter::once(history).chain(
@@ -645,7 +673,8 @@ impl ActionBarView {
                 || "repository_view_history".to_string(),
                 |index| format!("repository_view_{index}"),
             );
-            let mut tab = components::BarTab::new(id).selected(tabs.selected == index);
+            let mut tab = components::BarTab::new(id)
+                .selected(index.map_or(tabs.history_selected, |i| tabs.selected == Some(i)));
             if let Some(icon) = icon {
                 tab = tab.icon(icon);
             }
@@ -663,6 +692,32 @@ impl ActionBarView {
             } else {
                 tab.gitcomet_tooltip(theme, title)
             });
+            if index.is_none() {
+                let worktree_label = match self
+                    .active_repo()
+                    .and_then(|repo| repo.worktrees.ready())
+                {
+                    Some(trees) => format!("{} {}", text(cx, "Worktrees", "工作樹"), trees.len()),
+                    None => text(cx, "Worktrees", "工作樹").to_owned(),
+                };
+                let worktrees = components::BarTab::new("repository_view_worktrees")
+                    .label(worktree_label)
+                    .icon("icons/git_worktree.svg")
+                    .selected(tabs.worktrees_selected)
+                    .render(theme, ui_scale)
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::ManagedFocus,
+                        cx.listener(|this, _, window, cx| {
+                            let root = this.root_view.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ =
+                                    root.update(cx, |root, cx| root.open_worktree_page(window, cx));
+                            });
+                        }),
+                    );
+                group = group.child(worktrees);
+            }
         }
         let mut more = tabs.views.iter().filter(|view| view.under_more).peekable();
         if more.peek().is_none() {
@@ -729,6 +784,39 @@ impl ActionBarView {
         cx.notify();
     }
 
+    /// The outer cache and the rendered bar must reserve the same space.
+    /// At narrow widths, keep navigation and tracking together, with local
+    /// actions below. Honor extensions that move these actions elsewhere.
+    pub(in crate::view) fn operation_row_height(&self, window: &Window, cx: &App) -> Pixels {
+        let scale =
+            crate::ui_scale::UiScale::from_window(window).with_appearance(self.theme.metrics);
+        let density = action_bar_density(
+            window.viewport_size().width,
+            scale.percent(),
+            self.theme.metrics,
+        );
+        let items = BarItems::new(cx);
+        let at_start = |item| items.location(item) == BarItemLocation::ActionBarStart;
+        let local_actions = density == ActionBarDensity::Compact
+            && (at_start(BuiltinBarItem::CreateBranch) || at_start(BuiltinBarItem::Stash));
+        let banner = density != ActionBarDensity::Wide
+            && self.extension_navigation.is_none()
+            && at_start(BuiltinBarItem::OperationControls)
+            && has_operation_banner(&self.state);
+        if !local_actions && !banner {
+            return px(0.);
+        }
+        let tiles = local_actions
+            && action_bar_width_budget(window.viewport_size().width, self.theme.metrics)
+                >= scale.px(TOOLBAR_TILE_MIN_WIDTH_PX);
+        let height = if tiles {
+            components::toolbar_tile_height(scale)
+        } else {
+            components::control_height(scale)
+        };
+        height + scale.px(8.)
+    }
+
     fn active_repo_id(&self) -> Option<RepoId> {
         self.state.active_repo
     }
@@ -739,7 +827,7 @@ impl ActionBarView {
     }
 
     fn selected_stash_worktree(&self) -> Option<&std::path::Path> {
-        if self.active_view != gitcomet_extension_api::ViewTarget::History {
+        if self.active_view != Some(gitcomet_extension_api::ViewTarget::History) {
             return None;
         }
         let repo = self.active_repo()?;
@@ -951,9 +1039,14 @@ impl BarItemOwner for ActionBarView {
         // A revert shows REVERT_HEAD while its commit step still runs; the
         // reducer also refuses Continue/Abort until it finishes. A merge tool
         // or submodule clone does not count.
-        let sequencer_step_busy = self
+        let ai_running = self
             .active_repo()
-            .is_some_and(|r| r.sequencer_actions_in_flight > 0);
+            .is_some_and(|r| self.sequencer_ai_running.contains(&(r.id, r.lifetime())));
+        let sequencer_step_busy = ai_running
+            || self
+                .active_repo()
+                .is_some_and(|r| r.sequencer_actions_in_flight > 0);
+        let show_sequencer_ai = ai_running || self.can_request_sequencer_ai();
         let sequencer_busy_tooltip = language.text(
             "Wait for the running Git operation to finish",
             "請等待目前的 Git 操作完成",
@@ -1156,9 +1249,14 @@ impl BarItemOwner for ActionBarView {
             let repo_id = repo.id;
             let label = super::repo_tabs_bar::workdir_label(repo, &self.state.repos);
             let workdir = repo.spec.workdir.display().to_string();
-            let repository = crate::view::path_display::repo_path_name(
-                super::repo_tabs_bar::primary_workdir(repo),
-            );
+            let primary = super::repo_tabs_bar::primary_workdir(repo);
+            let linked = primary != repo.spec.workdir;
+            let label = if linked {
+                format!("WT · {label}").into()
+            } else {
+                label
+            };
+            let repository = crate::view::path_display::repo_path_name(primary);
             let worktree = crate::view::path_display::repo_path_name(&repo.spec.workdir);
             let identity = match repo.head_branch.ready() {
                 Some(branch) => format!("{repository} / {worktree} · {branch}"),
@@ -1168,7 +1266,7 @@ impl BarItemOwner for ActionBarView {
             let is_active = active_invoker
                 .as_ref()
                 .is_some_and(|id| id.as_ref() == invoker.as_ref());
-            components::Button::new("worktree_badge", label)
+            let picker = components::Button::new("worktree_badge", label)
                 .truncate_label()
                 .start_slot(icon("icons/git_worktree.svg", icon_primary))
                 .style(components::ButtonStyle::Subtle)
@@ -1193,7 +1291,37 @@ impl BarItemOwner for ActionBarView {
                         language.text("Switch worktree", "切換工作樹")
                     )
                     .into(),
-                )
+                );
+            if !linked {
+                return picker.into_any_element();
+            }
+
+            let primary = primary.to_path_buf();
+            let tooltip = format!(
+                "{}\n{}",
+                language.text("Return to primary checkout", "返回主工作樹"),
+                primary.display()
+            );
+            let return_to_primary = components::Button::new("worktree_return_primary", "")
+                .style(components::ButtonStyle::Transparent)
+                .start_slot(icon("icons/arrow_left.svg", icon_muted))
+                .on_click(theme, cx, move |_this, _event, window, cx| {
+                    crate::app::open_worktree_from_view(
+                        cx,
+                        window.window_handle().window_id(),
+                        repo_id,
+                        primary.clone(),
+                    );
+                })
+                .debug_selector(|| "worktree_return_primary".to_string())
+                .gitcomet_tooltip(theme, tooltip.into());
+            div()
+                .flex()
+                .min_w(px(0.0))
+                .items_center()
+                .child(picker)
+                .child(return_to_primary)
+                .into_any_element()
         });
 
         let branch_badge = self.active_repo().and_then(|repo| {
@@ -1794,8 +1922,24 @@ impl BarItemOwner for ActionBarView {
         } else {
             items.push(BuiltinBarItem::Tracking, tracking_actions);
         }
-        items.push(BuiltinBarItem::CreateBranch, create_branch.flex_none());
-        items.push(BuiltinBarItem::Stash, stash);
+
+        for (item, element) in [
+            (
+                BuiltinBarItem::CreateBranch,
+                create_branch.flex_none().into_any_element(),
+            ),
+            (BuiltinBarItem::Stash, stash.into_any_element()),
+        ] {
+            if action_bar
+                && density == ActionBarDensity::Compact
+                && items.location(item) == BarItemLocation::ActionBarStart
+            {
+                items.second_row.push(element);
+            } else {
+                items.push(item, element);
+            }
+        }
+
         if self.extension_navigation.is_none() {
             if let Some(badge) = historical_badge {
                 items.push(BuiltinBarItem::HistoricalBrowse, badge);
@@ -1807,65 +1951,131 @@ impl BarItemOwner for ActionBarView {
                     .map(|run| (repo_id, run))
             });
 
-            let has_active_finish_run = active_finish_run.is_some();
+            let other_finish = self
+                .active_repo_id()
+                .and_then(|id| self.state.finish_in_other_window(id));
+            let has_active_finish_run = active_finish_run.is_some() || other_finish.is_some();
             let operation_controls = div()
                 .flex()
                 .items_center()
                 .gap(action_group_gap)
-                .when_some(active_finish_run, |d, (repo_id, run)| {
-                    let run_id = run.id;
-                    let total = run.sources.len();
-                    let done_count = run.sources.iter().filter(|s| s.phase.is_terminal()).count();
-                    let banner_label = match run.phase {
-                        gitcomet_state::model::RunPhase::Previewing => language
-                            .text("Finish · Re-previewing", "收尾 · 重新預覽中")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::AwaitingConfirm { .. } => language
-                            .text("Finish · Confirm preview", "收尾 · 待重新確認")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::Running { current } => match language {
-                            Language::English => format!("Finish {}/{total}", current + 1),
-                            Language::TraditionalChinese => format!("收尾 {}/{total}", current + 1),
-                        },
-                        gitcomet_state::model::RunPhase::Paused { current } => match language {
-                            Language::English => {
-                                format!("Finish {}/{total} · Paused", current + 1)
-                            }
-                            Language::TraditionalChinese => {
-                                format!("收尾 {}/{total} · 已暫停", current + 1)
-                            }
-                        },
-                        gitcomet_state::model::RunPhase::CleanupCheck
-                        | gitcomet_state::model::RunPhase::CleaningUp => language
-                            .text("Finish · Cleaning up", "收尾 · 清理中")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::Finished => match language {
-                            Language::English => format!("Finish {done_count}/{total} · Done"),
-                            Language::TraditionalChinese => {
-                                format!("收尾 {done_count}/{total} · 已完成")
-                            }
-                        },
-                        gitcomet_state::model::RunPhase::Aborted => language
-                            .text("Finish · Aborted", "收尾 · 已中止")
-                            .to_string(),
-                    };
+                .when_some(other_finish, |d, (owner, origin, run_id)| {
                     d.child(
-                        components::Button::new("worktree_finish_banner", banner_label)
-                            .style(components::ButtonStyle::Outlined)
-                            .on_click(theme, cx, move |this, e: &ClickEvent, window, cx| {
-                                this.open_popover_at(
-                                    PopoverKind::worktree(
-                                        repo_id,
-                                        WorktreePopoverKind::FinishQueue { run_id },
-                                    ),
-                                    e.position(),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .debug_selector(|| "worktree_finish_banner".to_string()),
+                        components::Button::new(
+                            "finish_owner",
+                            format!(
+                                "{} {owner} ↗",
+                                language.text("Finish in window", "前往收尾視窗")
+                            ),
+                        )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, move |_, _, window, cx| {
+                            let current = window.window_handle().window_id();
+                            cx.defer(move |app| {
+                                for handle in app
+                                    .windows()
+                                    .into_iter()
+                                    .filter(|h| h.window_id() != current)
+                                {
+                                    let found = handle.update(app, |root, window, app| {
+                                        let Ok(root) = root.downcast::<GitCometView>() else {
+                                            return false;
+                                        };
+                                        root.update(app, |view, cx| {
+                                            if view.state.finish_window_id != owner
+                                                || !view.state.worktree_finish_runs.iter().any(
+                                                    |run| {
+                                                        run.id == run_id
+                                                            && run.is_active()
+                                                            && run.origin_repo_id == origin
+                                                    },
+                                                )
+                                            {
+                                                return false;
+                                            }
+                                            window.activate();
+                                            if view.active_repo_id() == Some(origin) {
+                                                view.open_popover_centered(
+                                                    PopoverKind::worktree(
+                                                        origin,
+                                                        WorktreePopoverKind::FinishQueue { run_id },
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                view.activate_repo(origin, cx);
+                                            }
+                                            true
+                                        })
+                                    });
+                                    if found.unwrap_or(false) {
+                                        break;
+                                    }
+                                }
+                            });
+                        })
+                        .debug_selector(|| "finish_owner".to_owned()),
                     )
                 })
+                .when_some(
+                    active_finish_run.filter(|_| other_finish.is_none()),
+                    |d, (repo_id, run)| {
+                        let run_id = run.id;
+                        let total = run.sources.len();
+                        let banner_label = match run.phase {
+                            gitcomet_state::model::RunPhase::Previewing => language
+                                .text("Finish · Re-previewing", "收尾 · 重新預覽中")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::AwaitingConfirm { .. } => language
+                                .text("Finish · Confirm preview", "收尾 · 待重新確認")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::Running { current } => {
+                                match language {
+                                    Language::English => format!("Finish {}/{total}", current + 1),
+                                    Language::TraditionalChinese => {
+                                        format!("收尾 {}/{total}", current + 1)
+                                    }
+                                }
+                            }
+                            gitcomet_state::model::RunPhase::Paused { current } => match language {
+                                Language::English => {
+                                    format!("Finish {}/{total} · Paused", current + 1)
+                                }
+                                Language::TraditionalChinese => {
+                                    format!("收尾 {}/{total} · 已暫停", current + 1)
+                                }
+                            },
+                            gitcomet_state::model::RunPhase::CleanupCheck
+                            | gitcomet_state::model::RunPhase::CleaningUp => language
+                                .text("Finish · Cleaning up", "收尾 · 清理中")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::Finished
+                            | gitcomet_state::model::RunPhase::Aborted => {
+                                crate::view::panes::worktree_finish::result_summary(&run, language)
+                            }
+                        };
+                        d.child(
+                            components::Button::new("worktree_finish_banner", banner_label.clone())
+                                .truncate_label()
+                                .style(components::ButtonStyle::Outlined)
+                                .on_click(theme, cx, move |this, e: &ClickEvent, window, cx| {
+                                    this.open_popover_at(
+                                        PopoverKind::worktree(
+                                            repo_id,
+                                            WorktreePopoverKind::FinishQueue { run_id },
+                                        ),
+                                        e.position(),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .max_w(scaled_px(340.0))
+                                .gitcomet_tooltip(theme, banner_label.into())
+                                .debug_selector(|| "worktree_finish_banner".to_string()),
+                        )
+                    },
+                )
                 .when(is_merging, |d| {
                     d.child(
                         div()
@@ -1962,6 +2172,27 @@ impl BarItemOwner for ActionBarView {
                                     .font_weight(FontWeight::BOLD)
                                     .child(banner.label),
                             )
+                            .when(show_sequencer_ai, |bar| {
+                                bar.child(
+                                    components::Button::new(
+                                        "sequencer_ai",
+                                        if ai_running {
+                                            language.text("Waiting for AI…", "等待 AI…")
+                                        } else {
+                                            language.text("Resolve with AI…", "讓 AI 解決衝突…")
+                                        },
+                                    )
+                                    .style(components::ButtonStyle::Outlined)
+                                    .disabled(sequencer_step_busy)
+                                    .on_click(
+                                        theme,
+                                        cx,
+                                        |this, _, window, cx| {
+                                            this.request_sequencer_ai(window, cx);
+                                        },
+                                    ),
+                                )
+                            })
                             .child(
                                 components::Button::new(
                                     banner.abort_id,
@@ -2045,7 +2276,17 @@ impl BarItemOwner for ActionBarView {
                 || sequencer_banner.is_some()
                 || has_bisect_controls
             {
-                items.push(BuiltinBarItem::OperationControls, operation_controls);
+                if action_bar
+                    && dense_spacing
+                    && items.location(BuiltinBarItem::OperationControls)
+                        == BarItemLocation::ActionBarStart
+                {
+                    items
+                        .second_row
+                        .insert(0, operation_controls.min_w_0().into_any_element());
+                } else {
+                    items.push(BuiltinBarItem::OperationControls, operation_controls);
+                }
             }
         }
 
@@ -2106,7 +2347,7 @@ impl BarItemOwner for ActionBarView {
             ),
         );
         items.push(BuiltinBarItem::Terminal, terminal);
-        items.extensions(&self.extension_items, &self.active_view);
+        items.extensions(&self.extension_items, self.active_view.as_ref());
         items
     }
 }
@@ -2125,16 +2366,14 @@ impl Render for ActionBarView {
         } else {
             theme.metrics.ramp(if dense { 4.0 } else { 8.0 }, 6.0)
         });
-        div()
-            .debug_selector(|| "action_bar".to_string())
+        let operation_height = self.operation_row_height(window, cx);
+        let toolbar = div()
             .w_full()
             .h(action_bar_height(cx))
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .px(scale.px(if dense { 4.0 } else { 8.0 }))
-            .bg(theme.colors.surface.chrome)
             .child(
                 div()
                     .debug_selector(|| "left_action_group".to_string())
@@ -2163,7 +2402,32 @@ impl Render for ActionBarView {
                         &self.relocated_items,
                         BarItemLocation::ActionBarEnd,
                     )),
-            )
+            );
+        div()
+            .debug_selector(|| "action_bar".to_string())
+            .w_full()
+            .h(action_bar_height(cx) + operation_height)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(scale.px(if dense { 4.0 } else { 8.0 }))
+            .bg(theme.colors.surface.chrome)
+            .child(toolbar)
+            .when(!items.second_row.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "operation_action_row".to_owned())
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .min_w_0()
+                        .h(operation_height)
+                        .border_t_1()
+                        .border_color(theme.colors.stroke.subtle)
+                        .gap(gap)
+                        .children(items.second_row),
+                )
+            })
     }
 }
 

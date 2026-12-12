@@ -532,6 +532,27 @@ mod badges {
     }
 
     #[gpui::test]
+    fn worktree_workspace_return_control_follows_the_active_checkout(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let repo_id = RepoId(1);
+        let (view, cx) = draw_with_repo(cx, repo_with_worktrees(repo_id), repo_id);
+        assert!(cx.debug_bounds("worktree_return_primary").is_none());
+        let mut linked = repo_with_worktrees(repo_id);
+        linked.spec.workdir = PathBuf::from("/tmp/ws/feature");
+        linked.head_branch = Loadable::Ready("feat/badges".into());
+        linked.worktrees_rev += 1;
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                push_test_state(this, app_state_with_repo(linked, repo_id), cx);
+            });
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("worktree_return_primary").is_some());
+        assert!(cx.debug_bounds("worktree_badge").is_some());
+    }
+
+    #[gpui::test]
     fn pull_and_push_follow_the_local_branch_without_an_upstream_badge(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -782,6 +803,12 @@ mod badges {
                 left_group.right() <= right_group.left(),
                 "action groups must not overlap at {width}px {density:?}: {left_group:?}, {right_group:?}"
             );
+            let push = cx.debug_bounds("push").unwrap();
+            let create = cx.debug_bounds("create_branch").unwrap();
+            assert!(
+                push.bottom() <= create.top() || push.right() <= create.left(),
+                "Push and Create branch overlap at {width}px {density:?}: {push:?} {create:?}"
+            );
             for selector in [
                 "global_nav",
                 "worktree_badge",
@@ -836,10 +863,23 @@ mod badges {
         redraw(cx);
         let left_group = cx.debug_bounds("left_action_group").expect("left group");
         let controls = cx.debug_bounds("merge_controls").expect("merge controls");
+        let row = cx.debug_bounds("operation_action_row").expect("second row");
+        let action_bar = cx.debug_bounds("action_bar").expect("action bar");
+        assert!(row.top() >= left_group.bottom() && row.bottom() <= action_bar.bottom());
+        assert!(controls.top() >= row.top() && controls.bottom() <= row.bottom());
+        assert!(controls.right() <= cx.debug_bounds("create_branch").unwrap().left());
+        assert!(cx.debug_bounds("toolbar_branch_status").unwrap().right() <= row.right());
         assert!(
             controls.left() >= left_group.left() && controls.right() <= left_group.right(),
             "merge controls must not be clipped at minimum width ({density:?}): {controls:?} outside {left_group:?}"
         );
+
+        cx.simulate_resize(gpui::size(px(2100.), px(600.)));
+        redraw(cx);
+        assert!(cx.debug_bounds("operation_action_row").is_none());
+        let left = cx.debug_bounds("left_action_group").unwrap();
+        let merge = cx.debug_bounds("merge_controls").unwrap();
+        assert!(merge.top() >= left.top() && merge.bottom() <= left.bottom());
     }
 
     #[gpui::test]

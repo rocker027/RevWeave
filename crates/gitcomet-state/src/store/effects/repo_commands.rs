@@ -125,6 +125,9 @@ fn repo_command_context(command: &RepoCommandKind) -> Option<String> {
         RepoCommandKind::RetryFastForward { context } => {
             format!("{} → {}", context.head.short(), context.incoming.short())
         }
+        RepoCommandKind::SyncWorktree(sync) => {
+            format!("{} → {}", sync.preview.base_ref, sync.preview.branch)
+        }
         RepoCommandKind::MergeRef { reference } => format!("{reference} → current branch"),
         RepoCommandKind::SquashRef { reference } => reference.clone(),
         RepoCommandKind::PushWithTags { request } => format!(
@@ -2897,6 +2900,46 @@ pub(super) fn schedule(
                     context: context.clone(),
                 },
                 move |repo| repo.retry_fast_forward(&context),
+            );
+        }
+        RepoCommandEffect::SyncWorktree { repo_id, command } => {
+            let state = Arc::clone(thread_state);
+            schedule_repo_command_task(
+                executor,
+                repos,
+                msg_tx,
+                repo_id,
+                RepoCommandKind::SyncWorktree(command),
+                None,
+                move |repo, kind| {
+                    let RepoCommandKind::SyncWorktree(sync) = kind else {
+                        unreachable!()
+                    };
+                    // Take the exclusive side so no other RevWeave writer can slip
+                    // between the backend's final comparison and the selected strategy.
+                    let gate = super::super::mutation_gate::for_repo(repo.as_ref());
+                    let _mutation = gate.write().unwrap_or_else(|error| error.into_inner());
+                    let _lease = repo.acquire_operation_lease()?;
+                    super::super::repository_requirement::check(
+                        repo.as_ref(),
+                        gitcomet_core::domain::RepositoryRequirement::WorkingTree,
+                    )?;
+                    let snapshot = Arc::clone(&state.read().unwrap_or_else(|e| e.into_inner()));
+                    if !snapshot.repos.iter().any(|r| {
+                        r.id == repo_id
+                            && r.lifetime_id() == sync.lifetime
+                            && r.worktree_sync_request == Some(sync.seq)
+                    }) || snapshot.worktree_finish_blocks_workdir_mutation(repo_id)
+                        || snapshot.worktree_finish_protects_branch(repo_id, &sync.preview.branch)
+                    {
+                        return Err(Error::new(ErrorKind::Backend(
+                            "The worktree sync request is no longer current.".into(),
+                        )));
+                    }
+                    drop(snapshot);
+                    let outcome = repo.sync_worktree(&sync.preview, sync.strategy)?;
+                    sync.record_outcome(outcome)
+                },
             );
         }
         RepoCommandEffect::MergeRef { repo_id, reference } => {

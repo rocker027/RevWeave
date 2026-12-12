@@ -260,6 +260,7 @@ fn paint_row(
                     true,
                     is_stash,
                     None,
+                    None,
                     history_canvas::HistoryRowVisual::new(
                         theme,
                         row,

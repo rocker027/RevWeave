@@ -1718,6 +1718,91 @@ impl DiffRenderer {
         Some(DiffSearchOverlayLayer { child: overlay }.into_any_element())
     }
 
+    fn render_change_navigation(
+        &self,
+        show_position: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let scale = ui_scale::UiScale::current(cx).with_appearance(theme.metrics);
+        let nav_entries = self.diff_nav_entries();
+        let can_nav_prev = self.diff_nav_prev_target_ix(&nav_entries).is_some();
+        let can_nav_next = self.diff_nav_next_target_ix(&nav_entries).is_some();
+        let prev_hunk_btn = components::nav_arrow_button(
+            "diff_prev_hunk",
+            "icons/arrow_up.svg",
+            theme,
+            scale,
+            can_nav_prev,
+        )
+        .on_click(theme, cx, |this, _e, _w, cx| {
+            this.diff_jump_prev();
+            cx.notify();
+        })
+        .gitcomet_tooltip_keyed(
+            theme,
+            "Previous change".into(),
+            crate::view::shortcut_labels::previous_change_shortcuts(),
+        );
+
+        let next_hunk_btn = components::nav_arrow_button(
+            "diff_next_hunk",
+            "icons/arrow_down.svg",
+            theme,
+            scale,
+            can_nav_next,
+        )
+        .on_click(theme, cx, |this, _e, _w, cx| {
+            this.diff_jump_next();
+            cx.notify();
+        })
+        .gitcomet_tooltip_keyed(
+            theme,
+            "Next change".into(),
+            crate::view::shortcut_labels::next_change_shortcuts(),
+        );
+
+        div()
+            .id("diff_change_navigation")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(prev_hunk_btn)
+            .child(next_hunk_btn)
+            .when(show_position && !nav_entries.is_empty(), |row| {
+                let total = nav_entries.len();
+                let current = self
+                    .live_focused_change_block()
+                    .and_then(|focus| nav_entries.binary_search(&focus.anchor).ok())
+                    .map(|index| index + 1);
+                let label = match current {
+                    Some(current) => format!("{current}/{total}"),
+                    None => format!("–/{total}"),
+                };
+                row.child(
+                    div()
+                        .id("diff_change_position")
+                        .debug_selector(move || {
+                            format!("diff_change_position_{}_{total}", current.unwrap_or(0))
+                        })
+                        .text_xs()
+                        .text_color(theme.colors.foreground.secondary)
+                        .child(label)
+                        .gitcomet_tooltip(
+                            theme,
+                            crate::localization::text(
+                                cx,
+                                "Change block in this file",
+                                "目前檔案中的變更區塊",
+                            )
+                            .into(),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(in crate::view) fn diff_view(
         &mut self,
         window: &mut gpui::Window,
@@ -1894,7 +1979,7 @@ impl DiffRenderer {
             None
         };
         let mut controls = div().flex().items_center().gap_1();
-        let mut change_navigation = None;
+        let mut has_change_navigation = false;
         if is_conflict_resolver && self.conflict_resolver_is_simple_strategy() {
             controls = self.conflict_toolbar_simple_controls(controls, theme);
         } else if is_conflict_resolver {
@@ -1966,58 +2051,9 @@ impl DiffRenderer {
             }
 
             if !is_image_diff_view && !is_diagram_preview_view {
-                let nav_entries = self.diff_nav_entries();
-                let can_nav_prev = self.diff_nav_prev_target_ix(&nav_entries).is_some();
-                let can_nav_next = self.diff_nav_next_target_ix(&nav_entries).is_some();
-
-                // The same arrows as the bottom bar's, stepping changes.
                 let scale = ui_scale::UiScale::from_percent(ui_scale_percent)
                     .with_appearance(theme.metrics);
-                let prev_hunk_btn = components::nav_arrow_button(
-                    "diff_prev_hunk",
-                    "icons/arrow_up.svg",
-                    theme,
-                    scale,
-                    can_nav_prev,
-                )
-                .on_click(theme, cx, |this, _e, _w, cx| {
-                    this.diff_jump_prev();
-                    cx.notify();
-                })
-                .gitcomet_tooltip_keyed(
-                    theme,
-                    "Previous change".into(),
-                    crate::view::shortcut_labels::previous_change_shortcuts(),
-                );
-
-                let next_hunk_btn = components::nav_arrow_button(
-                    "diff_next_hunk",
-                    "icons/arrow_down.svg",
-                    theme,
-                    scale,
-                    can_nav_next,
-                )
-                .on_click(theme, cx, |this, _e, _w, cx| {
-                    this.diff_jump_next();
-                    cx.notify();
-                })
-                .gitcomet_tooltip_keyed(
-                    theme,
-                    "Next change".into(),
-                    crate::view::shortcut_labels::next_change_shortcuts(),
-                );
-
-                change_navigation = Some(
-                    div()
-                        .id("diff_change_navigation")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .child(prev_hunk_btn)
-                        .child(next_hunk_btn),
-                );
-
+                has_change_navigation = true;
                 let alt = crate::kit::components::alt_shortcut;
                 let view_toggle = components::SegmentedControl::new("diff_view_toggle")
                     .segment(
@@ -2204,48 +2240,6 @@ impl DiffRenderer {
             });
         }
 
-        let has_change_navigation = change_navigation.is_some();
-        let header = div()
-            .debug_selector(|| "diff_file_header".to_string())
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(components::content_header_height(
-                ui_scale::UiScale::from_percent(ui_scale_percent).with_appearance(theme.metrics),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .when(has_change_navigation, |d| d.flex_basis(px(0.0)))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .child(div().min_w(px(0.0)).overflow_hidden().child(title)),
-            )
-            .children(change_navigation)
-            .child(
-                // Equal side slots centre the change arrows in the header.
-                // Right-anchor the controls and clip from the leading edge so a
-                // narrow pane hides lower-priority buttons instead of pushing
-                // the action menu / close button past the pane clip, where they
-                // still paint but can no longer be clicked.
-                div()
-                    .when(has_change_navigation, |d| d.flex_1().flex_basis(px(0.0)))
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .overflow_hidden()
-                    .child(
-                        controls
-                            .flex_none()
-                            .when(has_change_navigation, |d| d.gap_0()),
-                    ),
-            );
-
         let (old_large, new_large) = if !is_file_editor
             && !is_conflict_resolver
             && !is_conflict_compare
@@ -2262,6 +2256,7 @@ impl DiffRenderer {
         );
         let disk_notice = self.render_file_disk_notice(theme, cx);
 
+        let mut text_rows_rendered = false;
         let body: AnyElement = if has_large_file && !show_large_file_content {
             let action = self.large_file_card_actions(
                 theme,
@@ -2668,13 +2663,13 @@ impl DiffRenderer {
                 }
             }
         } else if wants_file_diff || wants_collapsed_diff {
-            self.render_selected_file_diff(theme, window, cx)
+            self.render_selected_file_diff(theme, &mut text_rows_rendered, window, cx)
         } else if surface.body == DiffBody::Patch
             && self.rendered_diff_target().is_some()
             && (self.hosted_decor.is_some()
                 || Self::is_file_diff_target(self.rendered_diff_target()))
         {
-            self.render_selected_patch_diff(theme, window, cx)
+            self.render_selected_patch_diff(theme, &mut text_rows_rendered, window, cx)
         } else {
             components::empty_state(
                 theme,
@@ -2712,6 +2707,55 @@ impl DiffRenderer {
         } else {
             body
         };
+        // Building the body may land on the first block of a new file or advance
+        // after staging. Read the navigation position after those updates.
+        let change_navigation = has_change_navigation.then(|| {
+            let show_position = text_rows_rendered
+                && !inline_submodule_diff_active
+                && Self::is_file_diff_target(self.rendered_diff_target());
+            self.render_change_navigation(show_position, cx)
+        });
+        let header = div()
+            .debug_selector(|| "diff_file_header".to_string())
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(components::content_header_height(
+                ui_scale::UiScale::from_percent(ui_scale_percent).with_appearance(theme.metrics),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .when(has_change_navigation, |d| d.flex_basis(px(0.0)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(div().min_w(px(0.0)).overflow_hidden().child(title)),
+            )
+            .children(change_navigation)
+            .child(
+                // Equal side slots centre the change arrows in the header.
+                // Right-anchor the controls and clip from the leading edge so a
+                // narrow pane hides lower-priority buttons instead of pushing
+                // the action menu / close button past the pane clip, where they
+                // still paint but can no longer be clicked.
+                div()
+                    .when(has_change_navigation, |d| d.flex_1().flex_basis(px(0.0)))
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .overflow_hidden()
+                    .child(
+                        controls
+                            .flex_none()
+                            .when(has_change_navigation, |d| d.gap_0()),
+                    ),
+            );
+
         self.diff_text_layout_cache_epoch = self.diff_text_layout_cache_epoch.wrapping_add(1);
         self.prune_diff_text_layout_cache();
         // Last chance to read the geometry the previous frame painted: a search

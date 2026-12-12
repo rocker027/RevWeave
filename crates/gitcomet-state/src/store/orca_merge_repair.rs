@@ -1,7 +1,9 @@
 //! Orca-assisted repair of an interrupted merge at its original worktree.
 
 mod fast_forward;
+mod sequencer;
 pub use fast_forward::repair_fast_forward;
+pub use sequencer::SequencerRepair;
 
 use super::orca_dispatcher::{
     OrcaCliDispatcher, extract_retry_operation_id, parse_agent_launch, parse_agent_sessions,
@@ -413,6 +415,17 @@ fn read_repair_report(
     prompt: &str,
     options: RepairOptions,
 ) -> Result<String, String> {
+    read_repair_report_checked(dispatcher, workdir, identity, prompt, options, &|| Ok(()))
+}
+
+fn read_repair_report_checked(
+    dispatcher: &OrcaCliDispatcher,
+    workdir: &Path,
+    identity: &serde_json::Value,
+    prompt: &str,
+    options: RepairOptions,
+    verify: &dyn Fn() -> Result<(), String>,
+) -> Result<String, String> {
     let path = gitcomet_core::path_utils::canonicalize_or_original(workdir.to_owned());
     let file = receipt_path(&path)?;
     let _lock = ReceiptLock::acquire(&file)?;
@@ -546,6 +559,9 @@ fn read_repair_report(
             operation,
             brief,
         } => {
+            // Discovery and receipt reconciliation can block. Validate the
+            // reviewed stop again after them and immediately before sending.
+            verify()?;
             // Save intent before an external operation, also covering an app exit
             // between Orca accepting the request and returning its receipt.
             record.save(&file)?;
@@ -612,6 +628,7 @@ fn read_repair_report(
                 )?);
             }
             let marker = format!("[RevWeave-{}]", uuid::Uuid::new_v4());
+            verify()?;
             record.prompt = prompt.to_owned();
             record.phase = RepairPhase::Sending {
                 session: session.clone(),
@@ -619,9 +636,9 @@ fn read_repair_report(
                 retry_send: None,
             };
             record.save(&file)?;
-            send_followup(dispatcher, &mut record, &file, false)?;
+            send_followup(dispatcher, &mut record, &file, false, verify)?;
         }
-        RepairPhase::Sending { .. } => send_followup(dispatcher, &mut record, &file, true)?,
+        RepairPhase::Sending { .. } => send_followup(dispatcher, &mut record, &file, true, verify)?,
         RepairPhase::Undelivered { .. } => unreachable!(),
         RepairPhase::Pending { .. } | RepairPhase::Terminal { .. } => {}
     }
@@ -816,6 +833,7 @@ fn send_followup(
     record: &mut RepairSession,
     file: &Path,
     recovering: bool,
+    verify: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let RepairPhase::Sending {
         session,
@@ -873,6 +891,12 @@ fn send_followup(
     .to_vec();
     if let Some(id) = retry_send {
         args.extend(["--retry-request".to_owned(), id.clone()]);
+    }
+    if let Err(reason) = verify() {
+        if !recovering {
+            let _ = mark_undelivered(record, file, "Git 狀態已變更，沒有傳送修復請求")?;
+        }
+        return Err(reason);
     }
     let sent = dispatcher.run_orca(&args).and_then(|json| {
         if json
@@ -1378,6 +1402,49 @@ mod tests {
         timeout: Duration::ZERO,
         allow_new_chat: false,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn sequencer_ai_changed_after_agent_discovery_must_not_launch() {
+        use gitcomet_core::test_support::script::write_executable;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let cli = repo.join("orca");
+        write_executable(
+            &cli,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$2" in
+  installed) echo new > version; echo '{"ok":true,"result":{"agents":[{"id":"codex","default":true}]}}' ;;
+  launch) echo launched > attempts; echo '{"ok":true,"result":{"sessionId":"bad"}}' ;;
+  read) echo '{"ok":true,"result":{"state":"done","entries":[{"kind":"message","role":"assistant","text":"incorrect"}]}}' ;;
+  list) echo '{"ok":true,"result":{"agents":[]}}' ;;
+esac
+"#,
+        );
+        let dispatcher = OrcaCliDispatcher::with_executable(cli).with_timeout(COMMAND_TIMEOUT);
+        assert!(!repo.join("version").exists());
+        let result = read_repair_report_checked(
+            &dispatcher,
+            repo,
+            &serde_json::json!("current-step"),
+            "resolve",
+            NOW,
+            &|| {
+                if repo.join("version").exists() {
+                    Err("stale".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(repo.join("version").exists());
+        assert!(
+            !repo.join("attempts").exists(),
+            "a changed snapshot reached launch"
+        );
+        assert!(result.is_err());
+    }
 
     #[cfg(unix)]
     #[test]

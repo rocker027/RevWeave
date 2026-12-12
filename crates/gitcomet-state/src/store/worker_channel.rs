@@ -35,6 +35,7 @@ impl StoreWorkerCommand {
 pub(super) enum StoreWorkerCommand {
     Msg(Box<Msg>),
     SetAutoFetchAllowed(bool),
+    FinishChanged,
     /// A message sent while operation tracing is on, carrying the sender's
     /// operation and enqueue time. Handled exactly like [`Self::Msg`].
     Traced(Box<Msg>, op_trace::Stamp),
@@ -448,6 +449,7 @@ impl StoreWorkerSender {
         }
         self.preferences.unsubscribe(self.store_id.get());
         self.auto_fetch.unsubscribe(self.store_id.get());
+        super::finish_windows::reconcile(self.store_id.get(), None);
         super::repository_registry::unsubscribe(self.store_id.get());
 
         match &self.inner {

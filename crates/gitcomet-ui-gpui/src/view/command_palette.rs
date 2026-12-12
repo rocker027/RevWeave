@@ -2185,7 +2185,8 @@ mod tests {
         assert_eq!(first.id, Command::Merge.id());
         assert_eq!(first.positions, [0, 3]);
         let ranges = highlight_ranges(&first.display_title, &first.positions);
-        assert_eq!(ranges, [0..6]);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..6);
         assert_eq!(&first.display_title[ranges[0].clone()], "合併");
 
         let (_, positions) =

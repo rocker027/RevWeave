@@ -208,7 +208,8 @@ fn worktree_finish_banner_reopens_in_the_linked_checkout_and_closes_on_tab_switc
     cx.simulate_mouse_down(center, gpui::MouseButton::Left, Default::default());
     cx.simulate_mouse_up(center, gpui::MouseButton::Left, Default::default());
     redraw(cx);
-    assert!(cx.debug_bounds("worktree_finish_queue_rows").is_some());
+    assert!(cx.debug_bounds("worktree_finish_queue_detail").is_some());
+    assert!(cx.debug_bounds("worktree_finish_queue_rows").is_none());
     cx.update(|_, app| {
         assert_eq!(
             view.read(app)

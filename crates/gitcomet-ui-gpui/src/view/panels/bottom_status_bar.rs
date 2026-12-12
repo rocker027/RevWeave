@@ -95,7 +95,7 @@ pub(in super::super) struct BottomStatusBarView {
     /// Extension status items in registration order, built once the window
     /// has opened. Empty without extensions.
     extension_items: Vec<ExtensionBarItem>,
-    active_view: gitcomet_extension_api::ViewTarget,
+    active_view: Option<gitcomet_extension_api::ViewTarget>,
     edition_strip: Option<gpui::AnyView>,
     #[cfg(any(test, feature = "benchmarks"))]
     pub(in crate::view) render_count: usize,
@@ -130,7 +130,7 @@ impl BottomStatusBarView {
             active_context_menu_invoker: None,
             minimized_hook_activity_repos: Default::default(),
             extension_items: Vec::new(),
-            active_view: gitcomet_extension_api::ViewTarget::History,
+            active_view: Some(gitcomet_extension_api::ViewTarget::History),
             edition_strip: None,
             #[cfg(any(test, feature = "benchmarks"))]
             render_count: 0,
@@ -153,7 +153,7 @@ impl BottomStatusBarView {
 
     pub(in crate::view) fn set_active_view(
         &mut self,
-        view: gitcomet_extension_api::ViewTarget,
+        view: Option<gitcomet_extension_api::ViewTarget>,
         cx: &mut gpui::Context<Self>,
     ) {
         if self.active_view != view {
@@ -680,7 +680,7 @@ impl BarItemOwner for BottomStatusBarView {
                 }),
             );
         }
-        items.extensions(&self.extension_items, &self.active_view);
+        items.extensions(&self.extension_items, self.active_view.as_ref());
         items.push(BuiltinBarItem::DetailsToggle, details_toggle);
         items.push(BuiltinBarItem::HookActivity, hook_activity_button);
         let documents = {

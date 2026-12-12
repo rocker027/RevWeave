@@ -45,6 +45,7 @@ fn status(name: &str, fill: char, ahead: usize, behind: usize) -> BranchBaseStat
         ahead,
         behind,
         likely_squashed: false,
+        local_activity: None,
     }
 }
 
@@ -415,3 +416,51 @@ fn step_selection_clamps_within_visible_rows() {
 }
 
 mod remote;
+
+#[test]
+fn branch_lifecycle_fails_closed_on_current_linked_locked_or_unknown_rows() {
+    use gitcomet_core::branch_status::LocalBranchActivity;
+    let mut r = repo(
+        vec![
+            branch("topic", 'a'),
+            branch("main", 'a'),
+            branch("work", 'a'),
+        ],
+        &[],
+    );
+    let mut contained = status("topic", 'a', 0, 2);
+    let state = AppState::test_default();
+    let now = 1_800_000_000;
+    let matches = |r: &RepoState, status: &BranchBaseStatus, filter| {
+        lifecycle_matches(&state, r, "refs/heads/main", status, filter, now)
+    };
+    assert!(!matches(&r, &contained, Lifecycle::Contained));
+    r.worktrees = Loadable::Ready(Arc::new(vec![worktree("/repo", "work", 'a')]));
+    assert!(matches(&r, &contained, Lifecycle::Contained));
+    for name in ["main", "work", "origin/only"] {
+        assert!(!matches(&r, &status(name, 'a', 0, 2), Lifecycle::Contained));
+    }
+    assert!(!matches(
+        &r,
+        &status("topic", 'b', 0, 1),
+        Lifecycle::Contained
+    ));
+    assert!(!matches(&r, &contained, Lifecycle::OldTip));
+    assert!(!matches(&r, &contained, Lifecycle::MissingUpstream));
+    contained.local_activity = Some(LocalBranchActivity {
+        committed_at: now - 30 * 86400,
+        missing_tracking_ref: Some("origin/previous".into()),
+    });
+    assert!(matches(&r, &contained, Lifecycle::OldTip));
+    assert!(!old_tip(&contained, now - 1));
+    assert!(matches(&r, &contained, Lifecycle::MissingUpstream));
+    contained.likely_squashed = true;
+    contained.ahead = 1;
+    assert!(!matches(&r, &contained, Lifecycle::Contained));
+    r.worktrees = Loadable::Ready(Arc::new(vec![
+        worktree("/repo", "work", 'a'),
+        worktree("/linked", "topic", 'a'),
+    ]));
+    assert!(!matches(&r, &contained, Lifecycle::OldTip));
+    assert!(!matches(&r, &contained, Lifecycle::MissingUpstream));
+}

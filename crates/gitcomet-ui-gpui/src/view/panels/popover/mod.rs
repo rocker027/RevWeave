@@ -333,6 +333,7 @@ pub(in super::super) struct PopoverHost {
     /// Storage keys of the repository picker sections the user folded away.
     cached_collapsed_picker_sections: std::collections::BTreeSet<String>,
     repo_picker_sort: repo_picker::RepoPickerSort,
+    repo_picker_status_filter: repo_picker::StatusFilter,
     repo_picker_sort_menu_open: bool,
     /// Repository row whose context menu floats over the picker, and the window
     /// position it was invoked at. The picker stays open underneath it.

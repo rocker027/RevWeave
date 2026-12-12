@@ -32,6 +32,7 @@ mod window_focus_tests;
 #[cfg(any(target_os = "windows", test))]
 mod windows_renderer;
 mod workspaces;
+mod worktree_identity;
 
 pub use app::{
     BrowserOpenRequest, BrowserOpenTarget, FocusedMergetoolConfig, UiLaunch, UiRunOutcome,

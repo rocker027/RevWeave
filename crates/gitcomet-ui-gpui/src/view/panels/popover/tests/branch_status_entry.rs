@@ -129,6 +129,10 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             ahead: 0,
             behind: 3,
             likely_squashed: false,
+            local_activity: Some(gitcomet_core::branch_status::LocalBranchActivity {
+                committed_at: 1_700_000_000,
+                missing_tracking_ref: Some("origin/old".into()),
+            }),
         },
         BranchBaseStatus {
             name: "diverged-topic".into(),
@@ -136,6 +140,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             ahead: 2,
             behind: 4,
             likely_squashed: false,
+            local_activity: None,
         },
         BranchBaseStatus {
             name: "main".into(),
@@ -143,6 +148,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             ahead: 0,
             behind: 0,
             likely_squashed: false,
+            local_activity: None,
         },
     ];
     for i in 0..extra_contained {
@@ -159,6 +165,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             ahead: 0,
             behind: 3,
             likely_squashed: false,
+            local_activity: None,
         });
     }
     repo.branches = Loadable::Ready(Arc::new(branches));
@@ -406,4 +413,52 @@ fn rebasing_a_branch_without_a_worktree_opens_the_finish_once_its_worktree_is_li
         assert!(source.remove_after, "the folder made for the finish goes");
         assert_eq!(setup.target_branch, "main");
     });
+}
+
+#[gpui::test]
+fn branch_lifecycle_filters_agree_with_selection_and_do_not_preselect_deletions(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(cx, measured_branch_status_state(repo_id, 0));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx)
+        });
+    });
+    redraw(cx);
+    cx.simulate_keystrokes("down");
+    redraw(cx);
+    cx.simulate_keystrokes("space");
+    redraw(cx);
+    for selector in [
+        "branch_life_old",
+        "branch_life_missing",
+        "branch_life_contained",
+    ] {
+        let center = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(center, gpui::Modifiers::default());
+        redraw(cx);
+        cx.simulate_keystrokes("down");
+        redraw(cx);
+        assert!(cx.debug_bounds("branch_status_row_main").is_none());
+        assert!(
+            cx.debug_bounds("branch_status_row_diverged-topic")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("branch_status_row_contained-topic")
+                .is_some()
+        );
+        cx.update(|_, app| {
+            let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+            let draft = workspace.branch_status.as_ref().unwrap();
+            assert_eq!(draft.selected.as_deref(), Some("contained-topic"));
+            assert!(draft.checked.is_empty() && !draft.confirm_open && !draft.allow_unmerged);
+        });
+    }
+    let center = cx.debug_bounds("branch_life_contained").unwrap().center();
+    cx.simulate_click(center, gpui::Modifiers::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_row_main").is_some());
 }

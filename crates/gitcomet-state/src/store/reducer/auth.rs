@@ -341,6 +341,8 @@ fn retry_msg_for_repo_command(repo_id: RepoId, command: RepoCommandKind) -> Opti
             branch,
         },
         RepoCommandKind::RetryFastForward { context } => Msg::RetryFastForward { repo_id, context },
+        // A new sync requires a freshly reviewed worktree and base.
+        RepoCommandKind::SyncWorktree(_) => return None,
         RepoCommandKind::MergeRef { reference } => Msg::MergeRef { repo_id, reference },
         RepoCommandKind::SquashRef { reference } => Msg::SquashRef { repo_id, reference },
         RepoCommandKind::Push => Msg::Push { repo_id },
@@ -964,6 +966,23 @@ pub(super) fn repo_command_finished(
     command: RepoCommandKind,
     result: Result<CommandOutput, Error>,
 ) -> Vec<Effect> {
+    if let RepoCommandKind::SyncWorktree(sync) = &command {
+        let Some(repo) = state.repos.iter_mut().find(|repo| repo.id == repo_id) else {
+            return Vec::new();
+        };
+        if repo.lifetime_id() != sync.lifetime || repo.worktree_sync_request != Some(sync.seq) {
+            return Vec::new();
+        }
+        repo.worktree_sync_request = None;
+        if let Some(path) = &sync.first_unmerged_path {
+            repo.worktree_sync_conflict = Some(crate::model::WorktreeSyncConflict {
+                lifetime: sync.lifetime,
+                seq: sync.seq,
+                preview: sync.preview.clone(),
+                path: path.clone(),
+            });
+        }
+    }
     super::git_undo::repo_command_finished(state, repo_id, &command, result.is_ok());
     let auth_prompt = result
         .as_ref()

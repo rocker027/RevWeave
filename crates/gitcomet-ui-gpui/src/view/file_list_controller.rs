@@ -101,6 +101,7 @@ pub(in crate::view) struct FileListController {
     pub(in crate::view) files_rev: u64,
     pub(in crate::view) sort: CommitFileSort,
     pub(in crate::view) kind_filter: CommitFileFilter,
+    pub(in crate::view) review: crate::view::incremental_review::Review,
     pub(in crate::view) query: SharedString,
     /// Match case, whole word and regex for `query`.
     pub(in crate::view) search_options: gitcomet_core::text_search::TextSearchOptions,
@@ -132,6 +133,7 @@ impl FileListController {
             files_rev: 0,
             sort: CommitFileSort::default(),
             kind_filter: CommitFileFilter::default(),
+            review: Default::default(),
             query: SharedString::default(),
             search_options: Default::default(),
             mode,

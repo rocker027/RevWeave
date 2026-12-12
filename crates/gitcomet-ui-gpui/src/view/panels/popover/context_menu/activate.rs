@@ -433,9 +433,23 @@ impl PopoverHost {
                         .request(RootRequest::OpenInExternalEditor(full_path), None, cx);
             }
             ContextMenuAction::OpenRepo { path } => {
-                let _ = self
-                    .root_view
-                    .request(RootRequest::OpenRepoPath(path), None, cx);
+                if let Some(PopoverKind::Repo {
+                    repo_id,
+                    kind: RepoPopoverKind::Worktree(WorktreePopoverKind::Menu { path: listed, .. }),
+                }) = self.popover.as_ref()
+                    && *listed == path
+                {
+                    crate::app::open_worktree_from_view(
+                        cx,
+                        window.window_handle().window_id(),
+                        *repo_id,
+                        path,
+                    );
+                } else {
+                    let _ = self
+                        .root_view
+                        .request(RootRequest::OpenRepoPath(path), None, cx);
+                }
             }
             ContextMenuAction::ActivateRepo { repo_id } => {
                 if !self.repo_is_open(repo_id) {

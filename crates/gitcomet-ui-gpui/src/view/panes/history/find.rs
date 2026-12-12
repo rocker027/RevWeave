@@ -892,7 +892,6 @@ impl HistoryView {
 
     pub(super) fn render_history_find(
         &mut self,
-        header_height: Pixels,
         right_gutter: Pixels,
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
@@ -946,7 +945,7 @@ impl HistoryView {
                 .id("history_find")
                 .debug_selector(|| "history_find".to_string())
                 .absolute()
-                .top(header_height + ui_scale.px(FIND_BAR_TOP_GAP_PX))
+                .top(ui_scale.px(FIND_BAR_TOP_GAP_PX))
                 .left(ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
                 .right(right_gutter + ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
                 .child(panel)

@@ -3,6 +3,217 @@ use super::*;
 use gitcomet_core::domain::{Branch, CommitId};
 
 #[gpui::test]
+fn githalo_gui_repo_picker_pages_across_mixed_row_heights(cx: &mut gpui::TestAppContext) {
+    use gitcomet_core::domain::RepoSpec;
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    cx.update(|_, app| crate::app::bind_text_input_keys_for_test(app));
+    open_repo_picker(&view, cx);
+    let host = cx.update(|_, app| view.read(app).popover_host.clone());
+    cx.update(|window, app| {
+        host.update(app, |host, cx| {
+            host.cached_workspaces.clear();
+            host.cached_recent_repos.clear();
+            host.cached_collapsed_picker_sections.clear();
+            host.cached_pinned_repos = (0..3)
+                .map(|id| Path::new("/closed").join(id.to_string()))
+                .collect();
+            Arc::make_mut(&mut host.state).repos = (0..36)
+                .map(|id| {
+                    RepoState::new_opening(
+                        RepoId(id),
+                        RepoSpec {
+                            workdir: Path::new("/open").join(id.to_string()),
+                        },
+                    )
+                })
+                .collect();
+            cx.notify();
+        });
+        let _ = window.draw(app);
+    });
+    let (geometry, viewport) = cx.update(|_, app| {
+        host.update(app, |host, cx| {
+            let rows = repo_picker::cached(host, "");
+            (
+                rows.geometry(popover_ui_scale(cx)),
+                host.picker_prompt_scroll.bounds().size.height,
+            )
+        })
+    });
+    assert!(geometry.row_height(0) < geometry.row_height(3));
+    assert!(viewport > geometry.row_height(3) * 2.0);
+    let first_clipped = (0..39)
+        .find(|&ix| geometry.reveal_offset(ix, viewport, px(0.0)) > px(0.0))
+        .unwrap();
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| host.read(app).repo_picker_selected_index)
+    };
+    simulate_key_press(cx, "ctrl-home");
+    assert_eq!(selected(cx), Some(0));
+    simulate_key_press(cx, "pagedown");
+    assert_eq!(
+        selected(cx),
+        Some(first_clipped),
+        "the first partially visible row starts the next page"
+    );
+    simulate_key_press(cx, "ctrl-end");
+    let bottom = geometry.row_top(38) + geometry.row_height(38);
+    let first_above = (0..38)
+        .rev()
+        .find(|&ix| geometry.row_top(ix) < bottom - viewport)
+        .unwrap();
+    simulate_key_press(cx, "pageup");
+    assert_eq!(
+        selected(cx),
+        Some(first_above),
+        "page up uses the height of the two-line rows"
+    );
+}
+
+#[gpui::test]
+fn githalo_gui_repo_picker_filters_live_open_and_pinned_repositories(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_core::domain::{
+        FileStatus, FileStatusKind, HeadTracking, RepoSpec, UpstreamDivergence,
+    };
+    use gitcomet_state::model::{RepoIncomingSnapshot, RepoIncomingState};
+    use repo_picker::{RepoPickerEntry, StatusFilter};
+
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    open_repo_picker(&view, cx);
+    let host_view = cx.update(|_, app| view.read(app).popover_host.clone());
+    let make_repo = |id, name: &str| {
+        RepoState::new_opening(
+            RepoId(id),
+            RepoSpec {
+                workdir: Path::new("/repos").join(name),
+            },
+        )
+    };
+    let mut ahead = make_repo(11, "client");
+    let snapshot = RepoIncomingSnapshot {
+        tracking: HeadTracking::Tracking {
+            branch: "main".into(),
+            upstream: Upstream {
+                remote: "origin".into(),
+                branch: "main".into(),
+            },
+            divergence: Some(UpstreamDivergence {
+                ahead: 2,
+                behind: 0,
+            }),
+        },
+        checked_at: SystemTime::UNIX_EPOCH,
+    };
+    ahead.incoming = RepoIncomingState::Current(snapshot.clone());
+    let mut behind = make_repo(12, "service");
+    let mut lagging = snapshot.clone();
+    if let HeadTracking::Tracking { divergence, .. } = &mut lagging.tracking {
+        *divergence = Some(UpstreamDivergence {
+            ahead: 0,
+            behind: 3,
+        });
+    }
+    behind.incoming = RepoIncomingState::Stale(lagging);
+    behind.staged_status = Loadable::Ready(Arc::new(vec![FileStatus {
+        path: "work".into(),
+        kind: FileStatusKind::Modified,
+        conflict: None,
+    }]));
+    let unknown = make_repo(13, "new");
+    let pinned = behind.spec.workdir.clone();
+    cx.update(|window, app| {
+        host_view.update(app, |host, cx| {
+            let state = Arc::make_mut(&mut host.state);
+            state.repos = vec![ahead, behind, unknown];
+            host.cached_workspaces = vec![session::Workspace::new(vec![pinned.clone()])];
+            host.cached_pinned_repos = vec![pinned, "/repos/offline".into()];
+            host.cached_recent_repos = vec!["/repos/closed".into()];
+            host.cached_collapsed_picker_sections.clear();
+            cx.notify();
+        });
+        let _ = window.draw(app);
+    });
+    let click_filter = |cx: &mut gpui::VisualTestContext, id| {
+        let button = cx.debug_bounds(id).expect("visible status filter");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click_filter(cx, "repo_picker_filter_changes");
+    cx.update(|_, app| {
+        let host = host_view.read(app);
+        let rows = repo_picker::cached(host, "");
+        assert_eq!(
+            rows.filtered_payloads(),
+            [RepoPickerEntry::Open(RepoId(12))]
+        );
+        assert_eq!(
+            rows.items[0].section_label().unwrap().as_ref(),
+            repo_picker::PINNED_SECTION
+        );
+        assert_eq!(repo_picker::cached(host, "service").filtered_len(), 1);
+        assert_eq!(repo_picker::cached(host, "client").filtered_len(), 0);
+    });
+    click_filter(cx, "repo_picker_filter_sync");
+    cx.update(|_, app| {
+        host_view.update(app, |host, cx| {
+            let rows = repo_picker::cached(host, "");
+            assert_eq!(
+                rows.filtered_payloads(),
+                [
+                    RepoPickerEntry::Open(RepoId(12)),
+                    RepoPickerEntry::Open(RepoId(11))
+                ]
+            );
+            assert!(
+                rows.items[0]
+                    .debug_secondary_text()
+                    .contains("↓3 (last known)")
+            );
+            assert!(rows.items[1].debug_secondary_text().contains("↑2"));
+            host.repo_picker_selected_index = Some(1);
+            let fingerprint = |host: &PopoverHost| {
+                fingerprint::notify_fingerprint(&host.state, host.popover.as_ref().unwrap(), None)
+            };
+            let before = fingerprint(host);
+            Arc::make_mut(&mut host.state).repos[1].incoming = RepoIncomingState::Unknown;
+            assert_ne!(before, fingerprint(host));
+            repo_picker::refresh_filtered_selection(host, cx);
+            assert_eq!(host.repo_picker_selected_index, Some(0));
+            assert_eq!(
+                repo_picker::cached(host, "").filtered_payloads(),
+                [RepoPickerEntry::Open(RepoId(11))]
+            );
+            host.repo_picker_status_filter = StatusFilter::All;
+            let all = repo_picker::cached(host, "");
+            let unknown = all
+                .payloads
+                .iter()
+                .position(|entry| *entry == RepoPickerEntry::Open(RepoId(13)))
+                .unwrap();
+            assert!(
+                all.items[unknown]
+                    .debug_secondary_text()
+                    .contains("Sync unknown")
+            );
+            host.popover = Some(PopoverKind::RepoPicker {
+                scope: RepoPickerScope::WorkspacesOnly,
+            });
+            host.repo_picker_status_filter = StatusFilter::Changes;
+            assert_eq!(
+                repo_picker::cached(host, "").filtered_payloads(),
+                [RepoPickerEntry::Workspace(host.cached_workspaces[0].id)]
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn repo_picker_escape_closes(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) =

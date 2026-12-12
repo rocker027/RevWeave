@@ -630,6 +630,7 @@ fn concurrent_last_app_store_drops_shutdown_worker_once() {
         }
         super::worker_channel::StoreWorkerCommand::Msg(_)
         | super::worker_channel::StoreWorkerCommand::SetAutoFetchAllowed(_)
+        | super::worker_channel::StoreWorkerCommand::FinishChanged
         | super::worker_channel::StoreWorkerCommand::Traced(..) => {
             panic!("expected shutdown command, got message command")
         }

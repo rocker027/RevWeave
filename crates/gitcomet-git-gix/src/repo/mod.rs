@@ -94,6 +94,7 @@ mod text_attributes;
 mod text_decode;
 mod worktree_finish;
 mod worktree_finish_abort;
+mod worktree_sync;
 mod worktrees;
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -1085,6 +1086,15 @@ impl GitRepository for GixRepo {
     fn recent_commit_messages(&self, limit: usize) -> Result<Vec<RecentCommitMessage>> {
         let _operation = self.operation_lease()?;
         self.recent_commit_messages_impl(limit)
+    }
+
+    fn agent_checkpoints(
+        &self,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::domain::AgentCheckpoint>> {
+        let _operation = self.operation_lease()?;
+        self.agent_checkpoints_impl(limit, cancellation)
     }
 
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>> {
@@ -2093,6 +2103,23 @@ impl GitRepository for GixRepo {
         Ok(worktrees)
     }
 
+    fn preview_worktree_sync(
+        &self,
+        base: gitcomet_core::worktree_sync::WorktreeSyncBase,
+    ) -> Result<gitcomet_core::worktree_sync::WorktreeSyncPreview> {
+        let _operation = self.operation_lease()?;
+        crate::util::with_local_objects_only(|| self.preview_worktree_sync_impl(base))
+    }
+
+    fn sync_worktree(
+        &self,
+        preview: &gitcomet_core::worktree_sync::WorktreeSyncPreview,
+        strategy: gitcomet_core::worktree_sync::WorktreeSyncStrategy,
+    ) -> Result<gitcomet_core::worktree_sync::WorktreeSyncOutcome> {
+        let _operation = self.operation_lease()?;
+        crate::util::with_local_objects_only(|| self.sync_worktree_impl(preview, strategy))
+    }
+
     fn list_ref_metadata(
         &self,
         cancellation: &CancellationToken,
@@ -2237,6 +2264,23 @@ impl GitRepository for GixRepo {
     ) -> Result<CommandOutput> {
         let _operation = self.operation_lease()?;
         self.remove_worktree_checked_impl(path, expected_head, expected_branch, expected_ignored)
+    }
+
+    fn remove_finish_target_checked(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.remove_worktree_guarded(
+            path,
+            expected_head,
+            expected_branch,
+            Some(&gitcomet_core::worktree_finish::IgnoredFilesFingerprint::empty_verified()),
+            check,
+        )
     }
 
     fn resolve_ref_commit(&self, reference: &str) -> Result<Option<CommitId>> {

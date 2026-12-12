@@ -4,21 +4,45 @@ Worktree Finish lets you integrate one or more feature/issue worktrees into a si
 
 ## Entry points
 
+- **Worktrees tab**: click **Finish…** (`收尾…`) on a feature worktree's row. RevWeave selects that source and uses the primary worktree's current local branch as the default target. During an active run, **View finish queue** (`查看收尾佇列`) reopens the queue from another checkout of the same repository in the same window.
 - **Worktree row context menu**: **Finish into…** (`收尾到…`) pre-selects that worktree.
 - **Worktrees section menu**: **Finish worktrees…** (`收尾工作樹…`) opens the workspace with all worktrees listed.
 - **Command palette**: `Finish Worktrees…` (`finish-worktrees` / `收尾工作樹…`).
 - **Sidebar branch drag-and-drop**: dropping a local branch checked out in another worktree onto another local branch offers cross-worktree **Finish … into …** and **Rebase … onto …** entries.
 
-The toolbar also opens the workspace. Click the target branch name in the header to search and select a local branch for either mode. Changing the target refreshes the preview and unchecks that branch if it was a source. Select a row on the left to inspect its preview and options on the right. Check the sources to include, arrange them in execution order, and confirm the preview to start. The queue uses the same layout. Closing it leaves a confirmed run active. Use the toolbar’s finish status to reopen it.
+The toolbar opens the source list without checking any worktrees. Opening Finish while a run is active takes you back to its queue. An explicitly chosen target takes precedence. Otherwise the initial target is the primary checkout's branch. If the primary checkout is bare, detached or itself selected as a source, choose a local target in the header. Changing the target refreshes the preview and unchecks that branch if it was a source.
+
+## Reviewing worktrees
+
+Search by branch or folder and filter the list by changes, commits behind the primary checkout, or conflicts. The detail pane follows the active checkout and shows its three latest commits. Click a row to switch checkouts. The row buttons open local changes (•), a comparison of the two committed tips (↑), a sync preview (↓), or a conflict (⚠). Sync brings the base into the linked checkout. Finish in merge mode brings the source into the target.
+
+Select a recent commit or an incoming commit in the sync preview to open it in the graph. The checkout stays active and the sync preview closes without running Git writes. Press `.` in the graph to return to this checkout’s HEAD. Wider message headers also offer **HEAD** and **Go to…** for navigating by branch, tag or commit.
+
+With focus in the worktree list, type `/` to search. Use `↓` from the search field to focus the first available result. Use `↑`, `↓`, `Home` and `End` to navigate visible checkouts, then `Enter` to switch. In batch setup and the queue, the same navigation keys change the item being inspected. In batch setup, `Option+↑/↓` on macOS or `Alt+↑/↓` elsewhere changes the order of selected sources.
+
+1. Choose **Finish…** on a worktree to preview it directly. Use **+ Add sources** to expand the list, or start with several checked rows on the Worktrees page.
+2. Click a branch name to inspect it. Check the box or press **Space** with the list focused to include or exclude it. New sources go to the end of the batch. With one source checked, **Hide list** returns to the compact preview without changing its options.
+3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
+4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
+
+When several sources in a **Merge** preview change the same path, expand **Paths changed by multiple sources**. Choose a path to see the source branches and compare their previewed commits directly. The comparison covers the two tips. Identical paths can still merge cleanly. Reopen Finish from the toolbar to return to the setup and refresh the preview before confirming.
+
+## Previewing a sync
+
+Check **From** and **Update** before syncing. **Tracking branch** uses the locally stored upstream of the primary branch without fetching. The preview lists up to eight of the newest incoming commits. A fast-forward is recommended when there are no local commits to replay and tracked files are clean. When histories diverge, a merge keeps both histories. With tracked edits, an eligible rebase uses `--autostash`. Restoring those edits can cause conflicts.
+
+Use `←` and `→` in the strategy picker to choose among the available strategies. The recommendation stays visible. Only the confirmation button starts the chosen Git operation. Use `Esc` to cancel. If reading the incoming commits fails, refresh the preview before confirming.
 
 ## Semantics
 
 | Mode | Squash unchecked (default) | Squash checked |
 | --- | --- | --- |
-| **Merge into** | Runs `git merge --ff --no-edit -m <message> -- <locked-source-sha>` in the target host worktree (fast-forward, merge commit, or nothing new). | Runs `git merge --squash --no-commit -- <locked-source-sha>` in the target host worktree and commits one single-parent commit through RevWeave. Git does not consider the source branch merged. |
-| **Rebase onto** | Runs `git rebase --no-rebase-merges --no-update-refs --no-autosquash --no-autostash -- <locked-target-sha>` in each source worktree. Rewrites source history; the target branch **does not move** and is not merged into yet. | Rebases onto `<locked-target-sha>` first to flatten history, then compresses `<locked-target-sha>..HEAD` into a single commit on top of target via `squash_commits_with_output`. Target branch still does not move. |
+| **Merge** | Runs `git merge --ff --no-edit -m <message> -- <locked-source-sha>` in the target host worktree (fast-forward, merge commit, or nothing new). | Runs `git merge --squash --no-commit -- <locked-source-sha>` in the target host worktree and commits one single-parent commit through RevWeave. Git does not consider the source branch merged. |
+| **Rebase** | Runs `git rebase --no-rebase-merges --no-update-refs --no-autosquash --no-autostash -- <locked-target-sha>` in each source worktree. Rewrites source history; the target branch **does not move** and is not merged into yet. | Rebases onto `<locked-target-sha>` first to flatten history, then compresses `<locked-target-sha>..HEAD` into a single commit on top of target via `squash_commits_with_output`. Target branch still does not move. |
 
 Both per-source checkboxes (**Squash** and **Remove folder after finish**) default to unchecked.
+
+Before confirming, the summary shows the source order, which branches will change, and the full path of each folder selected for removal. If the preview is blocked, fix the reported issue and click **Refresh preview**.
 
 For a merge, the preview identifies ignored files in the target checkout that incoming changes would overwrite. RevWeave checks again before merging. Move the reported local file aside before retrying.
 
@@ -31,8 +55,10 @@ For a merge, the preview identifies ignored files in the target checkout that in
 ## Conflicts, Orca dispatch, and Git verification
 
 - The queue pauses at the first conflict while preserving earlier completed items.
-- **Squash merge conflicts** have no `MERGE_HEAD`; RevWeave captures the conflict baseline, restores only squash-owned paths plus `SQUASH_MSG` cleanup on Skip/Abort so post-conflict staged or working-tree user files are preserved (refusing destructive abort if owned files were edited or cannot be verified), and guides continuation from the queue panel.
-- **Merge and Rebase conflicts** (Squash unchecked) run `git merge --abort` / `git rebase --abort` on Skip/Abort only after the same proof: when the restore would turn a directory back into a file, or write through a path a file now occupies, everything in the way (including Git-ignored and untracked files, and empty directories) must be tracked by Git. Otherwise RevWeave does not run the abort: the index, working files, conflict state and your data stay as they are, and the item is marked **Failed** with the blocking path instead of **Skipped**.
+- Click a conflicted filename to open it in the checkout where Git paused. An unmerged file opens in the three-way resolver. A file with leftover conflict markers opens in the working-file viewer. After editing and staging, reopen the queue and click **Recheck** to inspect Git's current state.
+- **Return to workspace** leaves the confirmed run active. Reopen it from the toolbar or the Worktrees page. **Stop finish, keep conflict state** ends the batch and preserves the current Git operation. Previously completed items still undergo any requested cleanup checks.
+- **Restore this item and continue** attempts to undo the current integration before skipping it. For a squash merge conflict, Git has no `MERGE_HEAD`. RevWeave checks the conflict baseline, restores only squash-owned paths and cleans up `SQUASH_MSG`. If those paths have been edited or cannot be verified, it refuses the restore.
+- For a regular merge or rebase, restoration runs `git merge --abort` or `git rebase --abort` only after checking for local paths at risk. If an untracked file, ignored file or empty directory blocks the restore, RevWeave preserves the conflict state and reports the blocking path as a failure. The result summary counts integrations, unchanged sources, skips, failures and folder cleanup separately.
 - **Resolve with AI** (讓 AI 解決衝突) uses the same Orca agent preference as commit message generation. It selects the default agent installed for that local conflict worktree, falling back to the first installed agent. The agent receives the conflict paths and instructions to resolve and stage them. The queue checks the agent’s progress while open. Review the resulting Git changes and choose **Continue** when ready. If the Git operation or conflict files changed since the last inspection, recheck the worktree before dispatching.
 - Users may resolve conflicts manually in a tab or dispatch a dynamically discovered Orca agent (`orca agent installed` / `orca agent launch` / `orca agent list`, resolved via `ORCA_CLI_COMMAND` or `PATH` with argument arrays and never shell concatenation) in the exact conflict site worktree (target host for Merge, source worktree for Rebase). Launches are non-reentrant while in flight, and uncertain/missing launch receipts block duplicate launches.
 - **Agent completion is never treated as Git completion.** RevWeave always re-snapshots the conflict worktree and reconciles against the pre-step HEAD snapshot:
@@ -53,4 +79,46 @@ For a merge, the preview identifies ignored files in the target checkout that in
 
 - RevWeave records each terminal tab’s launch directory. A later shell `cd` into a different worktree is invisible to cleanup. Close that terminal before removing the worktree.
 
-- **Finish protection only applies inside the window that started the run.** A running finish blocks conflicting operations (for example renaming a protected branch, or a fetch that would move it) in the RevWeave window where it was started. Each window keeps its own run state, so the same operations from another RevWeave window are not blocked, and neither are a terminal or other Git clients. Avoid changing the repository from elsewhere until the run finishes.
+- **Finish protection spans windows of one RevWeave process.** A confirmed queue reserves its repository, source and target branches, and integration sites. Other windows can navigate to its owner and can still edit and stage conflict resolutions. They cannot take over the queue, advance or abort the protected operation, or fetch into a protected branch. Closing the owner stops queued writes from starting. Already running writes keep their reservation until they return. Another process, terminal or Git client can still change the checkout. Inspect the Git state after closing a window during a run.
+
+## All open repositories
+
+In the main **Worktrees** page, select **All repositories** to inspect this
+window's open repositories. A shared Git directory appears once, even when
+several of its checkouts are open. Search by branch or path and filter by
+local changes, commits behind the primary checkout, conflicts, or the last
+observed agent reports from active Finish queues in this window. A missing
+report gives no information about agents running elsewhere.
+
+This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
+with unknown status may still have changes. Selecting a row verifies its Git
+registration again and opens the checkout, reusing an existing tab when possible.
+
+### Retained targets
+
+When a merge target is not checked out, Finish proposes a unique temporary
+path. Only confirmation reserves that path. An existing directory, even an
+empty one, requires a new preview.
+
+After a run, open **All repositories → Retained targets**. RevWeave recognizes
+a target only if its private record matches the checkout and its Git
+registration. Older folders without a record need manual inspection. A changed
+branch or tip disables the cleanup action. Close tabs and terminals using the
+target, stop agents there, and review any local files first.
+
+Select **Clean up temporary tree…** and check the path, branch and commit.
+Cancel is the default. Removal rechecks ownership, occupancy and local state.
+It keeps dirty, ignored, locked or unverifiable checkouts. It never forces
+removal or deletes the branch. Refresh the list after fixing a blocker.
+
+## AI help outside Finish
+
+During a rebase, cherry-pick or revert with unresolved files, select
+**Resolve with AI…**. Check the current step and paths before sending. The
+local Orca agent has access to this checkout without isolation. RevWeave asks
+it to resolve and stage those files only. If the step or local files change
+before dispatch, or their contents cannot be verified, inspect the checkout
+again. Large ignored directories may exceed the verification budget.
+
+After the agent responds, review the actual staged diff and Git status before
+continuing. RevWeave does not automatically continue, skip or abort the step.

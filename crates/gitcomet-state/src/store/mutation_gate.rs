@@ -11,6 +11,10 @@ pub(super) fn for_repo(repo: &dyn GitRepository) -> Arc<RwLock<()>> {
         .common_dir()
         .unwrap_or_else(|| repo.spec().workdir.clone());
     let path = gitcomet_core::path_utils::canonicalize_or_original(path);
+    for_common_dir(path)
+}
+
+pub(super) fn for_common_dir(path: PathBuf) -> Arc<RwLock<()>> {
     let mut gates = GATES.lock().unwrap_or_else(|error| error.into_inner());
     gates.retain(|_, gate| gate.strong_count() > 0);
     if let Some(gate) = gates.get(&path).and_then(Weak::upgrade) {

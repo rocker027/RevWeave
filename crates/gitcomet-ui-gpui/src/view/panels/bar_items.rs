@@ -11,6 +11,7 @@ pub(super) type ExtensionBarItem = (
 pub(super) type RelocatedBarItems = Vec<(BarItemLocation, gpui::AnyView)>;
 
 pub(super) struct BarItems {
+    pub(super) second_row: Vec<AnyElement>,
     registry: Option<Rc<Registry>>,
     items: Vec<(BarItemLocation, Option<AnyElement>)>,
 }
@@ -20,6 +21,7 @@ impl BarItems {
         Self {
             registry: crate::view::extension_host::registry(cx),
             items: Vec::new(),
+            second_row: Vec::new(),
         }
     }
 
@@ -48,12 +50,12 @@ impl BarItems {
     pub(super) fn extensions(
         &mut self,
         items: &[ExtensionBarItem],
-        active_view: &gitcomet_extension_api::ViewTarget,
+        active_view: Option<&gitcomet_extension_api::ViewTarget>,
     ) {
         self.items.extend(
             items
                 .iter()
-                .filter(|(_, view, _)| view.as_ref().is_none_or(|view| view == active_view))
+                .filter(|(_, view, _)| view.is_none() || view.as_ref() == active_view)
                 .map(|(location, _, view)| (*location, Some(view.clone().into_any_element()))),
         );
     }

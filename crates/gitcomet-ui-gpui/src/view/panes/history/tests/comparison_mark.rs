@@ -118,8 +118,7 @@ fn the_marked_commit_shows_a_comparison_mark_chip(cx: &mut gpui::TestAppContext)
     assert_eq!(
         tooltip.as_deref(),
         Some(
-            "main is marked for comparison. Right-click another commit, branch or tag \
-             and choose \"Compare with main\"."
+            "main is the comparison base. Select another commit and choose Compare (Shift+M).\nFor branches or tags, right-click and choose \"Compare with main\"."
         )
     );
 }

@@ -78,6 +78,65 @@ fn commit_pointer_classification_outlasts_the_stats_limit() {
 }
 
 #[test]
+fn sequencer_ai_cherry_pick_stop_is_bound_to_the_actual_commit() {
+    check_sequencer_stop("cherry-pick", "CHERRY_PICK_HEAD");
+}
+#[test]
+fn sequencer_ai_revert_stop_is_bound_to_the_actual_commit() {
+    check_sequencer_stop("revert", "REVERT_HEAD");
+}
+#[test]
+fn sequencer_ai_rebase_stop_is_bound_to_the_actual_commit() {
+    check_sequencer_stop("rebase", "REBASE_HEAD");
+}
+fn check_sequencer_stop(command: &str, marker: &str) {
+    use gitcomet_core::services::{CancellationToken, GitRepository};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    init_test_repo(path);
+    let commit = |data: &str| {
+        write_file(path, "shared", data);
+        git_success(path, &["add", "shared"]);
+        git_success(path, &["commit", "-qm", data]);
+    };
+    commit("baseline");
+    let primary = git_stdout(path, &["branch", "--show-current"]);
+    git_success(path, &["checkout", "-qb", "subject"]);
+    commit("topic");
+    git_success(path, &["checkout", "-q", &primary]);
+    commit("divergent");
+    let output = git_command()
+        .arg("-C")
+        .arg(path)
+        .args([command, "subject"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let repo = open_repo(path);
+    let snapshot = repo.finish_snapshot(&CancellationToken::new()).unwrap();
+    assert_eq!(snapshot.unmerged, vec![std::path::PathBuf::from("shared")]);
+    assert!(
+        snapshot
+            .dirty_entries
+            .as_ref()
+            .is_some_and(|e| !e.is_empty())
+    );
+    let expected = git_stdout(path, &["rev-parse", marker]);
+    let stop = snapshot
+        .conflict_stop
+        .expect("missing immutable conflict stop");
+    assert_eq!(Some(stop.head.clone()), snapshot.head);
+    use gitcomet_core::worktree_finish::ConflictOperation;
+    let actual = match (command, stop.operation) {
+        ("cherry-pick", ConflictOperation::CherryPick { source })
+        | ("revert", ConflictOperation::Revert { source }) => source,
+        ("rebase", ConflictOperation::Rebase { stopped_commit, .. }) => stopped_commit,
+        other => panic!("wrong stop {other:?}"),
+    };
+    assert_eq!(actual.as_ref(), expected);
+}
+
+#[test]
 fn pointer_support_scan_is_lazy_reused_and_refreshed_with_support() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path();
@@ -202,6 +261,49 @@ fn only_a_missing_object_allows_the_date_order_fallback() {
     assert!(topo_build_error_is_missing_object(&missing));
     assert!(!topo_build_error_is_missing_object(&corrupt));
     assert!(!topo_build_error_is_missing_object(&cancelled));
+}
+
+#[test]
+fn agent_checkpoints_keep_namespace_boundaries_and_capture_real_commit_ids() {
+    use gitcomet_core::services::{CancellationToken, GitRepository};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    init_test_repo(path);
+    write_file(path, "src", "one\n");
+    git_success(path, &["add", "."]);
+    git_success(path, &["commit", "-m", "baseline"]);
+    let head = git_stdout(path, &["rev-parse", "HEAD"]);
+    for name in [
+        "refs/claude/c1",
+        "refs/codex-backups/old-main",
+        "refs/orca/checkpoints/w/turn-1",
+        "refs/t3/checkpoints/1",
+        "refs/claude-extra/x",
+        "refs/heads/claude/topic",
+        "refs/orca/not-checkpoints/a",
+    ] {
+        git_success(path, &["update-ref", name, &head]);
+    }
+    git_success(path, &["update-ref", "refs/claude/noncommit", "HEAD:src"]);
+    let repo = open_repo(path);
+    let token = CancellationToken::new();
+    let entries = repo.agent_checkpoints(50, &token).unwrap();
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.commit.as_ref() == head && e.subject == "baseline" && e.time.is_some())
+    );
+    assert_eq!(entries[0].reference, "refs/claude/c1");
+    assert_eq!(repo.agent_checkpoints(1, &token).unwrap().len(), 1);
+    assert!(repo.agent_checkpoints(0, &token).unwrap().is_empty());
+    git_success(path, &["update-ref", "-d", "refs/claude/c1"]);
+    assert_eq!(entries[0].commit.as_ref(), head);
+    assert_eq!(repo.agent_checkpoints(50, &token).unwrap().len(), 3);
+    token.cancel();
+    assert!(repo.agent_checkpoints(50, &token).is_err());
+    assert_eq!(git_stdout(path, &["rev-parse", "HEAD"]), head);
+    assert!(git_stdout(path, &["status", "--porcelain"]).is_empty());
 }
 
 #[test]
@@ -2373,4 +2475,68 @@ fn timing_all_branches_tips_hidden_refs() {
             cold.as_secs_f64() * 1e3
         );
     }
+}
+
+#[test]
+fn branch_lifecycle_distinguishes_missing_tracking_ref_from_unconfigured_and_changed_tips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    init_test_repo(path);
+    commit_file(path, "one", "initial", "first");
+    let oid = CommitId(git_stdout(path, &["rev-parse", "HEAD"]).into());
+    git_success(path, &["remote", "add", "origin", "../unused"]);
+    git_success(path, &["branch", "topic"]);
+    git_success(path, &["branch", "local"]);
+    git_success(path, &["config", "branch.topic.remote", "origin"]);
+    git_success(
+        path,
+        &["config", "branch.topic.merge", "refs/heads/renamed/topic"],
+    );
+    let repo = open_repo(path);
+    let rows = [
+        ("topic".to_owned(), oid.clone()),
+        ("local".to_owned(), oid.clone()),
+        ("origin/new".to_owned(), oid.clone()),
+    ];
+    let measure = || {
+        repo.branch_base_statuses_impl(&oid, &rows, &CancellationToken::new())
+            .unwrap()
+    };
+    let before = measure();
+    let topic = before[0]
+        .local_activity
+        .as_ref()
+        .expect("missing local activity");
+    assert_eq!(
+        topic.missing_tracking_ref.as_deref(),
+        Some("origin/renamed/topic")
+    );
+    assert!(topic.committed_at > 0);
+    assert!(
+        before[1]
+            .local_activity
+            .as_ref()
+            .unwrap()
+            .missing_tracking_ref
+            .is_none()
+    );
+    assert!(before[2].local_activity.is_none());
+    git_success(
+        path,
+        &["update-ref", "refs/remotes/origin/renamed/topic", "HEAD"],
+    );
+    assert!(
+        measure()[0]
+            .local_activity
+            .as_ref()
+            .unwrap()
+            .missing_tracking_ref
+            .is_none()
+    );
+    commit_file(path, "one", "advanced", "second");
+    git_success(path, &["branch", "-f", "topic", "HEAD"]);
+    assert!(
+        measure()[0].local_activity.is_none(),
+        "moved branch must not inherit fresh activity"
+    );
 }

@@ -59,6 +59,7 @@ fn status(name: &str, ahead: usize, behind: usize) -> BranchBaseStatus {
         ahead,
         behind,
         likely_squashed: false,
+        local_activity: None,
     }
 }
 

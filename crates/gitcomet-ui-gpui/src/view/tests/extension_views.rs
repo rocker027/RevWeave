@@ -283,10 +283,17 @@ fn the_views_are_tabs_in_the_action_bar(cx: &mut gpui::TestAppContext) {
         tabs.left() >= right.left() && tabs.right() <= right.right(),
         "the tabs belong to the right group: {tabs:?} in {right:?}"
     );
-    let branch = cx.debug_bounds("create_branch").expect("Branch");
-    assert!(tabs.right() <= branch.left(), "the tabs lead it");
+    let terminal = cx.debug_bounds("terminal").expect("Terminal");
+    assert!(
+        tabs.right() <= terminal.left() && terminal.right() <= right.right(),
+        "the view tabs precede Terminal in the right group: {tabs:?}, {terminal:?}, {right:?}"
+    );
     for (selector, label) in [
         ("repository_view_history", "repository_view_history_label"),
+        (
+            "repository_view_worktrees",
+            "repository_view_worktrees_label",
+        ),
         ("repository_view_0", "repository_view_0_label"),
         ("repository_view_1", "repository_view_1_label"),
     ] {
@@ -324,6 +331,10 @@ fn compact_view_tabs_show_icons_alone(cx: &mut gpui::TestAppContext) {
     test_support::redraw(cx);
     assert!(cx.debug_bounds("repository_view_history_icon").is_some());
     assert!(cx.debug_bounds("repository_view_history_label").is_none());
+    let worktrees = cx
+        .debug_bounds("repository_view_worktrees_label")
+        .expect("Worktrees stays labelled at compact width");
+    assert!(worktrees.left() >= px(0.0) && worktrees.right() <= px(820.0));
     assert!(cx.debug_bounds("repository_view_0_label").is_none());
     let left = cx.debug_bounds("left_action_group").expect("left group");
     let right = cx.debug_bounds("right_action_group").expect("right group");

@@ -324,6 +324,11 @@ fn t_u1_u2_u3_setup_defaults_unchecked_and_renders_mode_and_summary(cx: &mut gpu
         );
     });
 
+    assert!(
+        cx.debug_bounds("worktree_finish_sources_list").is_none(),
+        "one source opens the compact preview"
+    );
+    click_control(cx, "worktree_finish_batch_mode");
     let source_list = cx
         .debug_bounds("worktree_finish_sources_list")
         .expect("source list");
@@ -341,7 +346,8 @@ fn t_u1_u2_u3_setup_defaults_unchecked_and_renders_mode_and_summary(cx: &mut gpu
     cx.simulate_mouse_move(inspect, None, gpui::Modifiers::default());
     cx.simulate_click(inspect, gpui::Modifiers::default());
     redraw(cx);
-    assert!(cx.debug_bounds("worktree_finish_src_squash_2").is_some());
+    assert!(cx.debug_bounds("worktree_finish_add_source_2").is_some());
+    assert!(cx.debug_bounds("worktree_finish_src_squash_2").is_none());
     assert!(cx.debug_bounds("worktree_finish_src_squash_1").is_none());
     cx.update(|_window, app| {
         let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
@@ -350,7 +356,10 @@ fn t_u1_u2_u3_setup_defaults_unchecked_and_renders_mode_and_summary(cx: &mut gpu
         assert_eq!(draft.selected_requests().len(), 1);
         assert_eq!(draft.selected_requests()[0].path, Path::new(FEAT_A_WT));
     });
-    // Alt+arrows follow the inspected path. Text editing keeps those keys.
+    // Only included sources can be reordered. Text editing keeps those keys.
+    assert!(cx.debug_bounds("worktree_finish_src_up_2").is_none());
+    click_control(cx, "worktree_finish_add_source_2");
+    assert!(cx.debug_bounds("worktree_finish_src_up_2").is_some());
     cx.update(|window, app| {
         let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
         let focus = editor.focus.clone();
@@ -448,6 +457,17 @@ fn t_u6_queue_panel_and_action_bar_banner_show_state_specific_controls(
     );
     assert!(cx.debug_bounds("worktree_finish_skip").is_some());
     assert!(cx.debug_bounds("worktree_finish_abort_remaining").is_some());
+
+    // Starting another finish while paused should resume the same queue.
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    click_control(cx, "finish_worktrees");
+    assert!(
+        cx.debug_bounds("worktree_finish_actual_conflicts")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("worktree_finish_queue_rows").is_none());
+    assert!(cx.debug_bounds("worktree_finish_confirm_go").is_none());
 
     // Switch to AdoptCommit drift state -> Adopt & Rollback controls appear
     let mut adopt_state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
@@ -1206,6 +1226,9 @@ fn worktree_finish_conflict_paths_expand_and_clear_when_the_draft_changes(
         unreachable!();
     };
     preview.conflict_paths = vec![PathBuf::from("src/main.rs"), PathBuf::from("README.md")];
+    preview.ahead = 4;
+    preview.commit_subjects = (1..=4).map(|n| format!("Commit {n}")).collect();
+    preview.touched_paths = preview.conflict_paths.clone();
     Arc::make_mut(&mut state).worktree_finish_runs.push(run);
     cx.update(|window, app| {
         view.update(app, |this, cx| push_test_state(this, state, cx));
@@ -1220,6 +1243,13 @@ fn worktree_finish_conflict_paths_expand_and_clear_when_the_draft_changes(
         cx.debug_bounds("worktree_finish_conflict_path_1_0")
             .is_none()
     );
+
+    assert!(cx.debug_bounds("worktree_finish_commit_2").is_some());
+    assert!(cx.debug_bounds("worktree_finish_commit_3").is_none());
+    click_control(cx, "worktree_finish_changes_1");
+    assert!(cx.debug_bounds("worktree_finish_commit_3").is_some());
+    click_control(cx, "worktree_finish_changes_1");
+    assert!(cx.debug_bounds("worktree_finish_commit_3").is_none());
 
     let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
         let center = cx
@@ -1264,5 +1294,397 @@ fn worktree_finish_conflict_paths_expand_and_clear_when_the_draft_changes(
             .unwrap();
         assert!(draft.expanded_conflict_paths.is_empty());
         assert_eq!(draft.mode, FinishMode::RebaseOnto);
+    });
+}
+
+#[gpui::test]
+fn worktree_finish_blocked_preview_can_be_refreshed_without_confirming(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    let (view, cx) = open_view(cx, state);
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![PathBuf::from(FEAT_A_WT)],
+                target: Some("main".to_owned()),
+                mode: Some(FinishMode::MergeInto),
+            },
+        ),
+    );
+    let mut run = sample_run(
+        repo_id,
+        WorktreeFinishRunId(401),
+        RunPhase::AwaitingConfirm { fingerprint: 85 },
+        ItemPhase::Queued,
+    );
+    run.preview_blockers
+        .push("Commit local changes in the target worktree first.".to_owned());
+    let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    Arc::make_mut(&mut state)
+        .worktree_finish_runs
+        .push(run.clone());
+    cx.update(|window, app| {
+        view.update(app, |this, cx| push_test_state(this, state, cx));
+        let _ = window.draw(app);
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("worktree_finish_confirm_hint").is_some());
+    click_control(cx, "worktree_finish_preview_again");
+    cx.update(|_, app| {
+        let host = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = host
+            .worktree_finish_setup
+            .as_ref()
+            .expect("refresh stays in setup");
+        assert!(
+            !draft.matches_run(&run),
+            "the blocked preview is superseded"
+        );
+        assert_eq!(draft.target_branch, "main");
+        let requests = draft.selected_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, Path::new(FEAT_A_WT));
+        assert!(!requests[0].squash && !requests[0].remove_after);
+    });
+    assert!(cx.debug_bounds("worktree_finish_preview_again").is_none());
+}
+
+#[gpui::test]
+fn finish_sources_follow_selection_and_append_in_click_order(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(
+        cx,
+        app_state_with_repo(repo_with_worktrees(repo_id), repo_id),
+    );
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![],
+                target: Some("main".into()),
+                mode: None,
+            },
+        ),
+    );
+    let selection = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
+            let draft = editor.worktree_finish_setup.as_ref().unwrap();
+            draft
+                .selected_requests()
+                .into_iter()
+                .map(|s| s.branch)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(cx.debug_bounds("worktree_finish_src_remove_1").is_none());
+    assert!(cx.debug_bounds("worktree_finish_batch_mode").is_none());
+    click_control(cx, "worktree_finish_src_select_2");
+    assert!(cx.debug_bounds("worktree_finish_src_squash_2").is_some());
+    assert!(cx.debug_bounds("worktree_finish_src_up_2").is_none());
+    click_control(cx, "worktree_finish_src_remove_2");
+    click_control(cx, "worktree_finish_src_select_1");
+    assert_eq!(selection(cx), ["feat/b", "feat/a"]);
+    cx.update(|window, app| {
+        let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = editor.worktree_finish_setup.as_ref().unwrap();
+        assert!(draft.rows[1].remove_after && !draft.rows[2].remove_after);
+        window.focus(&editor.focus.clone(), app);
+    });
+    cx.simulate_keystrokes("space");
+    redraw(cx);
+    assert_eq!(selection(cx), ["feat/b"]);
+    cx.simulate_keystrokes("space");
+    redraw(cx);
+    assert_eq!(selection(cx), ["feat/b", "feat/a"]);
+    cx.simulate_keystrokes("end space");
+    redraw(cx);
+    assert_eq!(
+        selection(cx),
+        ["feat/b", "feat/a"],
+        "target cannot become a source"
+    );
+    click_control(cx, "worktree_finish_src_inspect_2");
+    click_control(cx, "worktree_finish_target_picker");
+    click_control(cx, "worktree_finish_target_1");
+    assert_eq!(selection(cx), ["feat/b"]);
+    assert!(cx.debug_bounds("worktree_finish_src_squash_1").is_some());
+}
+
+#[gpui::test]
+fn finish_layout_keeps_preview_and_confirmation_visible(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(
+        cx,
+        app_state_with_repo(repo_with_worktrees(repo_id), repo_id),
+    );
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![FEAT_A_WT.into()],
+                target: Some("main".into()),
+                mode: None,
+            },
+        ),
+    );
+    for (width, locale) in [
+        (820., Language::TraditionalChinese),
+        (820., Language::English),
+        (1280., Language::English),
+    ] {
+        cx.update(|window, app| {
+            app.set_global(locale);
+            window.refresh();
+        });
+        cx.simulate_resize(gpui::size(px(width), px(620.)));
+        redraw(cx);
+        let mut bounds = |id: &'static str| cx.debug_bounds(id).expect(id);
+        let workspace = bounds("worktree_finish_workspace");
+        let detail = bounds("worktree_finish_source_detail");
+        let confirm = bounds("worktree_finish_confirm_go");
+        let add = bounds("worktree_finish_batch_mode");
+        let direction = bounds("worktree_finish_direction");
+        let cancel = bounds("worktree_finish_setup_cancel");
+        let target = bounds("worktree_finish_target_picker");
+        assert!(target.right() <= workspace.right() && target.bottom() <= detail.top());
+        assert!(cancel.right() <= confirm.left() && cancel.left() >= workspace.left());
+        assert!(
+            direction.right() <= add.left()
+                && direction.top() < add.bottom()
+                && add.top() < direction.bottom()
+        );
+        assert!(detail.size.height >= px(150.), "{detail:?}");
+        assert!(detail.bottom() <= confirm.top() && confirm.bottom() <= workspace.bottom());
+        assert!(confirm.right() <= workspace.right());
+    }
+    click_control(cx, "worktree_finish_batch_mode");
+    assert!(cx.debug_bounds("worktree_finish_batch_mode").is_none());
+    click_control(cx, "worktree_finish_add_source_2");
+    cx.simulate_resize(gpui::size(px(820.), px(620.)));
+    redraw(cx);
+    let list = cx.debug_bounds("worktree_finish_sources_list").unwrap();
+    let detail = cx.debug_bounds("worktree_finish_source_detail").unwrap();
+    assert!(list.right() <= detail.left() && list.size.height >= px(150.));
+    for id in [
+        "worktree_finish_src_up_2",
+        "worktree_finish_src_down_2",
+        "worktree_finish_src_remove_2",
+    ] {
+        let button = cx.debug_bounds(id).expect(id);
+        assert!(
+            button.left() >= detail.left()
+                && button.right() <= detail.right()
+                && button.bottom() <= detail.bottom(),
+            "{id} outside {detail:?}: {button:?}"
+        );
+    }
+    assert!(
+        cx.debug_bounds("worktree_finish_src_inspect_2")
+            .unwrap()
+            .right()
+            <= list.right()
+    );
+}
+
+#[gpui::test]
+fn compact_finish_uses_primary_target_and_preserves_options_in_batch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let mut repo = repo_with_worktrees(repo_id);
+    repo.head_branch = Loadable::Ready("feat/b".into());
+    let (view, cx) = open_view(cx, app_state_with_repo(repo, repo_id));
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![FEAT_A_WT.into()],
+                target: None,
+                mode: None,
+            },
+        ),
+    );
+    assert!(cx.debug_bounds("worktree_finish_sources_list").is_none());
+    click_control(cx, "worktree_finish_src_squash_1");
+    click_control(cx, "worktree_finish_src_remove_1");
+    click_control(cx, "worktree_finish_batch_mode");
+    click_control(cx, "worktree_finish_single_mode");
+    assert!(cx.debug_bounds("worktree_finish_sources_list").is_none());
+    click_control(cx, "worktree_finish_batch_mode");
+    click_control(cx, "worktree_finish_add_source_2");
+    cx.update(|_, app| {
+        let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = editor.worktree_finish_setup.as_ref().unwrap();
+        assert_eq!(draft.target_branch, "main");
+        assert_eq!(draft.selected_requests().len(), 2);
+        assert!(draft.rows[1].squash && draft.rows[1].remove_after);
+    });
+}
+
+#[gpui::test]
+fn worktree_finish_requires_explicit_target_when_primary_is_detached(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let mut repo = repo_with_worktrees(repo_id);
+    repo.head_branch = Loadable::Ready("feat/b".into());
+    let mut primary = wt(MAIN_WT, None);
+    primary.detached = true;
+    repo.worktrees = Loadable::Ready(Arc::new(vec![
+        primary,
+        wt(FEAT_A_WT, Some("feat/a")),
+        wt(FEAT_B_WT, Some("feat/b")),
+    ]));
+    let (view, cx) = open_view(cx, app_state_with_repo(repo, repo_id));
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![FEAT_A_WT.into(), FEAT_B_WT.into()],
+                target: None,
+                mode: None,
+            },
+        ),
+    );
+    cx.update(|_, app| {
+        let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = editor.worktree_finish_setup.as_ref().unwrap();
+        assert!(draft.target_branch.is_empty());
+        assert_eq!(draft.selected_requests().len(), 2);
+    });
+    assert!(cx.debug_bounds("worktree_finish_confirm_hint").is_some());
+}
+
+#[gpui::test]
+fn batch_finish_preserves_preselected_execution_order(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let (view, cx) = open_view(
+        cx,
+        app_state_with_repo(repo_with_worktrees(repo_id), repo_id),
+    );
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![FEAT_B_WT.into(), FEAT_A_WT.into()],
+                target: Some("main".into()),
+                mode: None,
+            },
+        ),
+    );
+    cx.update(|_, app| {
+        let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let requests = editor
+            .worktree_finish_setup
+            .as_ref()
+            .unwrap()
+            .selected_requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.path.as_path())
+                .collect::<Vec<_>>(),
+            vec![Path::new(FEAT_B_WT), Path::new(FEAT_A_WT)]
+        );
+    });
+}
+
+#[gpui::test]
+fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    let (view, cx) = open_view(cx, state);
+    let setup = |preselected| {
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected,
+                target: None,
+                mode: None,
+            },
+        )
+    };
+    open_popover(&view, cx, setup(vec![FEAT_A_WT.into(), FEAT_B_WT.into()]));
+    let mut run = sample_run(
+        repo_id,
+        WorktreeFinishRunId(922),
+        RunPhase::AwaitingConfirm { fingerprint: 42 },
+        ItemPhase::Queued,
+    );
+    let mut second = run.sources[0].clone();
+    second.path = FEAT_B_WT.into();
+    second.branch = "feat/b".into();
+    second.locked_head = Some(CommitId("3".repeat(40).into()));
+    run.sources.push(second);
+    let show = |run: &WorktreeFinishRun, cx: &mut gpui::VisualTestContext| {
+        let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+        Arc::make_mut(&mut state)
+            .worktree_finish_runs
+            .push(run.clone());
+        cx.update(|window, app| {
+            view.update(app, |this, cx| push_test_state(this, state, cx));
+            let _ = window.draw(app);
+        });
+        redraw(cx);
+    };
+    let Loadable::Ready(a) = &mut run.sources[0].preview else {
+        unreachable!()
+    };
+    a.touched_paths = vec!["a".into(), "a".into(), "src/main.rs".into()];
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    let Loadable::Ready(b) = &mut run.sources[1].preview else {
+        unreachable!()
+    };
+    b.touched_paths = vec!["b".into(), "src/main.rs".into()];
+    run.mode = FinishMode::RebaseOnto;
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    run.mode = FinishMode::MergeInto;
+    run.sources.swap(0, 1);
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    run.sources.swap(0, 1);
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_path_0").is_none());
+    click_control(cx, "finish_shared_toggle");
+    assert!(cx.debug_bounds("finish_shared_path_1").is_none());
+    click_control(cx, "finish_shared_path_0");
+    assert!(cx.debug_bounds("finish_shared_source_0").is_some());
+    assert!(cx.debug_bounds("finish_shared_source_1").is_some());
+    click_control(cx, "finish_compare_0_1");
+    cx.update(|_, app| {
+        assert!(
+            view.read(app)
+                .main_pane
+                .read(app)
+                .worktree_finish
+                .read(app)
+                .route
+                .is_none()
+        )
+    });
+    open_popover(&view, cx, setup(vec![]));
+    cx.update(|_, app| {
+        let finish = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = finish.worktree_finish_setup.as_ref().unwrap();
+        assert_eq!(draft.selected_requests().len(), 2);
+        assert!(!draft.matches_run(&run));
     });
 }

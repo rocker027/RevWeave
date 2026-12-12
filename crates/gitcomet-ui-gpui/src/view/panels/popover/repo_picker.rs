@@ -4,6 +4,10 @@ use crate::kit::interaction as controls;
 use crate::localization::Language;
 use std::collections::BTreeSet;
 
+mod status;
+pub(super) use status::refresh_filtered_selection;
+pub(super) use status::{RowStatus, StatusFilter};
+
 impl PopoverHost {
     /// The real input and cached filter result. This witness must not build rows
     /// or run filtering itself: doing so would hide missing production updates.
@@ -161,7 +165,8 @@ pub(super) fn search_placeholder(this: &PopoverHost, language: Language) -> &'st
 
 fn show_workspaces(this: &PopoverHost, query: &str) -> bool {
     !this.cached_workspaces.is_empty()
-        && (scope(this) == RepoPickerScope::WorkspacesOnly || query.trim().is_empty())
+        && (scope(this) == RepoPickerScope::WorkspacesOnly
+            || (this.repo_picker_status_filter == StatusFilter::All && query.trim().is_empty()))
 }
 
 /// Section labels the picker should fold away right now. A query overrides
@@ -169,7 +174,10 @@ fn show_workspaces(this: &PopoverHost, query: &str) -> bool {
 /// branch sidebar's filter force-expands its own. The workspace chooser ignores a
 /// fold made in the full picker, or it could open to an empty list.
 fn collapsed_sections(this: &PopoverHost, query: &str) -> BTreeSet<gpui::SharedString> {
-    if !query.is_empty() || scope(this) == RepoPickerScope::WorkspacesOnly {
+    if !query.is_empty()
+        || this.repo_picker_status_filter != StatusFilter::All
+        || scope(this) == RepoPickerScope::WorkspacesOnly
+    {
         return BTreeSet::new();
     }
     SECTIONS
@@ -276,6 +284,7 @@ fn entries_for_language(
     language: Language,
 ) -> Vec<(RepoPickerEntry, components::PickerPromptItem)> {
     let sort = this.repo_picker_sort;
+    let filter = this.repo_picker_status_filter;
     // Pins, recents and open workdirs are all canonicalized before they are
     // stored, so plain equality is enough to match them up.
     let is_pinned = |path: &std::path::Path| this.cached_pinned_repos.iter().any(|p| p == path);
@@ -309,14 +318,19 @@ fn entries_for_language(
         .cached_pinned_repos
         .iter()
         .enumerate()
-        .map(|(pin_ix, path)| {
-            let entry = match open_repo_for(path) {
-                Some(repo) => RepoPickerEntry::Open(repo.id),
-                None => RepoPickerEntry::Closed(path.clone()),
-            };
-            // Unpinning is a context-menu action, so a pinned row has no `x`:
-            // one trailing button cannot mean both "unpin" and "forget".
-            sortable_row(entry, path, PINNED_SECTION, last_pin - pin_ix, false)
+        .filter_map(|(pin_ix, path)| {
+            let recency = last_pin - pin_ix;
+            match open_repo_for(path) {
+                Some(repo) => status::open_row(repo, PINNED_SECTION, recency, filter, language),
+                None if filter == StatusFilter::All => Some(sortable_row(
+                    RepoPickerEntry::Closed(path.clone()),
+                    path,
+                    PINNED_SECTION,
+                    recency,
+                    false,
+                )),
+                None => None,
+            }
         })
         .collect::<Vec<_>>();
 
@@ -338,14 +352,8 @@ fn entries_for_language(
     let mut open_rows = open_by_recency
         .into_iter()
         .enumerate()
-        .map(|(recency, repo)| {
-            sortable_row(
-                RepoPickerEntry::Open(repo.id),
-                &repo.spec.workdir,
-                OPEN_SECTION,
-                recency,
-                false,
-            )
+        .filter_map(|(recency, repo)| {
+            status::open_row(repo, OPEN_SECTION, recency, filter, language)
         })
         .collect::<Vec<_>>();
 
@@ -354,7 +362,9 @@ fn entries_for_language(
     let mut recent_rows = this
         .cached_recent_repos
         .iter()
-        .filter(|path| open_repo_for(path).is_none() && !is_pinned(path))
+        .filter(|path| {
+            filter == StatusFilter::All && open_repo_for(path).is_none() && !is_pinned(path)
+        })
         .enumerate()
         .map(|(recency, path)| {
             sortable_row(
@@ -454,13 +464,14 @@ fn rows_signature(this: &PopoverHost, query: &str, language: Language) -> u64 {
 
     super::rows_cache::signature(|hasher| {
         this.repo_picker_sort.hash(hasher);
+        this.repo_picker_status_filter.hash(hasher);
+        language.key().hash(hasher);
         scope(this).hash(hasher);
         // Search changes the model only when there are workspace rows to omit.
         // Later query edits reuse the repository rows without building them again.
         let show_workspaces = show_workspaces(this, query);
         show_workspaces.hash(hasher);
         if show_workspaces {
-            language.key().hash(hasher);
             this.cached_workspaces.hash(hasher);
             this.cached_workspace_id.hash(hasher);
         }
@@ -474,6 +485,9 @@ fn rows_signature(this: &PopoverHost, query: &str, language: Language) -> u64 {
             repo.spec.workdir.hash(hasher);
             // The open section ranks by last activation, so a bump reorders it.
             repo.last_active_at.hash(hasher);
+            if scope(this) == RepoPickerScope::All {
+                RowStatus::from_repo(repo).hash(hasher);
+            }
         }
     })
 }
@@ -826,13 +840,29 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
             // navigation scrolls by the row geometry to match
             // (`scroll_picker_prompt_to_row`), which has to be told the same
             .tooltip_host(this.tooltip_host.clone())
-            .empty_text(match (workspaces_only, query.is_empty()) {
-                (true, _) => language.text("No workspaces", "沒有工作區"),
-                (false, true) => {
-                    language.text("No workspaces or repositories", "沒有工作區或儲存庫")
-                }
-                (false, false) => language.text("No repositories", "沒有相符的儲存庫"),
-            })
+            .empty_text(
+                match (
+                    workspaces_only,
+                    query.is_empty(),
+                    this.repo_picker_status_filter,
+                ) {
+                    (true, _, _) => language.text("No workspaces", "沒有工作區"),
+                    (false, true, StatusFilter::All) => {
+                        language.text("No workspaces or repositories", "沒有工作區或儲存庫")
+                    }
+                    (false, true, StatusFilter::Changes) => language.text(
+                        "No known local changes in open repositories",
+                        "已開啟的儲存庫沒有已知的本機改動",
+                    ),
+                    (false, true, StatusFilter::Sync) => language.text(
+                        "No known pending sync in open repositories",
+                        "已開啟的儲存庫沒有已知的待同步項目",
+                    ),
+                    (false, false, _) => {
+                        language.text("No matching repositories", "沒有相符的儲存庫")
+                    }
+                },
+            )
             .max_height(scaled_px(REPO_PICKER_LIST_MAX_HEIGHT_PX))
             // While a row menu is open the arrow keys walk its actions, so the
             // list's highlight marks the invoking row instead — without the
@@ -863,7 +893,7 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
         // A query suspends collapse, so the headers are plain labels while one
         // is active: leaving them clickable would let a click flip the persisted
         // fold with nothing moving on screen to show for it.
-        if query.is_empty() {
+        if query.is_empty() && this.repo_picker_status_filter == StatusFilter::All {
             prompt = prompt.on_toggle_section(cx.listener(
                 |this, label: &gpui::SharedString, _window, cx| {
                     toggle_section(this, label, cx);
@@ -879,9 +909,23 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
             prompt = prompt.list_override(sort_menu(this, cx));
         }
 
+        let body = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .when(!workspaces_only, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px(scaled_px(10.0))
+                        .pt(scaled_px(4.0))
+                        .child(status::control(this, cx)),
+                )
+            });
         components::context_menu(
             theme,
-            prompt.render_with_remove(
+            body.child(prompt.render_with_remove(
                 theme,
                 ui_scale_percent,
                 cx,
@@ -895,7 +939,7 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
                         forget(this, &entry, cx);
                     }
                 },
-            ),
+            )),
         )
         // Fixed width: PickerPrompt rows size with `w_full`, which does not
         // stretch under fit-content parents.

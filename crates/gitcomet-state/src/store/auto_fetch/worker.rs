@@ -243,6 +243,15 @@ pub(super) fn execute(job: &Job, inner: &Inner) -> Completion {
             state.contacts.insert(host, now);
         }
     }
+    // A queued job may have captured its registration before Confirm.
+    let gate = crate::store::mutation_gate::for_repo(repo.as_ref());
+    let Ok(_fetch) = gate.try_read() else {
+        return Completion::Deferred {
+            common_dir,
+            key,
+            remotes,
+        };
+    };
     let (skipped, protected_refusals) =
         skip_remotes_writing_protected_branches(job, repo.as_ref(), &remotes, skipped);
     let refs_before = repo.refs_fingerprint(&job.cancellation).ok();
@@ -321,6 +330,9 @@ fn skip_remotes_writing_protected_branches(
         .chain(job.members.iter().map(|(_, member)| member))
         .flat_map(|subscriber| subscriber.protected_branches.iter().cloned())
         .collect();
+    if let Some(claim) = crate::store::finish_windows::lookup(&repository_key(repo)) {
+        protected.extend(claim.branches.iter().cloned());
+    }
     protected.sort();
     protected.dedup();
     if protected.is_empty() {
