@@ -97,13 +97,21 @@ fn finish_temp_survives_restart_and_checks_hidden_files_sessions_and_registratio
     peer.set_running_terminal_paths(vec![]);
     *dispatcher.availability.lock().unwrap() =
         Some(AgentDispatchAvailability::Failed("offline".into()));
-    assert!(clean().unwrap_err().contains("Orca"));
+    let unverified = clean().unwrap_err();
+    assert!(
+        unverified.contains("Could not verify whether Orca"),
+        "{unverified}"
+    );
+    assert!(unverified.contains("try again") && !unverified.contains("offline"));
+    assert!(path.is_dir());
     *dispatcher.availability.lock().unwrap() = Some(AgentDispatchAvailability::Available {
         executable: "fake".into(),
     });
-    for state in [
-        AgentSessionState::Working,
-        AgentSessionState::Unknown("unexpected".into()),
+    for (state, active) in [
+        (AgentSessionState::Working, true),
+        (AgentSessionState::Waiting, true),
+        (AgentSessionState::Blocked, true),
+        (AgentSessionState::Unknown("unexpected".into()), false),
     ] {
         *dispatcher.sessions.lock().unwrap() = vec![AgentSession {
             session_id: "running".into(),
@@ -113,7 +121,18 @@ fn finish_temp_survives_restart_and_checks_hidden_files_sessions_and_registratio
             updated_at: None,
             last_assistant_message: None,
         }];
-        assert!(clean().unwrap_err().contains("Orca"));
+        let reason = clean().unwrap_err();
+        if active {
+            assert!(
+                reason.contains("An Orca session is still using"),
+                "{reason}"
+            );
+            assert!(reason.contains("try again") && !reason.contains("verify"));
+        } else {
+            assert_eq!(reason, unverified);
+        }
+        assert!(path.is_dir());
+        assert!(path.with_extension("revweave.json").is_file());
     }
     dispatcher.sessions.lock().unwrap().clear();
     for name in ["scratch.ignored", "untracked"] {

@@ -19,6 +19,11 @@ const STALE: &str =
     "The temporary checkout, its registration or its owner changed. Refresh and check again.";
 const MAX_RECEIPT: u64 = 32 * 1024;
 
+/// Shared with the retention prompt so it can localize these two failures
+/// without inspecting any diagnostic text from the Orca CLI.
+pub const ORCA_SESSION_ACTIVE: &str = "An Orca session is still using this worktree. Wait for the session to finish, then refresh the worktree list and try again.";
+pub const ORCA_SESSION_UNVERIFIED: &str = "Could not verify whether Orca is using this worktree. Check that Orca is running and can find the worktree, then refresh the worktree list and try again.";
+
 fn fail(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Backend(message.into()))
 }

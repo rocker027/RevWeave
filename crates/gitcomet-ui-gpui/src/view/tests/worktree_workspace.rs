@@ -928,6 +928,42 @@ fn worktree_overview_temp_cleanup_cancels_then_removes_only_the_confirmed_checko
     cx.run_until_parked();
     test_support::redraw(cx);
     assert!(path.is_dir());
+    #[cfg(unix)]
+    {
+        use crate::localization::Language;
+        use gitcomet_core::test_support::script::write_executable;
+
+        // The checkout must survive both a known user and a failed lookup.
+        let cli = root.join("no-agent");
+        cx.update(|_, app| app.set_global(Language::TraditionalChinese));
+        for (response, expected) in [
+            (
+                r#"{"ok":true,"result":{"agents":[{"sessionId":"test","state":"working"}]}}"#,
+                "Orca 工作階段仍在使用",
+            ),
+            (
+                r#"{"ok":false,"error":{"code":"selector_not_found","message":"private details"}}"#,
+                "無法確認 Orca",
+            ),
+        ] {
+            write_executable(&cli, &format!("#!/bin/sh\necho '{response}'\n"));
+            wait_for_sync_control("worktree_temp_cleanup_0", cx, &view);
+            click(cx, "worktree_temp_cleanup_0");
+            cx.simulate_prompt_answer("移除工作樹");
+            pump_until(cx, "retention reason", |cx| cx.has_pending_prompt());
+            let (title, detail) = cx.pending_prompt().unwrap();
+            assert_eq!(title, "已保留暫存工作樹");
+            assert!(detail.starts_with(expected), "{detail}");
+            assert!(detail.contains("重新整理工作樹清單並重試"));
+            assert!(!detail.contains("private details"));
+            assert!(path.is_dir());
+            cx.simulate_prompt_answer("確定");
+            cx.run_until_parked();
+        }
+        std::fs::remove_file(cli).unwrap();
+        cx.update(|_, app| app.set_global(Language::English));
+        wait_for_sync_control("worktree_temp_cleanup_0", cx, &view);
+    }
     click(cx, "worktree_temp_cleanup_0");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Remove worktree");

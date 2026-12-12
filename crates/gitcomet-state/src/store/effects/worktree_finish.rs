@@ -703,9 +703,14 @@ pub(in crate::store) fn ensure_cleanup_site_unoccupied(
     match cleanup_sessions(dispatcher, &dispatcher.availability(), path) {
         Ok(sessions) if sessions.iter().all(|s| s.state == AgentSessionState::Done) => {}
         Err(AgentCheckStatus::OrcaNotFound) if !require_orca => {}
+        Ok(sessions) if sessions.iter().any(|s| s.state.is_active()) => {
+            return Err(Error::new(ErrorKind::Backend(
+                finish_temporary::ORCA_SESSION_ACTIVE.into(),
+            )));
+        }
         _ => {
             return Err(Error::new(ErrorKind::Backend(
-                "An Orca session is active or its occupancy could not be verified.".into(),
+                finish_temporary::ORCA_SESSION_UNVERIFIED.into(),
             )));
         }
     }

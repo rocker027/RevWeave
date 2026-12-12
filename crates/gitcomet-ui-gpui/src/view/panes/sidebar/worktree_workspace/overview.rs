@@ -7,7 +7,7 @@ use crate::kit::interaction::ControlInteractionExt as _;
 use gitcomet_core::services::CancellationToken;
 use gitcomet_core::worktree_finish::AgentSessionState;
 use gitcomet_state::model::ItemPhase;
-use gitcomet_state::store::finish_temporary::RetainedTarget;
+use gitcomet_state::store::finish_temporary::{self, RetainedTarget};
 
 #[derive(Clone)]
 struct Source {
@@ -305,10 +305,21 @@ impl SidebarPaneView {
                 if let Some(reply) = result {
                     this.load_overview(cx);
                     if let Err(reason) = reply {
+                        let detail = match reason.as_str() {
+                            finish_temporary::ORCA_SESSION_ACTIVE => lang.text(
+                                &reason,
+                                "Orca 工作階段仍在使用這個工作樹。請等工作階段結束，再重新整理工作樹清單並重試。",
+                            ),
+                            finish_temporary::ORCA_SESSION_UNVERIFIED => lang.text(
+                                &reason,
+                                "無法確認 Orca 是否正在使用這個工作樹。請確認 Orca 已啟動且能找到這個工作樹，再重新整理工作樹清單並重試。",
+                            ),
+                            _ => &reason,
+                        };
                         let _answer = window.prompt(
                             gpui::PromptLevel::Warning,
                             lang.text("Temporary worktree kept", "已保留暫存工作樹"),
-                            Some(&reason),
+                            Some(detail),
                             &[gpui::PromptButton::ok(lang.text("OK", "確定"))],
                             cx,
                         );
