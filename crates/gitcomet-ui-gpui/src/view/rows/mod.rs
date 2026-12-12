@@ -1166,6 +1166,7 @@ mod diff;
 pub(in crate::view) use diff::blame_presentation::BlameLabelCache;
 
 /// A comparison/multi-selection card's per-commit strings, prepared once.
+#[derive(Clone)]
 pub(in crate::view) struct CommitCard {
     pub(in crate::view) short_sha: gpui::SharedString,
     pub(in crate::view) summary: gpui::SharedString,

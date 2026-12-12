@@ -66,6 +66,7 @@ pub(in crate::view) struct ComparisonOrderCache {
 pub(in crate::view) struct ComparisonCardCache {
     pub key: u64,
     pub cards: std::rc::Rc<[crate::view::rows::CommitCard]>,
+    pub endpoint_lookup: Option<gpui::Task<()>>,
     pub _blocks: Vec<Arc<gitcomet_core::history_index::HistoryRange>>,
 }
 

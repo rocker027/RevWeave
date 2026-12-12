@@ -296,6 +296,94 @@ fn range_comparison_renders_endpoint_commit_cards(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn range_comparison_reads_missing_endpoints_without_changing_the_log(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::{git, refresh_and_draw};
+    use gitcomet_core::services::GitBackend;
+
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let commit = |author: &str, title: &str| {
+        git(
+            dir.path(),
+            &[
+                "-c",
+                &format!("user.name={author}"),
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                title,
+            ],
+        );
+        let id = String::from_utf8(git(dir.path(), &["rev-parse", "HEAD"])).unwrap();
+        CommitId(id.trim().into())
+    };
+    let base = commit("Blue", "Blue theme");
+    let tip = commit("Green", "Green theme");
+    let backend = gitcomet_git_gix::GixBackend.open(dir.path()).unwrap();
+    let repo_id = RepoId(120);
+    let (view, cx) = draw_comparison_view(cx, repo_id, 2, 0, Files::Loaded(1));
+    let compare = |cx: &mut gpui::VisualTestContext, from: &CommitId, to: &CommitId| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                let mut state = this.store.snapshot();
+                let repo = &mut Arc::make_mut(&mut state).repos[0];
+                repo.history_state.range_selection = Some(RangeSelection::new(
+                    from.clone(),
+                    Some(to.clone()),
+                    "from".into(),
+                    "to".into(),
+                ));
+                this.store.replace_snapshot_for_test(state.clone());
+                crate::view::test_support::push_test_state(this, state, cx);
+            })
+        });
+        refresh_and_draw(cx);
+    };
+    cx.update(|_, app| view.read(app).store.insert_repo_for_test(repo_id, backend));
+    let displayed = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        refresh_and_draw(cx);
+        cx.update(|_, app| {
+            let pane = view.read(app).details_pane.read(app);
+            let repo = pane.active_repo().unwrap();
+            assert_eq!(repo.log.ready().unwrap().commits[0].id, log_commit(0).id);
+            let cache = pane.range_comparison_commits_cache.borrow();
+            cache
+                .as_ref()
+                .unwrap()
+                .cards
+                .iter()
+                .map(|card| (card.summary.to_string(), card.author.to_string()))
+                .collect::<Vec<_>>()
+        })
+    };
+    compare(cx, &base, &tip);
+    assert_eq!(
+        displayed(cx),
+        [
+            ("Green theme".into(), "Green".into()),
+            ("Blue theme".into(), "Blue".into()),
+        ]
+    );
+    // Change endpoints while a lookup is still pending. A cached log row wins.
+    compare(cx, &tip, &base);
+    compare(cx, &base, &log_commit(0).id);
+    assert_eq!(
+        displayed(cx),
+        [
+            ("commit 0".into(), "Alice".into()),
+            ("Blue theme".into(), "Blue".into()),
+        ]
+    );
+}
+
+#[gpui::test]
 fn working_tree_comparison_shows_scope_and_revisions_in_a_narrow_pane(
     cx: &mut gpui::TestAppContext,
 ) {
