@@ -36,13 +36,12 @@ pub(super) fn read(
             && let Some(git_dir) = registered_git_dir(common, worktree)
         {
             status.available = true;
-            if !worktree.bare {
-                if let Some((dirty, conflicts)) =
+            if !worktree.bare
+                && let Some((dirty, conflicts)) =
                     dirty_counts(&worktree.path, &git_dir, cancellation)
-                {
-                    status.dirty = Some(dirty);
-                    status.conflicts = Some(conflicts);
-                }
+            {
+                status.dirty = Some(dirty);
+                status.conflicts = Some(conflicts);
             }
             if let Some((base, head)) = base.zip(commit(worktree)) {
                 status.divergence = if base == head {
