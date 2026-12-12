@@ -377,11 +377,13 @@ impl ReflogPaneView {
         };
         let theme = self.theme;
         let now = SystemTime::now();
+        let width = page.scroll.0.borrow().base_handle.bounds().size.width;
+        let scale = self.pane_scale(theme);
         range
             .filter_map(|row| {
                 let ix = *page.visible.get(row)?;
                 let entry = entries.get(ix)?;
-                let date = self.reflog_entry_date_display(entry.time, now);
+                let mut date = self.reflog_entry_date_display(entry.time, now);
                 let reference = entry
                     .reference
                     .strip_prefix("refs/")
@@ -393,6 +395,24 @@ impl ReflogPaneView {
                     entry.subject,
                     date
                 );
+                // Keep the full timestamp in the tooltip. In narrow panels the
+                // subject needs more space than the timezone and relative age.
+                if let Some(time) = entry.time
+                    && width < reflog_column(scale, 920.)
+                {
+                    crate::view::date_time::format_datetime_into(
+                        &mut date,
+                        time,
+                        self.date_time_format,
+                        self.timezone,
+                        false,
+                    );
+                    if width < reflog_column(scale, 560.)
+                        && let Some(end) = date.find(' ')
+                    {
+                        date.truncate(end);
+                    }
+                }
                 Some(
                     div()
                         .id(("checkpoint_row", ix))
@@ -419,15 +439,27 @@ impl ReflogPaneView {
                         )
                         .child(
                             div()
+                                .max_w(relative(0.22))
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_color(theme.colors.foreground.secondary)
+                                .child(reference.to_owned()),
+                        )
+                        .child(
+                            div()
                                 .flex_1()
                                 .truncate()
                                 .min_w_0()
-                                .child(format!("{reference}   {}", entry.subject)),
+                                .debug_selector(move || format!("checkpoint_subject_{ix}"))
+                                .child(entry.subject.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
+                                .max_w(relative(0.26))
+                                .truncate()
                                 .text_color(theme.colors.foreground.secondary)
+                                .debug_selector(move || format!("checkpoint_date_{ix}"))
                                 .child(date),
                         )
                         .gitcomet_tooltip(theme, text.into())

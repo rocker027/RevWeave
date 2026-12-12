@@ -1273,6 +1273,47 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn checkpoint_subject_keeps_space_beside_long_refs_and_timestamps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pane, id, cx) = open_pane(cx, reflog_entries(1));
+        cx.update(|_, app| {
+            app.set_global(crate::localization::Language::TraditionalChinese);
+            pane.update(app, |pane, cx| {
+                let panel = pane.panels.get_mut(&id).unwrap();
+                panel.page = Page::Checkpoints;
+                panel.checkpoints.seed(
+                    pane.state.repos[0].lifetime(),
+                    vec![gitcomet_core::domain::AgentCheckpoint {
+                        reference: "refs/orca/checkpoints/demo/long-workspace-name/R2".into(),
+                        commit: CommitId("f".repeat(40).into()),
+                        subject: "R2 ｜ 再調整運費並補測試".into(),
+                        time: Some(SystemTime::UNIX_EPOCH),
+                    }],
+                );
+                cx.notify();
+            });
+        });
+        for width in [570., 420., 1000.] {
+            cx.simulate_resize(gpui::size(px(width), px(310.)));
+            crate::test_support::refresh_and_draw(cx);
+            crate::test_support::refresh_and_draw(cx);
+            let row = cx.debug_bounds("checkpoint_row_0").unwrap();
+            let date = cx.debug_bounds("checkpoint_date_0").unwrap();
+            let subject = cx.debug_bounds("checkpoint_subject_0").unwrap();
+            assert!(
+                date.size.width <= row.size.width * 0.3,
+                "date occupies {date:?} of {row:?}"
+            );
+            assert!(
+                subject.size.width >= row.size.width * 0.30,
+                "title squeezed to {subject:?} in {row:?}"
+            );
+            assert!(subject.right() <= date.left() && date.right() <= row.right());
+        }
+    }
+
+    #[gpui::test]
     fn agent_checkpoints_select_pin_compare_and_rescue(cx: &mut gpui::TestAppContext) {
         let (pane, id, cx) = open_pane(cx, reflog_entries(3));
         let entries = (1..=2)

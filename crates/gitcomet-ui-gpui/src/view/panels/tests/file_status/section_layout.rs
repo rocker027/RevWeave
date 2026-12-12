@@ -813,6 +813,36 @@ fn stage_selected_label_shrinks_when_the_details_pane_is_narrow(cx: &mut gpui::T
         "expected `Stage (2)` to collapse to `S (2)` in a narrow pane (wide={wide:?}, narrow={narrow:?})"
     );
 
+    // The Chinese action verbs keep their full wording even in compact mode.
+    cx.update(|_, app| app.set_global(crate::localization::Language::TraditionalChinese));
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    for width in [424., 300., 600.] {
+        set_details_width(cx, width);
+        let header = cx.debug_bounds("unstaged_header").unwrap();
+        let chevron = cx
+            .debug_bounds("change_tracking_unstaged_header_chevron")
+            .unwrap();
+        let layout = cx.debug_bounds("status_unstaged_layout_button").unwrap();
+        let close = cx.debug_bounds("status_details_close").unwrap();
+        let all = cx.debug_bounds("stage_all_button").unwrap();
+        assert!(
+            chevron.right() <= layout.left() || chevron.bottom() <= layout.top(),
+            "title clipped at {width}: {chevron:?}, {layout:?}"
+        );
+        assert!(
+            all.right() <= close.left() || all.top() >= close.bottom(),
+            "actions overlap close at {width}: {all:?}, {close:?}"
+        );
+        for bounds in [chevron, layout, all, close] {
+            assert!(
+                bounds.left() >= header.left()
+                    && bounds.right() <= header.right()
+                    && bounds.bottom() <= header.bottom(),
+                "{bounds:?} outside {header:?}"
+            );
+        }
+    }
+
     let _ = std::fs::remove_dir_all(&workdir);
 }
 
