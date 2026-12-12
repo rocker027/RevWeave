@@ -57,6 +57,7 @@ impl GitCometView {
         match self.main_slot() {
             MainSlot::Document => return Some(self.repository_view_focus.clone()),
             MainSlot::Overlay(_) => return Some(self.canvas_overlay_focus.clone()),
+            MainSlot::Worktrees => return Some(self.sidebar_pane.read(cx).sidebar_focus.clone()),
             // An unbuilt view falls back to History's panes.
             MainSlot::View(index)
                 if self
@@ -119,6 +120,13 @@ impl GitCometView {
             || self.background_hovers_blocked(cx)
             || self.focused_terminal_viewport(window, cx).is_some()
         {
+            return;
+        }
+        if self.main_slot() == MainSlot::Worktrees {
+            if matches!(navigation, ReviewNavigation::Cycle(_)) {
+                let focus = self.sidebar_pane.read(cx).sidebar_focus.clone();
+                window.focus(&focus, cx);
+            }
             return;
         }
         let details_were_hidden = self.details_auto_hidden(cx);

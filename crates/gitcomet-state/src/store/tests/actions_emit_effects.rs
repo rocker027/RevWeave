@@ -93,4 +93,5 @@ mod reword;
 mod sequencers;
 mod submodules;
 mod tags;
+mod worktree_sync;
 mod worktrees;

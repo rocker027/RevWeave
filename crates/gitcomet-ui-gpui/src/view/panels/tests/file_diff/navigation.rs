@@ -315,6 +315,80 @@ fn assert_full_diff_change_shortcuts_visit_each_change_block(
 }
 
 #[gpui::test]
+fn githalo_gui_diff_position_follows_change_navigation(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    activate_full_diff_nav_fixture(
+        cx,
+        &view,
+        gitcomet_state::model::RepoId(70655),
+        "diff_position_navigation",
+        DiffViewMode::Split,
+        build_full_diff_multi_block_fixture_texts(),
+        3,
+    );
+
+    // The fixture is a single patch hunk with three navigable change blocks.
+    assert!(cx.debug_bounds("diff_change_position_0_3").is_some());
+    focus_diff_panel(cx, &view);
+    for (key, selector) in [
+        ("f3", "diff_change_position_1_3"),
+        ("f3", "diff_change_position_2_3"),
+        ("f2", "diff_change_position_1_3"),
+    ] {
+        cx.simulate_keystrokes(key);
+        draw_and_drain_test_window(cx);
+        assert!(cx.debug_bounds(selector).is_some(), "expected {selector}");
+    }
+}
+
+#[gpui::test]
+fn githalo_gui_diff_position_hides_after_same_file_load_error(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    activate_full_diff_nav_fixture(
+        cx,
+        &view,
+        gitcomet_state::model::RepoId(70656),
+        "diff_position_load_error",
+        DiffViewMode::Split,
+        build_full_diff_multi_block_fixture_texts(),
+        3,
+    );
+    assert!(cx.debug_bounds("diff_change_position_0_3").is_some());
+
+    let error = "Could not reload the selected file";
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let mut state = (*this.store.snapshot()).clone();
+            let diff = &mut state.repos[0].diff_state;
+            diff.diff_file = gitcomet_state::model::Loadable::Error(error.into());
+            diff.diff_file_rev += 1;
+            diff.diff_state_rev += 1;
+            push_test_state(this, Arc::new(state), cx);
+        });
+    });
+    draw_and_drain_test_window(cx);
+    cx.update(|_, app| {
+        let pane = view.read(app).diff_renderer.read(app);
+        assert_eq!(pane.diff_raw_input.read(app).text(), error);
+        assert_eq!(pane.diff_nav_entries().len(), 3, "retained same-file cache");
+    });
+    for selector in [
+        "diff_change_position_0_3",
+        "diff_change_position_1_3",
+        "diff_change_position_2_3",
+        "diff_change_position_3_3",
+    ] {
+        assert!(cx.debug_bounds(selector).is_none(), "stale {selector}");
+    }
+}
+
+#[gpui::test]
 fn full_diff_inline_change_shortcuts_visit_each_change_block(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {

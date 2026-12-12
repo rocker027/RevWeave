@@ -56,6 +56,7 @@ impl Msg {
             | Self::MergeAbort { repo_id, .. }
             | Self::RetryFastForward { repo_id, .. }
             | Self::MergeRef { repo_id, .. }
+            | Self::SyncWorktree { repo_id, .. }
             | Self::OpenFileEditor { repo_id, .. }
             | Self::OpenInteractiveCherryPickSetup { repo_id, .. }
             | Self::PopStash { repo_id, .. }
@@ -165,6 +166,7 @@ impl Msg {
             | Self::CreateBranch { repo_id, .. }
             | Self::RenameBranch { repo_id, .. }
             | Self::DeleteBranch { repo_id, .. }
+            | Self::RecoverGitOperation { repo_id, .. }
             | Self::UndoGitOperation { repo_id }
             | Self::RedoGitOperation { repo_id }
             | Self::ForceDeleteBranch { repo_id, .. }

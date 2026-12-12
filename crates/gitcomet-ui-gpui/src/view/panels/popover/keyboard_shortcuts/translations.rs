@@ -86,6 +86,9 @@ pub(super) fn action(source: &str) -> Option<&'static str> {
         "First / last row" => "第一列／最後一列",
         "Fit" => "符合畫面大小",
         "Focus the commit message" => "焦點移至提交訊息",
+        "Jump to the checked-out commit" => "回到目前工作樹的提交",
+        "Set or clear the comparison base" => "設定或清除比較基準",
+        "Compare with the base" => "與基準比較",
         "Go to a commit" => "前往指定提交",
         "Graph: focus changed files" => "提交圖：焦點移至變更的檔案",
         "Graph: show working-copy changes" => "提交圖：顯示工作副本的變更",
@@ -463,6 +466,15 @@ pub(super) fn note(source: &str) -> Option<&'static str> {
         }
         "With terminal focus on Windows/Linux, use Ctrl-Shift-J. Closing an active session keeps the existing confirmation." => {
             "Windows／Linux 終端機取得焦點時按 Ctrl-Shift-J。結束進行中的工作階段時仍會要求確認。"
+        }
+        "With the graph focused, select HEAD even if another branch has newer commits. The graph toolbar also has a HEAD button. A double ring marks the checked-out commit." => {
+            "圖譜取得焦點後，直接選取目前工作樹的 HEAD，即使其他分支有較新的提交也適用。也可以按圖譜工具列的 HEAD 按鈕。該筆提交會以雙環標示。"
+        }
+        "With the graph focused, mark one selected commit. Press M again to clear the base. Click the pin in the graph toolbar to return to the marked commit." => {
+            "圖譜取得焦點後，將選取的一筆提交設為基準。再按 M 清除基準。按工具列的圖釘可回到基準提交。"
+        }
+        "With the graph focused, select a different commit to compare changes from the marked base to the selection. The toolbar and context menu share the same base." => {
+            "圖譜取得焦點後，選取另一筆提交，即可比較從基準到所選提交的差異。工具列與右鍵選單共用同一個基準。"
         }
         "With the caret at the end of a single-line input, such as a search box, deleting to the line start clears it. At the start or end of a line, deletes the line break instead." => {
             "在搜尋框等單行欄位的末尾，刪除至開頭會清空欄位。在多行文字的行首或行尾會刪除換行。"

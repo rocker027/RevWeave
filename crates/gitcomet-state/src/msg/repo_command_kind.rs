@@ -30,6 +30,48 @@ pub(crate) fn worktree_checkout_label(checkout: &WorktreeCheckout) -> String {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeSyncCommand {
+    pub lifetime: crate::model::RepoLifetime,
+    pub seq: u64,
+    pub preview: std::sync::Arc<gitcomet_core::worktree_sync::WorktreeSyncPreview>,
+    pub strategy: gitcomet_core::worktree_sync::WorktreeSyncStrategy,
+    /// Only set when the backend found real unmerged entries after Git stopped.
+    pub(crate) first_unmerged_path: Option<PathBuf>,
+}
+
+impl WorktreeSyncCommand {
+    pub(crate) fn record_outcome(
+        &mut self,
+        outcome: gitcomet_core::worktree_sync::WorktreeSyncOutcome,
+    ) -> gitcomet_core::services::Result<gitcomet_core::services::CommandOutput> {
+        use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
+        use gitcomet_core::services::CommandOutput;
+        use gitcomet_core::worktree_sync::WorktreeSyncOutcome;
+        match outcome {
+            WorktreeSyncOutcome::UpToDate => Ok(CommandOutput {
+                stdout: "Already up to date".into(),
+                ..CommandOutput::empty_success("Sync worktree")
+            }),
+            WorktreeSyncOutcome::Applied(output) => Ok(output),
+            WorktreeSyncOutcome::Conflicted {
+                output,
+                first_unmerged_path,
+            } => {
+                self.first_unmerged_path = Some(first_unmerged_path);
+                Err(Error::new(ErrorKind::Git(GitFailure::new(
+                    output.command,
+                    GitFailureId::StoppedAtConflicts,
+                    output.exit_code,
+                    output.stdout.into_bytes(),
+                    output.stderr.into_bytes(),
+                    Some("Resolve the conflicting files to continue.".into()),
+                ))))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RepoCommandKind {
     FetchAll,
     FetchRemote {
@@ -54,6 +96,7 @@ pub enum RepoCommandKind {
     RetryFastForward {
         context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
     },
+    SyncWorktree(WorktreeSyncCommand),
     MergeRef {
         reference: String,
     },
@@ -315,6 +358,7 @@ impl RepoCommandKind {
             || matches!(
                 self,
                 Self::RunMaintenance
+                    | Self::SyncWorktree(_)
                     | Self::PruneLocalTags
                     | Self::Push
                     | Self::PushBranch { .. }
@@ -385,6 +429,7 @@ impl RepoCommandKind {
             Self::Pull { .. }
             | Self::PullBranch { .. }
             | Self::RetryFastForward { .. }
+            | Self::SyncWorktree(_)
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Rebase { .. }
@@ -435,6 +480,7 @@ impl RepoCommandKind {
             Self::Pull { .. }
             | Self::PullBranch { .. }
             | Self::RetryFastForward { .. }
+            | Self::SyncWorktree(_)
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Reset { .. }
@@ -549,6 +595,7 @@ impl RepoCommandKind {
             Self::Pull { .. }
             | Self::PullBranch { .. }
             | Self::RetryFastForward { .. }
+            | Self::SyncWorktree(_)
             | Self::MergeRef { .. }
             | Self::SquashRef { .. }
             | Self::Reset { .. }
@@ -617,6 +664,7 @@ impl RepoCommandKind {
 
     pub(crate) fn hook_activity_label(&self) -> &'static str {
         match self {
+            Self::SyncWorktree(_) => "Sync worktree",
             Self::FetchAll | Self::FetchRemote { .. } | Self::FetchRefspecs { .. } => "Fetch",
             Self::PruneMergedBranches => "Prune branches",
             Self::PruneLocalTags => "Prune tags",

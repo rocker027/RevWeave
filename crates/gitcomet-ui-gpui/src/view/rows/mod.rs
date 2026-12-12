@@ -431,16 +431,27 @@ pub(in crate::view) fn status_section_sorted_indexes(
         .into()
 }
 
+#[cfg(test)]
 fn build_commit_file_projection(
     files: &[gitcomet_core::domain::CommitFileChange],
     sort: CommitFileSort,
     filter: CommitFileFilter,
 ) -> CommitFileProjection {
-    let mut counts = CommitFileKindCounts {
-        all: files.len(),
-        ..Default::default()
-    };
-    for file in files {
+    build_commit_file_projection_subset(files, sort, filter, |_| true)
+}
+
+fn build_commit_file_projection_subset(
+    files: &[gitcomet_core::domain::CommitFileChange],
+    sort: CommitFileSort,
+    filter: CommitFileFilter,
+    include: impl Fn(usize) -> bool,
+) -> CommitFileProjection {
+    let mut counts = CommitFileKindCounts::default();
+    for (ix, file) in files.iter().enumerate() {
+        if !include(ix) {
+            continue;
+        }
+        counts.all += 1;
         match file.kind {
             FileStatusKind::Untracked | FileStatusKind::Added => counts.added += 1,
             FileStatusKind::Modified | FileStatusKind::Conflicted => counts.modified += 1,
@@ -452,7 +463,7 @@ fn build_commit_file_projection(
     let mut sortable: Vec<(usize, String, String)> = files
         .iter()
         .enumerate()
-        .filter(|(_, file)| filter.matches(file.kind))
+        .filter(|(ix, file)| include(*ix) && filter.matches(file.kind))
         .map(|(source_ix, file)| {
             (
                 source_ix,
@@ -566,6 +577,19 @@ impl<K: Eq + Clone> CommitFileProjectionCache<K> {
         query: &str,
         options: gitcomet_core::text_search::TextSearchOptions,
     ) -> Arc<CommitFileProjection> {
+        self.projection_for_subset(key, files, sort, filter, (query, options), |_| true)
+    }
+
+    pub(in crate::view) fn projection_for_subset(
+        &mut self,
+        key: &K,
+        files: &[gitcomet_core::domain::CommitFileChange],
+        sort: CommitFileSort,
+        filter: CommitFileFilter,
+        search: (&str, gitcomet_core::text_search::TextSearchOptions),
+        include: impl Fn(usize) -> bool,
+    ) -> Arc<CommitFileProjection> {
+        let (query, options) = search;
         if let Some(entry) = self.cached.as_ref()
             && entry.key == *key
             && entry.query == query
@@ -574,7 +598,7 @@ impl<K: Eq + Clone> CommitFileProjectionCache<K> {
             return Arc::clone(&entry.projection);
         }
 
-        let mut projection = build_commit_file_projection(files, sort, filter);
+        let mut projection = build_commit_file_projection_subset(files, sort, filter, include);
         if let Some(matcher) = path_query_matcher(query, options) {
             projection.source_indices = projection
                 .source_indices

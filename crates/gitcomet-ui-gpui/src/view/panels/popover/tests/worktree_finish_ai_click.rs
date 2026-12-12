@@ -1,18 +1,16 @@
 use super::branch::wait_until;
-use super::worktree_finish::{open_popover, sample_run};
+use super::worktree_finish::open_popover;
 use super::*;
+use crate::test_support::git;
 use crate::view::panels::tests::status_staging::conflicted_merge;
-use crate::view::panels::tests::{app_state_with_repo, opening_repo_state};
 use crate::view::test_support::{push_test_state, redraw};
 use gitcomet_core::services::CancellationToken;
 use gitcomet_core::worktree_finish::{
-    AgentDispatchAvailability, AgentDispatcher, AgentLaunch, AgentSession, ConflictOperation,
-    InstalledAgent,
+    AgentDispatchAvailability, AgentDispatcher, AgentLaunch, AgentSession, InstalledAgent,
 };
 use gitcomet_git_gix::GixBackend;
-use gitcomet_state::model::{
-    ItemPhase, Loadable, RepoId, RunPhase, TargetHost, WorktreeFinishRunId,
-};
+use gitcomet_state::model::{FinishMode, FinishSourceRequest, ItemPhase, RunPhase};
+use gitcomet_state::msg::{Msg, WorktreeFinishMsg};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -70,44 +68,62 @@ fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agen
     cx: &mut gpui::TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let site = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let site = root.join("main");
+    std::fs::create_dir(&site).unwrap();
     conflicted_merge(&site);
-    let git = GixBackend.open(&site).unwrap();
-    let snapshot = git.finish_snapshot(&CancellationToken::new()).unwrap();
-    let head = snapshot.head.clone().unwrap();
-    let stop = snapshot.conflict_stop.clone().unwrap();
-    let ConflictOperation::Merge { source } = &stop.operation else {
-        panic!("expected a merge conflict")
-    };
-
-    let repo_id = RepoId(1);
-    let run_id = WorktreeFinishRunId(77);
-    let mut run = sample_run(
-        repo_id,
-        run_id,
-        RunPhase::Paused { current: 0 },
-        ItemPhase::PausedConflict {
-            site: site.clone(),
-            stops: 1,
-            before_head: head.clone(),
-            snapshot,
-        },
-    );
-    run.common_dir = git.common_dir().unwrap();
-    run.target.host = TargetHost::OpenTab {
-        repo_id,
-        path: site.clone(),
-    };
-    run.target.locked_head = Some(head);
-    run.sources[0].locked_head = Some(source.clone());
-    run.sources[0].conflict_stop = Some(stop);
-    run.agent_dispatch.installed = Loadable::NotLoaded;
-    let mut state = app_state_with_repo(opening_repo_state(repo_id, &site), repo_id);
-    Arc::make_mut(&mut state).worktree_finish_runs.push(run);
-
+    // Replay the conflict through Finish. Only a confirmed run owns the
+    // process-wide reservation that a real agent launch must acquire.
+    git(&site, &["merge", "--abort"]);
+    git(&site, &["config", "user.name", "Test"]);
+    git(&site, &["config", "user.email", "test@example.com"]);
+    git(&site, &["worktree", "add", "../source", "theirs"]);
     let dispatcher = Arc::new(RecordingDispatcher::default());
     let (store, events) =
         AppStore::new_test_with_agent_dispatcher(Arc::new(GixBackend), dispatcher.clone());
+    store.disable_repo_monitors_for_test();
+    store.dispatch(Msg::OpenRepo(site.clone()));
+    wait_until("the conflict repository", || {
+        store
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.open.ready().is_some() && r.common_dir.is_some())
+    });
+    let repo_id = store.snapshot().repos[0].id;
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Preview {
+        repo_id,
+        target_branch: "main".into(),
+        mode: FinishMode::MergeInto,
+        sources: vec![FinishSourceRequest::new(
+            root.join("source"),
+            "theirs".into(),
+        )],
+        running_terminal_paths: Vec::new(),
+    }));
+    wait_until("the divergent preview", || {
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .first()
+            .is_some_and(|run| run.can_confirm())
+    });
+    let preview = store.snapshot();
+    let run = &preview.worktree_finish_runs[0];
+    let run_id = run.id;
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+    wait_until("the confirmed conflict stop", || {
+        matches!(&store.snapshot().worktree_finish_runs[0].sources[0].phase,
+            ItemPhase::PausedConflict { site: paused, stops: 1, .. } if paused == &site)
+    });
+    let state = store.snapshot();
     let reader = store.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
         window.activate();
@@ -170,7 +186,10 @@ fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agen
                 if launched_site == &site && id == "test-session"
         )
     });
-    assert_eq!(*dispatcher.discovery.lock().unwrap(), [site.clone()]);
+    assert_eq!(
+        dispatcher.discovery.lock().unwrap().as_slice(),
+        std::slice::from_ref(&site)
+    );
     let chats = dispatcher.chats.lock().unwrap();
     let [(launched_site, agent, prompt)] = chats.as_slice() else {
         panic!("expected exactly one chat launch")

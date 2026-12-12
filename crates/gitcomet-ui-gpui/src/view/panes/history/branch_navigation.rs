@@ -1,6 +1,6 @@
 //! First-parent navigation over the displayed commits, independent of list rows.
 
-use crate::view::caches::HistoryVisibleIndices;
+use crate::view::caches::{HistoryBranchSteps, HistoryVisibleIndices};
 use gitcomet_core::domain::{Commit, CommitId};
 use gitcomet_core::history_index::{HistoryProjection, MISSING_PARENT};
 use gitcomet_core::services::{CancellationToken, Result};
@@ -145,6 +145,18 @@ impl IndexedBranchChildren {
             .filter(|&row| row != MISSING_PARENT)
             .map(|row| row as usize)
     }
+
+    pub(super) fn steps(
+        &self,
+        projection: &HistoryProjection,
+        id: &CommitId,
+    ) -> Option<HistoryBranchSteps> {
+        let row = projection.position(id.as_ref())?;
+        Some(HistoryBranchSteps {
+            newer: self.child(row).is_some(),
+            older: indexed_visible_parent(projection, row).is_some(),
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -184,23 +196,15 @@ fn branch_neighbor(
         .find(|&row| is_child(row))
 }
 
-pub(super) fn paged_branch_neighbor(
-    commits: &[Commit],
-    visible: &HistoryVisibleIndices,
-    visible_ix_by_commit: &FxHashMap<CommitId, usize>,
-    from: &CommitId,
-    direction: i8,
-    preferred_child: Option<&CommitId>,
-) -> Option<usize> {
-    let from_visible = *visible_ix_by_commit.get(from)?;
-    let from_raw = visible.get(from_visible)?;
-    if &commits.get(from_raw)?.id != from {
-        return None;
-    }
+fn paged_parent_lookup<'a>(
+    commits: &'a [Commit],
+    visible: &'a HistoryVisibleIndices,
+    visible_ix_by_commit: &'a FxHashMap<CommitId, usize>,
+) -> impl Fn(usize) -> Option<usize> + 'a {
     // Visible parents use the existing cache. Only build a temporary hidden-ID
     // lookup when a first-parent edge actually reaches a hidden/missing commit.
     let hidden_raw_by_commit = OnceCell::<FxHashMap<&CommitId, usize>>::new();
-    let parent = |raw: usize| {
+    move |raw: usize| {
         let id = commits.get(raw)?.parent_ids.first()?;
         visible_ix_by_commit
             .get(id)
@@ -221,7 +225,45 @@ pub(super) fn paged_branch_neighbor(
                     .get(id)
                     .copied()
             })
-    };
+    }
+}
+
+/// Reuse the navigation walk while building the page off the UI thread.
+/// A child sorted on either side of its first parent makes "newer" available.
+pub(super) fn paged_branch_steps(
+    commits: &[Commit],
+    visible: &HistoryVisibleIndices,
+    visible_ix_by_commit: &FxHashMap<CommitId, usize>,
+) -> Arc<[HistoryBranchSteps]> {
+    let parent = paged_parent_lookup(commits, visible, visible_ix_by_commit);
+    let mut steps = vec![HistoryBranchSteps::default(); visible.len()];
+    let mut hidden = FxHashMap::default();
+    for (child, raw) in visible.iter().enumerate() {
+        if let Some(older) =
+            first_visible_parent(raw, &|raw| visible.visible_ix(raw), &parent, &mut hidden)
+            && older != child
+        {
+            steps[child].older = true;
+            steps[older].newer = true;
+        }
+    }
+    steps.into()
+}
+
+pub(super) fn paged_branch_neighbor(
+    commits: &[Commit],
+    visible: &HistoryVisibleIndices,
+    visible_ix_by_commit: &FxHashMap<CommitId, usize>,
+    from: &CommitId,
+    direction: i8,
+    preferred_child: Option<&CommitId>,
+) -> Option<usize> {
+    let from_visible = *visible_ix_by_commit.get(from)?;
+    let from_raw = visible.get(from_visible)?;
+    if &commits.get(from_raw)?.id != from {
+        return None;
+    }
+    let parent = paged_parent_lookup(commits, visible, visible_ix_by_commit);
     branch_neighbor(
         from_raw,
         from_visible,
@@ -232,6 +274,16 @@ pub(super) fn paged_branch_neighbor(
         |raw| visible.visible_ix(raw),
         parent,
     )
+}
+
+fn indexed_visible_parent(projection: &HistoryProjection, visible: usize) -> Option<usize> {
+    first_visible_parent(
+        projection.raw_position(visible)?,
+        &|raw| projection.visible_position(raw),
+        &|raw| indexed_first_parent(projection, raw),
+        &mut FxHashMap::default(),
+    )
+    .filter(|&row| row != visible)
 }
 
 pub(super) fn indexed_branch_neighbor(
@@ -245,24 +297,12 @@ pub(super) fn indexed_branch_neighbor(
     if direction == 0 {
         return None;
     }
-    let mut hidden_parents = FxHashMap::default();
-    let parent_of = |raw, memo: &mut FxHashMap<usize, Option<usize>>| {
-        first_visible_parent(
-            raw,
-            &|raw| projection.visible_position(raw),
-            &|raw| indexed_first_parent(projection, raw),
-            memo,
-        )
-    };
     if direction > 0 {
-        let from_raw = projection.raw_position(from_visible)?;
-        return parent_of(from_raw, &mut hidden_parents).filter(|&row| row != from_visible);
+        return indexed_visible_parent(projection, from_visible);
     }
     if let Some(preferred) = preferred_child.and_then(|id| projection.position(id.as_ref()))
         && preferred != from_visible
-        && projection
-            .raw_position(preferred)
-            .is_some_and(|raw| parent_of(raw, &mut hidden_parents) == Some(from_visible))
+        && indexed_visible_parent(projection, preferred) == Some(from_visible)
     {
         return Some(preferred);
     }
@@ -337,6 +377,17 @@ mod tests {
             .map(|(row, raw)| (commits[raw].id.clone(), row))
             .collect();
         let preferred = preferred.map(id);
+        if direction != 0 {
+            let steps = paged_branch_steps(commits, &visible, &visible_map);
+            let can_step = visible_map.get(&id(from)).is_some_and(|&row| {
+                if direction > 0 {
+                    steps[row].older
+                } else {
+                    steps[row].newer
+                }
+            });
+            assert_eq!(can_step, expected.is_some(), "toolbar availability");
+        }
         assert_eq!(
             paged_branch_neighbor(
                 commits,
@@ -352,6 +403,16 @@ mod tests {
         let projection = projection(commits, hidden);
         let children =
             IndexedBranchChildren::build(&projection, &CancellationToken::new()).unwrap();
+        if direction != 0 {
+            let can_step = children.steps(&projection, &id(from)).is_some_and(|steps| {
+                if direction > 0 {
+                    steps.older
+                } else {
+                    steps.newer
+                }
+            });
+            assert_eq!(can_step, expected.is_some(), "indexed toolbar availability");
+        }
         assert_eq!(
             indexed_branch_neighbor(
                 &projection,

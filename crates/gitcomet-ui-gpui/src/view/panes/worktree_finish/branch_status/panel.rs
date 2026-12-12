@@ -311,6 +311,78 @@ fn toolbar(
         .border_color(theme.colors.stroke.default)
         .child(search_field(this, repo_id, cx))
         .child(chips_row(this, repo_id, measured, cx))
+        .child(lifecycle_buttons(this, repo_id, cx))
+}
+
+fn lifecycle_buttons(
+    this: &WorktreeFinishView,
+    repo_id: RepoId,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> gpui::Div {
+    use model::Lifecycle;
+    let lang = Language::current(cx);
+    let theme = this.theme;
+    let mut row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .items_center()
+        .text_size(theme.ui_text(11.5))
+        .text_color(theme.colors.foreground.secondary)
+        .child(lang.text("Unused local branches", "未簽出且未受保護的本機分支"));
+    let current = this.branch_status.as_ref().and_then(|d| d.lifecycle);
+    for (filter, id, title, detail) in [
+        (
+            Lifecycle::Contained,
+            "branch_life_contained",
+            lang.text("In base", "已併入基準"),
+            lang.text(
+                "Every commit is in the selected base. Excludes squash guesses.",
+                "所有提交都在目前基準內，排除推測的 squash。",
+            ),
+        ),
+        (
+            Lifecycle::OldTip,
+            "branch_life_old",
+            lang.text("Tip ≥30 days", "提交已滿 30 天"),
+            lang.text(
+                "Age of the tip commit, not the last checkout.",
+                "依頂端提交日期計算，無法推斷上次使用時間。",
+            ),
+        ),
+        (
+            Lifecycle::MissingUpstream,
+            "branch_life_missing",
+            lang.text("Missing tracking ref", "本機缺少追蹤參照"),
+            lang.text(
+                "Configured tracking ref absent locally. Fetch and check the remote.",
+                "已有上游設定，但本機找不到追蹤參照。請擷取並核對遠端。",
+            ),
+        ),
+    ] {
+        row = row.child(
+            components::Button::new(id, title)
+                .style(components::ButtonStyle::Outlined)
+                .selected(current == Some(filter))
+                .on_click(theme, cx, move |this, _, _, cx| {
+                    if let Some(draft) = this.branch_status.as_mut() {
+                        draft.lifecycle = (draft.lifecycle != Some(filter)).then_some(filter);
+                        draft.checked.clear();
+                        draft.confirm_open = false;
+                        draft.allow_unmerged = false;
+                        draft.row_menu = None;
+                        draft.filter = None;
+                        draft.collapsed.clear();
+                    }
+                    super::reconcile_selected_branch(this, repo_id, cx);
+                    cx.notify();
+                })
+                .debug_selector(move || id.into())
+                .gitcomet_tooltip(theme, detail.into()),
+        );
+    }
+    row
 }
 
 fn search_field(

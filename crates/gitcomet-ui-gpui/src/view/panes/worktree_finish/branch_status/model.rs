@@ -374,6 +374,60 @@ pub(in crate::view) fn unpushed(repo: &RepoState, name: &str) -> usize {
         .map_or(0, |divergence| divergence.ahead)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Lifecycle {
+    Contained,
+    OldTip,
+    MissingUpstream,
+}
+
+pub(super) fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+pub(super) fn old_tip(status: &BranchBaseStatus, now: i64) -> bool {
+    status.local_activity.as_ref().is_some_and(|activity| {
+        activity.committed_at > 0 && now.saturating_sub(activity.committed_at) >= 30 * 86400
+    })
+}
+
+pub(super) fn missing_tracking_ref(status: &BranchBaseStatus) -> Option<&str> {
+    status
+        .local_activity
+        .as_ref()?
+        .missing_tracking_ref
+        .as_deref()
+}
+
+/// Limit suggestions to local, unused, unprotected branches. In particular a
+/// linked checkout that a user *could* remove is still in use. Nothing here
+/// grants permission to delete or to treat squash similarity as containment.
+pub(super) fn lifecycle_matches(
+    state: &AppState,
+    repo: &RepoState,
+    base_ref: &str,
+    status: &BranchBaseStatus,
+    filter: Lifecycle,
+    now: i64,
+) -> bool {
+    if repo.worktrees.ready().is_none()
+        || !local_rows(repo)
+            .iter()
+            .any(|local| local.name == status.name && local.target == status.tip)
+        || holding_worktree(repo, &status.name).is_some()
+        || row_lock(state, repo, base_ref, status).is_some()
+    {
+        return false;
+    }
+    match filter {
+        Lifecycle::Contained => status.state().is_contained(),
+        Lifecycle::OldTip => old_tip(status, now),
+        Lifecycle::MissingUpstream => missing_tracking_ref(status).is_some(),
+    }
+}
+
 pub(in crate::view) fn count_by_state(
     statuses: &[BranchBaseStatus],
     state: BranchBaseState,

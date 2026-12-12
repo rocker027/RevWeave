@@ -1,4 +1,5 @@
 mod resolve_with_ai;
+mod temporary;
 
 use super::*;
 use crate::model::{
@@ -47,6 +48,7 @@ fn clean_snap(branch: &str, head: &str) -> FinishSnapshot {
         unstaged_count: 0,
         untracked_count: 0,
         untracked_paths: Vec::new(),
+        untracked_fingerprint: None,
         ignored_count: 0,
         ignored_sample: Vec::new(),
         ignored_fingerprint: Some(IgnoredFilesFingerprint::empty_verified()),
@@ -3389,7 +3391,18 @@ fn cleanup_keeps_a_temporary_target_with_an_open_terminal() {
             .is_some_and(|note| note.contains("terminal"))
     );
     assert!(path.is_dir());
-    run_git(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    let saved = temporary::read(&store, &path);
+    assert!(
+        store
+            .remove_retained_finish_target(&saved, &CancellationToken::new())
+            .is_err()
+    );
+    store.set_running_terminal_paths(Vec::new());
+    store
+        .remove_retained_finish_target(&saved, &CancellationToken::new())
+        .unwrap();
+    assert!(!path.exists());
+    assert_eq!(git_stdout(&main, &["rev-parse", &target]), saved.head());
 }
 
 #[test]
@@ -3582,6 +3595,15 @@ fn f10_active_finish_run_blocks_conflicting_mutations_and_allows_conflict_tools(
 #[test]
 fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and_independent_repo()
 {
+    exercise_finish_guard(false);
+}
+
+#[test]
+fn cross_window_finish_guard() {
+    exercise_finish_guard(true);
+}
+
+fn exercise_finish_guard(other_window: bool) {
     use gitcomet_core::services::{CheckoutRemoteBranchMode, WorktreeCheckout};
 
     let (dir, main, src) = setup_real_finish_fixture(true);
@@ -3604,7 +3626,7 @@ fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and
     run_git(&indep, &["add", "readme.txt"]);
     run_git(&indep, &["commit", "-m", "init indep"]);
 
-    let (store, _rx, run) = open_real_store_and_preview(
+    let (owner, _rx, run) = open_real_store_and_preview(
         &main,
         &src,
         FinishMode::MergeInto,
@@ -3612,6 +3634,9 @@ fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and
         false,
         Arc::new(FakeAgentDispatcher::unavailable()),
     );
+
+    let second = other_window.then(|| AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend)));
+    let store = second.as_ref().map_or(&owner, |(store, _)| store);
     let wait_repo_id = |target_path: &Path| -> RepoId {
         let canonical =
             gitcomet_core::path_utils::canonicalize_or_original(target_path.to_path_buf());
@@ -3640,12 +3665,12 @@ fn f10_third_linked_worktree_blocks_protected_ref_mutations_allows_unrelated_and
     let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
         panic!("expected AwaitingConfirm");
     };
-    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+    owner.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
         run_id: run.id,
         fingerprint,
         running_terminal_paths: Vec::new(),
     }));
-    wait_real_run(&store, |r| {
+    wait_real_run(&owner, |r| {
         matches!(r.sources[0].phase, ItemPhase::PausedConflict { .. })
     });
 
@@ -4233,6 +4258,15 @@ fn f4_skip_squash_conflict_refuses_directory_to_file_restore_over_ignored_descen
 /// `refs/remotes/*` still updates.
 #[test]
 fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree() {
+    exercise_finish_fetch(false);
+}
+
+#[test]
+fn cross_window_finish_fetch() {
+    exercise_finish_fetch(true);
+}
+
+fn exercise_finish_fetch(other_window: bool) {
     let (dir, main, src) = setup_real_finish_fixture(true);
     run_git(&main, &["branch", "release"]);
     let view = dir.path().join("view");
@@ -4270,7 +4304,7 @@ fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree
         ],
     );
 
-    let (store, _rx, run) = open_real_store_and_preview_onto(
+    let (owner, _rx, run) = open_real_store_and_preview_onto(
         &main,
         &src,
         "release",
@@ -4279,6 +4313,9 @@ fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree
         false,
         Arc::new(FakeAgentDispatcher::unavailable()),
     );
+
+    let second = other_window.then(|| AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend)));
+    let store = second.as_ref().map_or(&owner, |(store, _)| store);
     store.dispatch(Msg::OpenRepo(view.clone()));
     let canonical_view = gitcomet_core::path_utils::canonicalize_or_original(view.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -4296,12 +4333,12 @@ fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree
     let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
         panic!("expected AwaitingConfirm");
     };
-    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+    owner.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
         run_id: run.id,
         fingerprint,
         running_terminal_paths: Vec::new(),
     }));
-    wait_real_run(&store, |r| {
+    wait_real_run(&owner, |r| {
         matches!(r.sources[0].phase, ItemPhase::PausedConflict { .. })
     });
     assert!(
@@ -4322,10 +4359,10 @@ fn f10_configured_fetch_refspec_cannot_move_protected_branch_from_third_worktree
                 .map(|r| r.feedback.command_log_seq)
                 .unwrap_or_default()
         };
-        let before = seq(&store);
+        let before = seq(store);
         store.dispatch(msg);
         let deadline = Instant::now() + Duration::from_secs(15);
-        while seq(&store) == before {
+        while seq(store) == before {
             assert!(Instant::now() < deadline, "command never finished");
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -4455,8 +4492,17 @@ fn refreshed_temporary_target_keeps_ownership_and_new_ignored_files() {
         std::fs::read_to_string(temp.join("scratch.ignored")).unwrap(),
         "keep me"
     );
+    let saved = temporary::read(&store, &temp);
+    assert!(
+        store
+            .remove_retained_finish_target(&saved, &CancellationToken::new())
+            .is_err()
+    );
+    assert!(temp.join("scratch.ignored").exists());
     std::fs::remove_file(temp.join("scratch.ignored")).unwrap();
-    run_git(&main, &["worktree", "remove", temp.to_str().unwrap()]);
+    store
+        .remove_retained_finish_target(&saved, &CancellationToken::new())
+        .unwrap();
 }
 
 #[test]
@@ -4642,4 +4688,202 @@ fn rollback_uses_reviewed_head_and_returns_to_retry_decision() {
             WorktreeFinishEffect::PreflightItem { .. }
         )]
     ));
+}
+
+#[test]
+fn cross_window_finish_confirm_and_release() {
+    let (_dir, main, src) = setup_real_finish_fixture(true);
+    let open = || {
+        open_real_store_and_preview(
+            &main,
+            &src,
+            FinishMode::MergeInto,
+            false,
+            false,
+            Arc::new(FakeAgentDispatcher::unavailable()),
+        )
+    };
+    let (owner, _rx, first) = open();
+    let (other, _rx2, second) = open();
+    let id = second.origin_repo_id;
+    assert!(!other.snapshot().worktree_finish_protects_branch(id, "main"));
+    confirm_finish_preview(&owner, &first);
+    wait_real_run(&owner, |r| {
+        matches!(r.sources[0].phase, ItemPhase::PausedConflict { .. })
+    });
+    let snapshot = other.snapshot();
+    assert!(snapshot.worktree_finish_protects_branch(id, "main"));
+    assert!(snapshot.worktree_finish_owns_workdir(&src));
+    assert!(snapshot.worktree_finish_protects_worktree(id, &main.join(".")));
+    assert!(snapshot.worktree_finish_blocks_workdir_mutation(id));
+    confirm_finish_preview(&other, &second);
+    let blocked = wait_real_run(&other, |r| {
+        !r.preview_blockers.is_empty() || !r.is_initial_draft()
+    });
+    assert!(
+        blocked.is_initial_draft()
+            && blocked
+                .preview_blockers
+                .iter()
+                .any(|m| m.contains("window"))
+    );
+    owner.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::AbortRemaining {
+        run_id: first.id,
+        keep_conflict_state: true,
+    }));
+    wait_real_run(&owner, |r| !r.is_active());
+    assert!(!other.snapshot().worktree_finish_protects_branch(id, "main"));
+    assert!(!other.snapshot().worktree_finish_owns_workdir(&src));
+}
+
+#[test]
+fn cross_window_finish_control() {
+    let (_dir, main, src) = setup_real_finish_fixture(true);
+    let open = || {
+        open_real_store_and_preview(
+            &main,
+            &src,
+            FinishMode::MergeInto,
+            false,
+            false,
+            Arc::new(FakeAgentDispatcher::unavailable()),
+        )
+    };
+    let (owner, _rx, first) = open();
+    let (other, _rx2, second) = open();
+    confirm_finish_preview(&owner, &first);
+    wait_real_run(&owner, |r| {
+        matches!(r.sources[0].phase, ItemPhase::PausedConflict { .. })
+    });
+    let repo_id = second.origin_repo_id;
+    let mut state = other.snapshot().as_ref().clone();
+    let mut repos = RepositoryRuntimes::default();
+    for msg in [
+        Msg::MergeAbort { repo_id },
+        Msg::RebaseContinue { repo_id },
+        Msg::RebaseAbort { repo_id },
+    ] {
+        let before = state.repos[0].feedback.diagnostics_seq;
+        assert!(step_reduce(&mut state, &mut repos, &AtomicU64::new(42), msg).is_empty());
+        assert!(state.repos[0].feedback.diagnostics_seq > before);
+    }
+    assert!(state.git_blocks_ai_repair(repo_id, &main, Some("main")));
+    let window = owner.snapshot().finish_window_id;
+    let lease = crate::store::finish_windows::enter(window, first.id).unwrap();
+    drop(owner);
+    assert!(crate::store::finish_windows::enter(window, first.id).is_none());
+    assert!(other.snapshot().has_active_worktree_finish_run(repo_id));
+    drop(lease);
+    assert!(!other.snapshot().has_active_worktree_finish_run(repo_id));
+}
+
+#[test]
+fn cross_window_finish_queued() {
+    for fetch in [false, true] {
+        let (_dir, main, src) = setup_real_finish_fixture(true);
+        let open = || {
+            open_real_store_and_preview(
+                &main,
+                &src,
+                FinishMode::MergeInto,
+                false,
+                false,
+                Arc::new(FakeAgentDispatcher::unavailable()),
+            )
+        };
+        let (owner, _rx, first) = open();
+        let (other, _rx2, _) = open();
+        // Freeze the peer immediately after reduction, before its Git task runs.
+        let mut pending = other.snapshot().as_ref().clone();
+        if fetch {
+            pending.repos[0].pull_in_flight = 1;
+        } else {
+            pending.repos[0].local_actions_in_flight = 1;
+        }
+        other.replace_snapshot_for_test(Arc::new(pending));
+        confirm_finish_preview(&owner, &first);
+        owner
+            .barrier_for_test()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        let state = owner.snapshot();
+        let run = state.worktree_finish_runs.last().unwrap();
+        assert!(
+            run.is_initial_draft() && !run.can_confirm(),
+            "must reject pending operation, fetch={fetch}"
+        );
+    }
+}
+
+#[test]
+fn cross_window_finish_unrelated_busy() {
+    let (_dir, main, src) = setup_real_finish_fixture(true);
+    let (owner, _rx, first) = open_real_store_and_preview(
+        &main,
+        &src,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    let (_other_dir, other_main, other_src) = setup_real_finish_fixture(false);
+    let (other, _rx2, _) = open_real_store_and_preview(
+        &other_main,
+        &other_src,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    let busy = other.state.write().unwrap();
+    confirm_finish_preview(&owner, &first);
+    owner
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(8))
+        .unwrap();
+    drop(busy);
+    let snapshot = owner.snapshot();
+    let run = snapshot.worktree_finish_runs.last().unwrap();
+    assert!(!run.is_initial_draft(), "{:?}", run.preview_blockers);
+}
+
+#[test]
+fn finish_temp_confirm_never_reuses_an_existing_empty_directory() {
+    let (_dir, main, src) = setup_real_finish_fixture(false);
+    let target = format!("temp-existing-{}", uuid::Uuid::new_v4());
+    run_git(&main, &["branch", &target]);
+    let (store, _rx, run) = open_real_store_and_preview_onto(
+        &main,
+        &src,
+        &target,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    let TargetHost::Temporary { path, .. } = run.target.host else {
+        unreachable!()
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let before = git_stdout(&main, &["rev-parse", &target]);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+    let done = wait_real_run(&store, |r| {
+        matches!(r.phase, RunPhase::Paused { .. }) || !r.is_active()
+    });
+    assert!(
+        matches!(done.sources[0].phase, ItemPhase::Failed { .. }),
+        "claimed an existing directory"
+    );
+    assert!(path.is_dir());
+    assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+    assert_eq!(git_stdout(&main, &["rev-parse", &target]), before);
+    std::fs::remove_dir(&path).unwrap();
 }

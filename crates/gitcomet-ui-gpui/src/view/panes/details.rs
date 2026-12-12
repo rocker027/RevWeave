@@ -166,6 +166,7 @@ pub(in super::super) struct DetailsPaneView {
     applied_commit_suggestions: rustc_hash::FxHashMap<RepoId, (u64, Option<String>)>,
     pub(in super::super) extension_commit_items: Vec<AnyView>,
 
+    pub(in super::super) commit_split_page: Option<((RepoId, u64), usize)>,
     pub(in super::super) status_multi_selection: FxHashMap<RepoId, StatusMultiSelection>,
     pub(in super::super) status_multi_selection_last_status: FxHashMap<RepoId, (u64, u64)>,
     /// Row selection of the commit and comparison file lists.
@@ -685,6 +686,7 @@ impl DetailsPaneView {
             pending_amend_prefill: None,
             applied_commit_suggestions: rustc_hash::FxHashMap::default(),
             extension_commit_items: Vec::new(),
+            commit_split_page: None,
             status_multi_selection: FxHashMap::default(),
             status_multi_selection_last_status: FxHashMap::default(),
             file_list_selection: FxHashMap::default(),
@@ -897,6 +899,7 @@ impl DetailsPaneView {
         }
 
         self.change_tracking_view = next;
+        self.commit_split_page = None;
         self.status_section_resize = None;
         self.status_multi_selection.clear();
         cx.notify();
@@ -1425,14 +1428,30 @@ impl DetailsPaneView {
         let filter = self.file_list_filter_for(list);
         let source = self.file_source_key(repo_id, range_files_rev, None);
         let key = crate::view::rows::file_list_projection_key(repo_id.0, source, sort, filter);
+        let key = self.review_projection_key(repo_id, list, key);
+        let index = self
+            .state
+            .repos
+            .iter()
+            .find(|r| r.id == repo_id)
+            .and_then(|r| self.review_index(r));
         let controller = self.file_controller(repo_id, list);
         let mut controller = controller.borrow_mut();
         controller.sort = sort;
         controller.kind_filter = filter;
-        let (query, options) = (controller.query.clone(), controller.search_options);
-        controller
-            .projection_cache
-            .projection_for_query(&key, files, sort, filter, &query, options)
+        let (query, options, progress) = (
+            controller.query.clone(),
+            controller.search_options,
+            controller.review.filter,
+        );
+        controller.projection_cache.projection_for_subset(
+            &key,
+            files,
+            sort,
+            filter,
+            (&query, options),
+            |ix| index.as_ref().is_none_or(|i| i.includes(progress, ix)),
+        )
     }
 
     fn file_list_plan_from_projection(

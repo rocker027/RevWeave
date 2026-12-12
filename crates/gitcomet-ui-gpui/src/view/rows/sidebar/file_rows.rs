@@ -53,6 +53,7 @@ struct ChangedFileRow<'a> {
     selected: bool,
     context_menu_active: bool,
     path_alignment_group: Option<components::PathTruncationAlignmentGroup>,
+    leading: Option<AnyElement>,
     diff_stat: bool,
 }
 
@@ -188,6 +189,7 @@ impl DetailsPaneView {
             context_menu_active,
             path_alignment_group,
             diff_stat,
+            leading,
         } = row;
         crate::view::rows::changed_file_row(
             crate::view::rows::ChangedFileRow {
@@ -202,7 +204,7 @@ impl DetailsPaneView {
                 context_menu_active,
                 path_alignment_group,
                 diff_stat,
-                leading: None,
+                leading,
             },
             theme,
             ui_scale_percent,
@@ -327,6 +329,7 @@ impl DetailsPaneView {
                 let (row, tooltip) = Self::changed_file_row(
                     ChangedFileRow {
                         list: ChangedFileList::COMMIT,
+                        leading: None,
                         repo_id,
                         ix,
                         file: f,
@@ -560,6 +563,7 @@ impl DetailsPaneView {
                 let (row, tooltip) = Self::changed_file_row(
                     ChangedFileRow {
                         list: ChangedFileList::WORKTREE,
+                        leading: None,
                         repo_id,
                         ix,
                         file: f,
@@ -715,6 +719,7 @@ impl DetailsPaneView {
                 let (row, tooltip) = Self::changed_file_row(
                     ChangedFileRow {
                         list: ChangedFileList::RANGE,
+                        leading: this.review_mark(repo, source_ix, f, cx),
                         repo_id,
                         ix,
                         file: f,

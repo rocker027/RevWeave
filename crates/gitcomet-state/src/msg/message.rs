@@ -1181,6 +1181,11 @@ pub enum Msg {
         repo_id: RepoId,
         context: std::sync::Arc<gitcomet_core::domain::FastForwardContext>,
     },
+    SyncWorktree {
+        repo_id: RepoId,
+        preview: std::sync::Arc<gitcomet_core::worktree_sync::WorktreeSyncPreview>,
+        strategy: gitcomet_core::worktree_sync::WorktreeSyncStrategy,
+    },
     MergeRef {
         repo_id: RepoId,
         reference: String,
@@ -1525,6 +1530,13 @@ pub enum Msg {
     PopStash {
         repo_id: RepoId,
         index: usize,
+    },
+    /// Recovery panel actions must still refer to the displayed operation.
+    RecoverGitOperation {
+        repo_id: RepoId,
+        lifetime: u64,
+        direction: crate::model::GitUndoDirection,
+        entry_id: u64,
     },
     /// Undoes the newest recorded ref-moving operation of this run (commit,
     /// branch creation or deletion, soft reset).

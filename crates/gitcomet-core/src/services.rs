@@ -1197,6 +1197,17 @@ pub trait GitRepository: Send + Sync {
         )))
     }
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>>;
+    /// Read checkpoint refs on demand, independently of normal graph visibility.
+    fn agent_checkpoints(
+        &self,
+        _limit: usize,
+        _cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::domain::AgentCheckpoint>> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "agent checkpoints are unavailable for this backend",
+        )))
+    }
+
     fn current_branch(&self, cancellation: &CancellationToken) -> Result<String>;
 
     fn head_commit_id(&self) -> Result<Option<CommitId>> {
@@ -2317,6 +2328,21 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    fn preview_worktree_sync(
+        &self,
+        _base: crate::worktree_sync::WorktreeSyncBase,
+    ) -> Result<crate::worktree_sync::WorktreeSyncPreview> {
+        Err(Error::new(ErrorKind::Unsupported("worktree sync")))
+    }
+
+    fn sync_worktree(
+        &self,
+        _preview: &crate::worktree_sync::WorktreeSyncPreview,
+        _strategy: crate::worktree_sync::WorktreeSyncStrategy,
+    ) -> Result<crate::worktree_sync::WorktreeSyncOutcome> {
+        Err(Error::new(ErrorKind::Unsupported("worktree sync")))
+    }
+
     /// Tip-commit author/date/summary for every local and remote-tracking ref,
     /// as `(short refname, metadata)` pairs. Purely decorative — callers render
     /// name-only rows when this is unavailable, so backends may leave it
@@ -2492,6 +2518,20 @@ pub trait GitRepository: Send + Sync {
     ) -> Result<CommandOutput> {
         Err(Error::new(ErrorKind::Unsupported(
             "checked worktree removal is not implemented for this backend",
+        )))
+    }
+
+    /// The same non-forced removal, with no ignored files permitted. Run the
+    /// occupancy and registration check after the last potentially slow Git read.
+    fn remove_finish_target_checked(
+        &self,
+        _path: &Path,
+        _expected_head: &CommitId,
+        _expected_branch: &str,
+        _check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "guarded Finish target removal is not implemented for this backend",
         )))
     }
 

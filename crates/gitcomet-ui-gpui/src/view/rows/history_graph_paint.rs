@@ -204,6 +204,7 @@ pub(super) fn paint_history_graph(
     // uncommitted-changes row it leads up to is shown.
     draw_reserved: bool,
     is_stash_node: bool,
+    head_ring: Option<super::history_node::HeadRing>,
     // The lane the selected commit sits on. Every colour the graph draws goes
     // through `lane`, so that one lane stays saturated along its whole run and
     // every other lane recedes along its whole run -- a property of the lane, not
@@ -449,6 +450,12 @@ pub(super) fn paint_history_graph(
             selection,
             window,
         );
+        let node_bounds = if let Some(ring) = head_ring {
+            ring.paint(theme, window);
+            ring.inner
+        } else {
+            node_bounds
+        };
         if is_stash_node {
             paint_icon_node(
                 ui_scale::UiScale::from_window(window).with_appearance(theme.metrics),

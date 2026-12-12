@@ -91,6 +91,19 @@ pub struct GitUndoJournal {
 }
 
 impl GitUndoJournal {
+    /// Entries in execution order. Only the first is eligible for an action.
+    /// The id distinguishes consecutive operations with the same label.
+    pub fn entries(
+        &self,
+        direction: GitUndoDirection,
+    ) -> impl Iterator<Item = (u64, &GitUndoEntry)> {
+        let stack = match direction {
+            GitUndoDirection::Undo => &self.undo,
+            GitUndoDirection::Redo => &self.redo,
+        };
+        stack.iter().rev().map(|(id, entry)| (*id, entry))
+    }
+
     pub fn next_undo(&self) -> Option<&GitUndoEntry> {
         self.undo.last().map(|(_, entry)| entry)
     }

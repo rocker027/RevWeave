@@ -140,12 +140,12 @@ fn worktree_branch_badge_shows_full_tooltip_when_truncated(cx: &mut gpui::TestAp
         }],
     );
 
-    let section_ix = wait_for_debug_index(cx, &view, "worktrees_section", 64);
+    // The full sidebar starts expanded. A click on the header would hide the row.
+    wait_for_debug_index(cx, &view, "worktrees_section", 64);
     // The fixture backend reports unsupported loads as errors, which stay
-    // on screen over the sidebar this clicks.
+    // on screen over the label this test hovers.
     cx.update(|_window, app| crate::view::test_support::dismiss_error_toasts(&view, app));
     sync_view_for_tests(cx, &view);
-    click_debug_selector(cx, debug_selector("worktrees_section", section_ix), 1);
 
     let label_ix = wait_for_debug_index(cx, &view, "worktree_branch_badge_label", 128);
     let label_bounds = cx
@@ -203,12 +203,12 @@ fn worktree_branch_and_path_stay_within_one_sidebar_row(cx: &mut gpui::TestAppCo
         }],
     );
 
-    let section_ix = wait_for_debug_index(cx, &view, "worktrees_section", 64);
+    // The full sidebar starts expanded. A click on the header would hide the row.
+    wait_for_debug_index(cx, &view, "worktrees_section", 64);
     // The fixture backend reports unsupported loads as errors, which stay
-    // on screen over the sidebar this clicks.
+    // on screen over the label this test hovers.
     cx.update(|_window, app| crate::view::test_support::dismiss_error_toasts(&view, app));
     sync_view_for_tests(cx, &view);
-    click_debug_selector(cx, debug_selector("worktrees_section", section_ix), 1);
 
     let row_ix = wait_for_debug_index(cx, &view, "worktree_branch_badge", 128);
     let row_selector = Box::leak(format!("worktree_row_{}_{}", repo_id.0, row_ix).into_boxed_str());
@@ -554,7 +554,7 @@ fn worktree_badge_moves_when_worktree_branch_renames(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn worktree_branch_badge_hidden_for_detached_worktree_item(cx: &mut gpui::TestAppContext) {
+fn worktree_branch_badge_identifies_a_detached_worktree_item(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(SubmoduleTestBackend::default()));
     let store_for_test = store.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -583,8 +583,8 @@ fn worktree_branch_badge_hidden_for_detached_worktree_item(cx: &mut gpui::TestAp
         }],
     );
 
-    let section_ix = wait_for_debug_index(cx, &view, "worktrees_section", 64);
-    click_debug_selector(cx, debug_selector("worktrees_section", section_ix), 1);
+    // The full sidebar starts expanded. A click on the header would hide the row.
+    wait_for_debug_index(cx, &view, "worktrees_section", 64);
 
     let label_ix = wait_for_debug_index(cx, &view, "worktree_path_label", 128);
     assert!(

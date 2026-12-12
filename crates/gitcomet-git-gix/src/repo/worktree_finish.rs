@@ -172,6 +172,23 @@ impl GixRepo {
         )?);
         cancellation.check_cancelled()?;
 
+        let untracked_fingerprint = if matches!(
+            conflict_stop.as_ref().map(|stop| &stop.operation),
+            Some(
+                ConflictOperation::Rebase { .. }
+                    | ConflictOperation::CherryPick { .. }
+                    | ConflictOperation::Revert { .. }
+            )
+        ) {
+            Some(compute_ignored_fingerprint(
+                workdir,
+                &status_summary.untracked_paths,
+                status_summary.untracked_paths.len() != status_summary.untracked_count,
+                cancellation,
+            )?)
+        } else {
+            None
+        };
         let dirty_entries = build_dirty_entries(
             workdir,
             &status_summary.raw_dirty_entries,
@@ -202,6 +219,7 @@ impl GixRepo {
             unstaged_count: status_summary.unstaged_count,
             untracked_count: status_summary.untracked_count,
             untracked_paths: status_summary.untracked_paths,
+            untracked_fingerprint,
             ignored_count: status_summary.ignored_count,
             ignored_sample: status_summary.ignored_sample,
             ignored_fingerprint,
@@ -553,6 +571,23 @@ impl GixRepo {
         expected_branch: &str,
         expected_ignored: Option<&IgnoredFilesFingerprint>,
     ) -> Result<CommandOutput> {
+        self.remove_worktree_guarded(
+            path,
+            expected_head,
+            expected_branch,
+            expected_ignored,
+            &|| Ok(()),
+        )
+    }
+
+    pub(super) fn remove_worktree_guarded(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: Option<&IgnoredFilesFingerprint>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
         validate_hex_commit_id(expected_head)?;
         let target_repo = crate::GixBackend.open(path)?;
         if target_repo.common_dir().map(canonicalize_or_original)
@@ -632,6 +667,7 @@ impl GixRepo {
                 child.path.display()
             ))));
         }
+        check()?;
         // Never passes `--force` and never deletes the branch ref.
         self.remove_worktree_with_output_impl(path)
     }
@@ -845,7 +881,7 @@ impl GixRepo {
         self.refuse_untracked_restore_paths("Merge", &paths)
     }
 
-    fn range_is_linear(
+    pub(super) fn range_is_linear(
         &self,
         target: &CommitId,
         source: &CommitId,
@@ -1079,6 +1115,54 @@ impl GixRepo {
         parse_porcelain_v2_status(&bytes)
     }
 
+    /// Sync only snapshots edits it might autostash. Ignored trees can be very
+    /// large; exact destination collision checks belong to the requested write.
+    pub(super) fn worktree_sync_changes(
+        &self,
+        token: &CancellationToken,
+    ) -> Result<super::worktree_sync::SyncChanges> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-branch",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]);
+        let bytes = run_git_capture_bytes_cancellable(cmd, "git status for worktree sync", token)?;
+        let status = parse_porcelain_v2_status(&bytes)?;
+        let state = crate::refs::operation_state(&self.repo())?;
+        let operation = classify_operation(
+            self.sequencer_state_impl()?,
+            state == Some(gix::state::InProgress::Merge),
+            state == Some(gix::state::InProgress::Bisect),
+            !status.unmerged.is_empty(),
+        );
+        let tracked =
+            status.staged_count > 0 || status.unstaged_count > 0 || !status.unmerged.is_empty();
+        let verified = build_dirty_entries(
+            &self.spec.workdir,
+            &status.raw_dirty_entries,
+            status.dirty_entries_truncated,
+            token,
+        )?;
+        let fingerprint = verified.map(|entries| {
+            let mut fingerprint = DefaultHasher::new();
+            bytes.hash(&mut fingerprint);
+            entries.hash(&mut fingerprint);
+            format!("{:016x}", fingerprint.finish())
+        });
+        Ok(super::worktree_sync::SyncChanges {
+            tracked,
+            dirty: tracked || status.untracked_count > 0,
+            operation,
+            fingerprint,
+        })
+    }
+
     fn has_initialized_submodules_impl(&self, cancellation: &CancellationToken) -> Result<bool> {
         if !self.spec.workdir.join(".gitmodules").is_file() {
             return Ok(false);
@@ -1171,6 +1255,12 @@ fn finish_conflict_stop(
         Some(CommitId(oid.to_string().into()))
     }
     let operation = match operation {
+        FinishOperation::Other(SequencerState::CherryPick) => ConflictOperation::CherryPick {
+            source: read_oid(&git_dir.join("CHERRY_PICK_HEAD"))?,
+        },
+        FinishOperation::Other(SequencerState::Revert) => ConflictOperation::Revert {
+            source: read_oid(&git_dir.join("REVERT_HEAD"))?,
+        },
         FinishOperation::Merge => ConflictOperation::Merge {
             source: read_oid(&git_dir.join("MERGE_HEAD"))?,
         },

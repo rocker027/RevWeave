@@ -935,8 +935,16 @@ impl GitCometView {
         cx.subscribe(
             &main_pane.read(cx).worktree_finish.clone(),
             |this, _, _: &panes::worktree_finish::VisibilityChanged, cx| {
+                this.pending_finish_file = None;
                 this.sync_extension_navigation(cx);
                 cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &main_pane.read(cx).worktree_finish.clone(),
+            |this, _, file: &panes::worktree_finish::conflict_file::ConflictFile, cx| {
+                this.open_finish_file(file.clone(), cx)
             },
         )
         .detach();
@@ -1290,6 +1298,11 @@ impl GitCometView {
         let mut view = Self {
             state: Arc::clone(&initial_state),
             window_handle: window.window_handle(),
+            worktree_switch_task: None,
+            worktree_action: None,
+            worktree_sync_handoff: None,
+            pending_finish_file: None,
+            worktree_page_repo: None,
             ui_model,
             store,
             _poller: poller,
@@ -1497,6 +1510,9 @@ impl GitCometView {
         view.schedule_large_file_tools_after_initial_frame(window, cx);
 
         view.sync_workspace_and_registry(cx);
+        if view.active_repo_id().is_some() {
+            view.sync_extension_navigation(cx);
+        }
         if view.is_home_screen_active() {
             let focus = view.home.read(cx).search_focus_handle(cx);
             window.focus(&focus, cx);
@@ -2567,6 +2583,7 @@ impl GitCometView {
         }
         let scope = match self.main_slot() {
             MainSlot::Document | MainSlot::History => return Some(self.diff_renderer.clone()),
+            MainSlot::Worktrees => return None,
             MainSlot::Overlay(_) => &self.canvas_overlay_focus,
             MainSlot::View(_) => &self.repository_view_focus,
         };
@@ -2658,7 +2675,7 @@ impl GitCometView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        if self.documents_active {
+        if matches!(self.main_slot(), MainSlot::Document | MainSlot::Worktrees) {
             return false;
         }
         self.diff_renderer.update(cx, |pane, cx| {
@@ -2815,6 +2832,22 @@ impl GitCometView {
             MainSlot::Overlay(_) => {
                 if !forward {
                     self.hide_active_canvas_overlay(cx);
+                }
+                return;
+            }
+            MainSlot::Worktrees => {
+                if !forward {
+                    let handle = self.window_handle;
+                    let view = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = view.update(cx, |root, cx| {
+                                if root.main_slot() == MainSlot::Worktrees {
+                                    root.leave_worktree_page(window, cx);
+                                }
+                            });
+                        });
+                    });
                 }
                 return;
             }

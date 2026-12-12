@@ -355,6 +355,7 @@ mod bare_mode;
 mod canvas_overlays;
 mod commit_box_items;
 mod commit_profile_menu;
+mod commit_split;
 mod extension_signals;
 mod extension_view_panels;
 mod extension_views;
@@ -375,6 +376,8 @@ mod sidebar_focus;
 mod sidebar_header;
 mod sidebar_layout;
 mod window_lifecycle;
+mod worktree_finish_conflict_navigation;
+mod worktree_workspace;
 
 mod large_file_tools_home;
 mod large_file_tools_probe;

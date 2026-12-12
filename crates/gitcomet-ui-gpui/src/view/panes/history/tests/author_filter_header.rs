@@ -158,6 +158,16 @@ fn assert_responsive_author_filter(cx: &mut gpui::TestAppContext, language: Lang
             .is_none()
     );
     let toolbar = cx.debug_bounds("history_filter_toolbar").unwrap();
+    let find = cx.debug_bounds("history_open_find").expect("graph search");
+    cx.simulate_click(find.center(), gpui::Modifiers::default());
+    wait_until(cx, "search below the narrow author toolbar", |cx| {
+        cx.debug_bounds("history_find")
+            .is_some_and(|find| find.top() >= toolbar.bottom())
+    });
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, "search closed", |cx| {
+        cx.debug_bounds("history_find").is_none()
+    });
     let message = cx.debug_bounds("history_message_header_cell").unwrap();
     let narrow_chip = cx.debug_bounds("history_author_filter_header").unwrap();
     let chip_container = cx

@@ -902,7 +902,8 @@ fn command_may_change_large_file_support(command: &RepoCommandKind) -> bool {
             }
         }
         // New commits or checked-out files can bring other `.gitattributes`.
-        RepoCommandKind::Pull { .. }
+        RepoCommandKind::SyncWorktree(_)
+        | RepoCommandKind::Pull { .. }
         | RepoCommandKind::PullBranch { .. }
         | RepoCommandKind::RetryFastForward { .. }
             | RepoCommandKind::MergeRef { .. }
@@ -975,6 +976,7 @@ fn tracks_local_actions_in_flight(command: &RepoCommandKind) -> bool {
     matches!(
         command,
         RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::SyncWorktree(_)
             | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::Reset { .. }
@@ -1022,6 +1024,7 @@ pub(super) fn command_touches_sequencer_state(command: &RepoCommandKind) -> bool
     matches!(
         command,
         RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::SyncWorktree(_)
             | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::SquashCommits { .. }
@@ -1048,6 +1051,7 @@ fn command_clears_pending_force_push_lease(
         RepoCommandKind::Pull { .. }
             | RepoCommandKind::PullBranch { .. }
             | RepoCommandKind::RetryFastForward { .. }
+            | RepoCommandKind::SyncWorktree(_)
             | RepoCommandKind::MergeRef { .. }
             | RepoCommandKind::SquashRef { .. }
             | RepoCommandKind::PushWithTags { .. }
@@ -1347,12 +1351,21 @@ pub(super) fn repo_command_finished(
             push_command_log(inputs, repo_state, true, &command, &output, None, false);
         }
         Err(e) => {
+            let output = match (&command, e.kind()) {
+                (RepoCommandKind::SyncWorktree(_), ErrorKind::Git(failure)) => CommandOutput {
+                    command: failure.command().to_owned(),
+                    stdout: String::from_utf8_lossy(failure.stdout()).into_owned(),
+                    stderr: String::from_utf8_lossy(failure.stderr()).into_owned(),
+                    exit_code: failure.exit_code(),
+                },
+                _ => CommandOutput::default(),
+            };
             push_command_log(
                 inputs,
                 repo_state,
                 false,
                 &command,
-                &CommandOutput::default(),
+                &output,
                 Some(&e),
                 handled_by_prompt,
             );

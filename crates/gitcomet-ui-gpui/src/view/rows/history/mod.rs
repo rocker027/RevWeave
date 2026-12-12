@@ -245,12 +245,14 @@ impl HistoryView {
                             list_ix,
                             graph_start,
                         );
-                    let selected = matches!(
+                    let primary = matches!(
                         &primary_selection,
                         Some(super::HistoryPrimarySelection::Commit(commit_id))
                             if commit_id == &commit.id
-                    ) || repo.history_state.multi_selection.is_multi()
-                        && repo.history_state.selection_contains(&commit.id);
+                    );
+                    let selected = primary
+                        || repo.history_state.multi_selection.is_multi()
+                            && repo.history_state.selection_contains(&commit.id);
                     let selected_branch = this.selected_branch_for_history_row(repo.id, selected);
                     let is_stash_node = base_row_vm.is_stash
                         || stash_ids
@@ -342,9 +344,12 @@ impl HistoryView {
                         base_row_vm.summary.clone(),
                         when,
                         short_sha,
-                        selected,
-                        base_row_vm.is_head,
-                        is_stash_node,
+                        history_canvas::CommitNodeState {
+                            primary,
+                            selected,
+                            is_head: base_row_vm.is_head,
+                            is_stash_node,
+                        },
                         find_dimmed,
                         find_highlights,
                         this.active_context_menu_invoker.as_ref(),
@@ -585,17 +590,14 @@ fn history_table_row(
     // Colour index of the lane the selection sits on; every other lane washes
     // out. A property of the lane, not of this row.
     selected_lane: Option<super::history_graph_paint::SelectedLane>,
-    // Branch this commit belongs to, shown as a faded badge while the row is
-    // hovered. Inherited down the lane, so unlabelled commits have one too.
+    // Lane inherited from a ref, shown as a hint on hover or primary selection.
     lane_branch_name: Option<SharedString>,
     author: HistoryAuthorVm,
     author_run_interior: bool,
     summary: HistoryTextVm,
     when: HistoryTextVm,
     short_sha: HistoryTextVm,
-    selected: bool,
-    is_head: bool,
-    is_stash_node: bool,
+    node: history_canvas::CommitNodeState,
     // A known miss while the find bar has a query.
     find_dimmed: bool,
     find_highlights: Option<crate::view::panes::history::find::HistoryFindHighlights>,
@@ -615,9 +617,9 @@ fn history_table_row(
         history_canvas::history_row_menu_is_open(active, repo_id, commit.id.as_ref())
     });
     let row_state = controls::InteractionState::default()
-        .selected(selected, theme.colors.accent.subtle_background)
+        .selected(node.selected, theme.colors.accent.subtle_background)
         .open(context_menu_active);
-    let row_style = controls::InteractionStyle::new(theme).resting_background(if is_head {
+    let row_style = controls::InteractionStyle::new(theme).resting_background(if node.is_head {
         with_alpha(theme.colors.accent.foreground, 0.06)
     } else {
         gpui::rgba(0x00000000)
@@ -647,8 +649,7 @@ fn history_table_row(
         show_sha,
         show_graph_color_marker,
         graph_fade_opacity,
-        is_stash_node,
-        selected,
+        node,
         connect_from_top_col,
         draw_reserved,
         graph_rows,
@@ -780,7 +781,7 @@ fn history_table_row(
             }),
         );
 
-    if is_head {
+    if node.is_head {
         row = row.child(
             div()
                 .absolute()

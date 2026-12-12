@@ -296,6 +296,7 @@ pub(crate) mod history_mode;
 mod history_refs_hover;
 mod home;
 pub(crate) mod hosted;
+mod incremental_review;
 mod large_file_card;
 #[cfg(any(test, target_os = "linux", target_os = "freebsd"))]
 mod linux_desktop_integration;
@@ -339,6 +340,8 @@ mod state_apply;
 mod status_actions;
 mod status_position_cache;
 mod text_geometry;
+mod worktree_actions;
+mod worktree_sync;
 pub(in crate::view) use gitcomet_text::tab_width;
 mod terminal_panel;
 mod terminal_preferences;

@@ -323,6 +323,68 @@ impl GixRepo {
         Ok(metadata)
     }
 
+    pub(super) fn agent_checkpoints_impl(
+        &self,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::domain::AgentCheckpoint>> {
+        use gitcomet_core::domain::{AgentCheckpoint, CommitId};
+        use std::time::{Duration, SystemTime};
+        const PREFIXES: [&str; 4] = [
+            "refs/claude/",
+            "refs/codex-backups/",
+            "refs/orca/checkpoints/",
+            "refs/t3/checkpoints/",
+        ];
+        cancellation.check_cancelled()?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut cmd = self.git_workdir_cmd();
+        cmd.args(["for-each-ref","--sort=refname","--sort=-committerdate",
+            "--format=%(objecttype)%00%(objectname)%00%(refname)%00%(committerdate:unix)%00%(contents:subject)"])
+            .arg(format!("--count={limit}")).arg("--").args(PREFIXES);
+        let output = crate::util::run_git_capture_cancellable(
+            cmd,
+            "git for-each-ref (agent checkpoints)",
+            cancellation,
+        )?;
+        let mut rows = Vec::new();
+        for row in output.lines() {
+            let mut fields = row.splitn(5, '\0');
+            let (Some("commit"), Some(id), Some(name), Some(stamp), Some(subject)) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                continue;
+            };
+            if !PREFIXES.iter().any(|p| name.starts_with(p))
+                || !matches!(id.len(), 40 | 64)
+                || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let time = stamp
+                .parse::<u64>()
+                .ok()
+                .and_then(|s| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)));
+            rows.push(AgentCheckpoint {
+                reference: name.to_owned(),
+                commit: CommitId(id.into()),
+                time,
+                subject: subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect(),
+            });
+        }
+        Ok(rows)
+    }
+
     fn list_ref_metadata_uncached(&self) -> Result<Vec<(String, RefMetadata)>> {
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("for-each-ref")

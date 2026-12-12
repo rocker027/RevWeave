@@ -36,6 +36,14 @@ pub struct BranchUniqueCommits {
     pub commits: Vec<crate::domain::Commit>,
 }
 
+/// Local ref data observed in the same measurement. A missing tracking ref
+/// does not prove that the remote branch was deleted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalBranchActivity {
+    pub committed_at: i64,
+    pub missing_tracking_ref: Option<String>,
+}
+
 /// A local branch measured against the base commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BranchBaseStatus {
@@ -49,6 +57,8 @@ pub struct BranchBaseStatus {
     /// Merging the branch into the base would leave the base tree unchanged.
     /// Only measured for diverged branches; it is an inference, not ancestry.
     pub likely_squashed: bool,
+    /// None for remote-only rows, stale tips or unavailable local data.
+    pub local_activity: Option<LocalBranchActivity>,
 }
 
 /// The relation shown to the user, in display order.
@@ -109,6 +119,7 @@ mod tests {
             ahead,
             behind,
             likely_squashed,
+            local_activity: None,
         }
     }
 

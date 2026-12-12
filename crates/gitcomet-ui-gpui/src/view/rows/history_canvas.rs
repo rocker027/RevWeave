@@ -31,7 +31,6 @@ const HISTORY_BRANCH_CHIP_TEXT_ICON_GAP_PX: f32 = 3.0;
 const HISTORY_BRANCH_CHIP_ICON_GAP_PX: f32 = 2.0;
 const HISTORY_REF_CONNECTOR_DOT_PX: f32 = 1.5;
 const HISTORY_REF_CONNECTOR_PITCH_PX: f32 = 4.0;
-const COMPARISON_MARK_CHIP_TEXT: &str = "Compare base";
 const COMPARISON_MARK_CHIP_ICON: &str = "icons/git_compare.svg";
 const HISTORY_BRANCH_CHIP_MENU_PREFIX: &str = "history_branch_chip_menu_";
 // The chip never takes more than half the message cell from the subject: the
@@ -1006,12 +1005,13 @@ fn paint_comparison_mark_chip(
     cx: &mut App,
 ) -> Option<Bounds<Pixels>> {
     let color = theme.colors.accent.foreground;
+    let label = crate::localization::text(cx, "Compare base", "比較基準");
     let text = shape_truncated_line_cached(
         window,
         base_style,
         style.font_size,
-        &SharedString::new_static(COMPARISON_MARK_CHIP_TEXT),
-        fx_hash_str(COMPARISON_MARK_CHIP_TEXT),
+        &SharedString::new_static(label),
+        fx_hash_str(label),
         Pixels::MAX,
         color,
         None,
@@ -1037,12 +1037,17 @@ fn paint_comparison_mark_chip(
     Some(chip)
 }
 
-fn comparison_mark_tooltip(label: &str) -> SharedString {
-    format!(
-        "{label} is marked for comparison. Right-click another commit, branch or tag \
-         and choose \"{}\".",
-        crate::view::panels::compare_with_mark_label(label)
-    )
+fn comparison_mark_tooltip(label: &str, cx: &App) -> SharedString {
+    use crate::localization::Language;
+    match Language::current(cx) {
+        Language::English => format!(
+            "{label} is the comparison base. Select another commit and choose Compare (Shift+M).\nFor branches or tags, right-click and choose \"{}\".",
+            crate::view::panels::compare_with_mark_label(label),
+        ),
+        Language::TraditionalChinese => {
+            format!("已將 {label} 設為比較基準。選取另一筆提交後，按「比較」（Shift+M）。\n也可以在分支或標籤上按右鍵，選「與 {label} 比較」。")
+        }
+    }
     .into()
 }
 
@@ -1986,6 +1991,40 @@ fn paint_history_ref_connector(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CommitNodeState {
+    pub primary: bool,
+    pub selected: bool,
+    pub is_head: bool,
+    pub is_stash_node: bool,
+}
+
+impl CommitNodeState {
+    /// A branch hint describes a path. Real branch and tag chips always win
+    /// the ref cell, and inline messages never shift as selection moves.
+    fn lane_hint_color(
+        self,
+        mode: HistoryBranchNamesMode,
+        has_refs: bool,
+        hovered: bool,
+        theme: AppTheme,
+        visual: HistoryRowVisual,
+    ) -> Option<gpui::Rgba> {
+        if mode != HistoryBranchNamesMode::SeparateColumn || has_refs {
+            return None;
+        }
+        if self.primary {
+            Some(readable_chip_foreground(
+                theme,
+                visual.background,
+                visual.lane,
+            ))
+        } else {
+            hovered.then(|| with_alpha(visual.lane, HISTORY_BRANCH_BADGE_ALPHA))
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn history_commit_row_canvas(
     theme: AppTheme,
@@ -2005,8 +2044,7 @@ pub(super) fn history_commit_row_canvas(
     show_sha: bool,
     show_graph_color_marker: bool,
     graph_fade_opacity: f32,
-    is_stash_node: bool,
-    selected: bool,
+    node: CommitNodeState,
     connect_from_top_col: Option<usize>,
     draw_reserved: bool,
     graph_rows: Arc<[history_graph::GraphRow]>,
@@ -2041,6 +2079,12 @@ pub(super) fn history_commit_row_canvas(
     // The commit, on a row with a mark that opens a menu.
     mark_commit: Option<gitcomet_core::domain::Commit>,
 ) -> AnyElement {
+    let CommitNodeState {
+        selected,
+        is_head,
+        is_stash_node,
+        ..
+    } = node;
     let interaction = row_paint.clone();
     let prepaint_interaction = row_paint.clone();
     super::canvas::keyed_canvas_with_id(
@@ -2190,9 +2234,13 @@ pub(super) fn history_commit_row_canvas(
                     scale,
                 )
             });
+            let head_ring = graph_node.filter(|_| is_head).map(|node| {
+                super::history_node::HeadRing::new(node, graph_bounds, scale, window.scale_factor())
+            });
             // Compact marks retain the full author tooltip target.
             let author_hover_bounds = graph_node.map(|node| {
-                let diameter = super::history_node::author_diameter(scale, 1.0);
+                let diameter = super::history_node::author_diameter(scale, 1.0)
+                    .max(head_ring.map_or(px(0.), |ring| ring.outer.size.width));
                 Bounds::new(
                     point(
                         node.center().x - diameter * 0.5,
@@ -2517,18 +2565,16 @@ pub(super) fn history_commit_row_canvas(
             };
 
             let branch_ref_count = branch_chips.len();
-            // While the row is hovered, name the branch it belongs to in the ref
-            // column. Only for rows that carry no ref of their own: those
-            // already say which branch they are, and a badge would collide with
-            // their chips. This is the gap the feature fills -- the ref column
-            // is empty on the great majority of rows.
-            if branch_names == HistoryBranchNamesMode::SeparateColumn
-                && tag_names.is_empty()
-                && branch_ref_count == 0
-                && hitbox.is_hovered(window)
-                && let Some(name) = lane_branch_name.as_ref()
+            if let Some(name) = lane_branch_name.as_ref()
                 && !name.is_empty()
                 && branch_content_bounds.size.width >= scaled_px(HISTORY_BRANCH_BADGE_MIN_W_PX)
+                && let Some(ink) = node.lane_hint_color(
+                    branch_names,
+                    !tag_names.is_empty() || branch_ref_count > 0,
+                    hitbox.is_hovered(window),
+                    theme,
+                    row_visual,
+                )
             {
                 let shaped = shape_truncated_line_cached_from(
                     window,
@@ -2537,7 +2583,7 @@ pub(super) fn history_commit_row_canvas(
                     name,
                     fx_hash_str(name.as_ref()),
                     branch_content_bounds.size.width,
-                    with_alpha(node_color, HISTORY_BRANCH_BADGE_ALPHA),
+                    ink,
                     None,
                     // Keeps the leaf of `origin/feature/long-name` readable.
                     LineCut::Start,
@@ -2607,7 +2653,7 @@ pub(super) fn history_commit_row_canvas(
                 if let Some(connector) = history_ref_connector_bounds(
                     branch_names,
                     refs.bounds,
-                    node,
+                    head_ring.map_or(node, |ring| ring.outer),
                     scaled_px(4.0),
                     stroke,
                 ) {
@@ -2643,6 +2689,7 @@ pub(super) fn history_commit_row_canvas(
                                 connect_from_top_col,
                                 draw_reserved,
                                 is_stash_node,
+                                head_ring,
                                 selected_lane,
                                 row_visual,
                                 &author,
@@ -3046,15 +3093,29 @@ pub(super) fn history_commit_row_canvas(
                                     .map(crate::view::commit_signature::signature_tooltip),
                                 Some(HistoryRowHoverArea::ComparisonMark) => comparison_mark_hover
                                     .as_ref()
-                                    .map(|(_, label)| comparison_mark_tooltip(label)),
+                                    .map(|(_, label)| comparison_mark_tooltip(label, cx)),
                                 Some(HistoryRowHoverArea::Date) => {
                                     Some(this.full_commit_time_text(commit_time))
                                 }
                                 Some(HistoryRowHoverArea::Author) => {
-                                    Some(if hover_author.trim().is_empty() {
-                                        "Unknown author".into()
+                                    let author = if hover_author.trim().is_empty() {
+                                        SharedString::new_static(crate::localization::text(
+                                            cx,
+                                            "Unknown author",
+                                            "未知作者",
+                                        ))
                                     } else {
                                         hover_author.clone()
+                                    };
+                                    Some(if is_head {
+                                        let hint = crate::localization::text(
+                                            cx,
+                                            "Current commit",
+                                            "目前工作樹的提交",
+                                        );
+                                        format!("HEAD · {hint}\n{author}").into()
+                                    } else {
+                                        author
                                     })
                                 }
                                 None => None,

@@ -295,6 +295,14 @@ impl PopoverHost {
                 fingerprint::notify_fingerprint(&this.state, popover, this.store.binding);
             if next_fingerprint != this.notify_fingerprint {
                 this.notify_fingerprint = next_fingerprint;
+                if matches!(
+                    popover,
+                    PopoverKind::RepoPicker {
+                        scope: RepoPickerScope::All
+                    }
+                ) {
+                    repo_picker::refresh_filtered_selection(this, cx);
+                }
                 cx.notify();
             }
         });
@@ -954,6 +962,7 @@ impl PopoverHost {
             extension_ref_menu: crate::view::extension_host::ref_menu_entries(cx),
             cached_collapsed_picker_sections: std::collections::BTreeSet::new(),
             repo_picker_sort: repo_picker::RepoPickerSort::default(),
+            repo_picker_status_filter: repo_picker::StatusFilter::All,
             repo_picker_sort_menu_open: false,
             picker_row_menu: None,
             picker_row_menu_scroll: ScrollHandle::new(),
@@ -2190,6 +2199,7 @@ impl PopoverHost {
                 PopoverKind::RepoPicker { .. } => {
                     let ui_session = session::load();
                     self.repo_picker_sort = repo_picker::sort_from_session(&ui_session);
+                    self.repo_picker_status_filter = repo_picker::StatusFilter::All;
                     self.cached_recent_repos = ui_session.recent_repos;
                     self.cached_pinned_repos = ui_session.pinned_repos;
                     self.cached_collapsed_picker_sections =

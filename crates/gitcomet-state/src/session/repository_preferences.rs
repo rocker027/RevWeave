@@ -301,6 +301,7 @@ mod tests {
             show_ignored_files: true,
             history_hidden_remotes: BTreeSet::from(["upstream".into()]),
             branch_status_base: Some("refs/remotes/origin/main".into()),
+            reviewed_files: Vec::new(),
         };
         persist_repository_preference_updates(
             &path,

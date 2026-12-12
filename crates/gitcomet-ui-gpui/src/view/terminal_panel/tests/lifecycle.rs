@@ -95,6 +95,8 @@ fn assert_terminal_toolbar_fill_tracks_panel_lifetime_and_target(cx: &mut gpui::
 #[gpui::test]
 fn the_terminal_toggle_defaults_to_the_action_bar(cx: &mut gpui::TestAppContext) {
     let (view, _repo_id, cx) = test_root_view_with_active_repo(cx);
+    // At compact widths Branch and Stash move to a second row.
+    cx.simulate_resize(gpui::size(px(1280.0), px(560.0)));
     cx.update(|_, app| {
         view.update(app, |view, cx| {
             let state = Arc::clone(&view.state);
@@ -115,8 +117,8 @@ fn the_terminal_toggle_defaults_to_the_action_bar(cx: &mut gpui::TestAppContext)
         "Terminal belongs in the action bar: {terminal:?} vs {actions:?}"
     );
     assert!(
-        terminal.right() <= branch.left() && branch.right() <= stash.left(),
-        "Terminal, Branch and Stash retain their original order"
+        branch.right() <= stash.left() && stash.right() <= terminal.left(),
+        "Branch and Stash follow Push, before Terminal: {branch:?}, {stash:?}, {terminal:?}"
     );
     assert!(
         (terminal.center().y - branch.center().y).abs() < gpui::px(1.0),

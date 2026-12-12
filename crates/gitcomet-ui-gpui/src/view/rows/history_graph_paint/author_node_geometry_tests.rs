@@ -35,9 +35,15 @@ fn history_nodes_paint_as_round_quads_centred_on_their_lane(cx: &mut gpui::TestA
             .into_iter()
             .flat_map(|font| UiDensity::ALL.map(|density| (font, density)))
         {
-            for (is_merge, reveal) in [(false, 1.0), (false, 0.0), (true, 1.0)] {
+            for (is_merge, reveal, is_head) in [
+                (false, 1.0, false),
+                (false, 0.0, false),
+                (true, 1.0, false),
+                (false, 1.0, true),
+                (true, 1.0, true),
+            ] {
                 let case = format!(
-                    "{device_scale}x font={ui_font_size_px} {density:?} merge={is_merge} reveal={reveal}"
+                    "{device_scale}x font={ui_font_size_px} {density:?} merge={is_merge} reveal={reveal} HEAD={is_head}"
                 );
                 let _capture = history_perf::capture();
                 let quads = cx.update(|window, app| {
@@ -72,6 +78,15 @@ fn history_nodes_paint_as_round_quads_centred_on_their_lane(cx: &mut gpui::TestA
                                 ),
                             );
                             let grid = GraphGrid::new(window, scale);
+                            let node = graph_node_bounds(&row, false, reveal, cell, grid, scale);
+                            let head_ring = is_head.then(|| {
+                                super::super::history_node::HeadRing::new(
+                                    node,
+                                    cell,
+                                    scale,
+                                    device_scale,
+                                )
+                            });
                             paint_history_graph(
                                 theme,
                                 &row,
@@ -79,6 +94,7 @@ fn history_nodes_paint_as_round_quads_centred_on_their_lane(cx: &mut gpui::TestA
                                 None,
                                 true,
                                 false,
+                                head_ring,
                                 None,
                                 history_canvas::HistoryRowVisual::new(
                                     theme,
@@ -93,7 +109,7 @@ fn history_nodes_paint_as_round_quads_centred_on_their_lane(cx: &mut gpui::TestA
                                 0.0,
                                 cell,
                                 grid,
-                                graph_node_bounds(&row, false, reveal, cell, grid, scale),
+                                node,
                                 window,
                                 app,
                             );
@@ -107,10 +123,19 @@ fn history_nodes_paint_as_round_quads_centred_on_their_lane(cx: &mut gpui::TestA
                 let (round, rects): (Vec<&gpui::Quad>, Vec<&gpui::Quad>) = quads
                     .iter()
                     .partition(|quad| quad.corner_radii.top_left.0 > 0.0);
-                let (nodes, badges): (Vec<&gpui::Quad>, Vec<&gpui::Quad>) = round
+                let (mut nodes, badges): (Vec<&gpui::Quad>, Vec<&gpui::Quad>) = round
                     .into_iter()
                     .partition(|quad| quad.border_widths.top.0 > 0.0);
-                assert_eq!(nodes.len(), 1, "{case}");
+                assert_eq!(nodes.len(), 1 + usize::from(is_head), "{case}");
+                if is_head {
+                    nodes.sort_by(|a, b| a.bounds.size.width.0.total_cmp(&b.bounds.size.width.0));
+                    let (inner, outer) = (nodes[0], nodes[1]);
+                    assert_eq!(outer.bounds.center(), inner.bounds.center(), "{case}");
+                    assert_eq!(outer.bounds.size.width, outer.bounds.size.height, "{case}");
+                    let gap =
+                        inner.bounds.left().0 - outer.bounds.left().0 - outer.border_widths.left.0;
+                    assert!(gap >= 1., "expected two distinct rings, gap={gap} {case}");
+                }
                 assert_eq!(badges.len(), usize::from(is_merge), "{case}: merge badge");
                 let node = nodes[0].bounds;
                 let diameter = node.size.width.0;
@@ -221,6 +246,19 @@ fn author_nodes_fit_resized_graphs_at_fractional_scales() {
                         assert!(node.right() <= cell.right());
                         assert!(node.top() >= cell.top());
                         assert!(node.bottom() <= cell.bottom());
+                        let ring = super::super::history_node::HeadRing::new(
+                            node,
+                            cell,
+                            scale,
+                            device_scale,
+                        );
+                        assert!(ring.outer.left() >= cell.left() - px(0.001));
+                        assert!(ring.outer.top() >= cell.top() - px(0.001));
+                        assert!(ring.outer.right() <= cell.right() + px(0.001));
+                        assert!(ring.outer.bottom() <= cell.bottom() + px(0.001));
+                        assert!(!ring.inner.is_empty());
+                        assert!((ring.inner.center().x - node.center().x).abs() < px(0.001));
+                        assert!((ring.inner.center().y - node.center().y).abs() < px(0.001));
                         if col >= 14 {
                             let edge = grid.snap(cell.left()) + grid.edge_x(cell.size.width);
                             assert!(

@@ -166,7 +166,8 @@ fn begin_local_action(state: &mut AppState, repo_id: RepoId) {
 /// [`crate::msg::RepoCommandKind`] in `repo_command_finished`.
 fn sequencer_effect_repo(effect: &Effect) -> Option<RepoId> {
     match effect {
-        Effect::RepoCommand(RepoCommandEffect::RetryFastForward { repo_id, .. })
+        Effect::RepoCommand(RepoCommandEffect::SyncWorktree { repo_id, .. })
+        | Effect::RepoCommand(RepoCommandEffect::RetryFastForward { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::MergeRef { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::SquashRef { repo_id, .. })
         | Effect::RepoCommand(RepoCommandEffect::SquashCommits { repo_id, .. })
@@ -352,6 +353,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::PullBranch { .. }
             | Msg::RetryFastForward { .. }
             | Msg::MergeRef { .. }
+            | Msg::SyncWorktree { .. }
             | Msg::SquashRef { .. }
             | Msg::PushWithTags { .. }
             | Msg::Push { .. }
@@ -393,6 +395,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::ApplyStash { .. }
             | Msg::PopStash { .. }
             | Msg::DropStash { .. }
+            | Msg::RecoverGitOperation { .. }
             | Msg::UndoGitOperation { .. }
             | Msg::RedoGitOperation { .. }
     )
@@ -929,10 +932,20 @@ fn git_undo_touches_protected_branch(
 }
 
 fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId> {
-    if state.worktree_finish_runs.is_empty() {
+    if !state.any_finish() {
         return None;
     }
     match msg {
+        Msg::MergeAbort { repo_id }
+        | Msg::RebaseContinue { repo_id }
+        | Msg::RebaseAbort { repo_id }
+        | Msg::Commit { repo_id, .. }
+            if state.finish_in_other_window(*repo_id).is_some() =>
+        {
+            state
+                .worktree_finish_blocks_workdir_mutation(*repo_id)
+                .then_some(*repo_id)
+        }
         Msg::AddWorktree {
             repo_id,
             path,
@@ -1154,6 +1167,11 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
                 .then_some(*repo_id)
         })
         .flatten(),
+        Msg::SyncWorktree {
+            repo_id, preview, ..
+        } => (state.worktree_finish_blocks_workdir_mutation(*repo_id)
+            || state.worktree_finish_protects_branch(*repo_id, &preview.branch))
+        .then_some(*repo_id),
         Msg::CheckoutCommit { repo_id, .. }
         | Msg::Bisect { repo_id, .. }
         | Msg::RetryFastForward { repo_id, .. }
@@ -1201,7 +1219,15 @@ fn reduce_inner(
             inputs,
             state,
             Some(repo_id),
-            "This worktree is currently protected by an active Worktree Finish run.".to_string(),
+            state.finish_in_other_window(repo_id).map_or_else(
+                || {
+                    "This worktree is currently protected by an active Worktree Finish run."
+                        .to_string()
+                },
+                |(window, _, _)| {
+                    format!("This worktree is protected by Finish in window {window}.")
+                },
+            ),
         );
         return Vec::new();
     }
@@ -2322,6 +2348,36 @@ fn reduce_inner(
             Some(effects) => effects,
             None => actions_emit_effects::pull_branch(repos, state, repo_id, remote, branch),
         },
+        Msg::RecoverGitOperation {
+            repo_id,
+            lifetime,
+            direction,
+            entry_id,
+        } => {
+            let current = state.active_repo == Some(repo_id)
+                && state
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == repo_id && repo.lifetime() == lifetime)
+                    .and_then(|repo| repo.git_undo.entries(direction).next())
+                    .is_some_and(|(id, _)| id == entry_id);
+            if !current {
+                report_error(
+                    inputs,
+                    state,
+                    Some(repo_id),
+                    "Recovery history changed. Review the latest entry and try again.".to_owned(),
+                );
+                return Vec::new();
+            }
+            // Reuse every normal check, including protected Finish branches,
+            // without yielding the state lock between validation and reduction.
+            let action = match direction {
+                crate::model::GitUndoDirection::Undo => Msg::UndoGitOperation { repo_id },
+                crate::model::GitUndoDirection::Redo => Msg::RedoGitOperation { repo_id },
+            };
+            reduce_inner(inputs, repos, id_alloc, state, action)
+        }
         Msg::UndoGitOperation { repo_id } => {
             git_undo::request(inputs, state, repo_id, crate::model::GitUndoDirection::Undo)
         }
@@ -2336,6 +2392,65 @@ fn reduce_inner(
             vec![Effect::RepoCommand(RepoCommandEffect::RetryFastForward {
                 repo_id,
                 context,
+            })]
+        }
+        Msg::SyncWorktree {
+            repo_id,
+            preview,
+            strategy,
+        } => {
+            if state.active_repo != Some(repo_id) {
+                return Vec::new();
+            }
+            if let Some(effects) = annex_adjusted_refusal(inputs, state, repo_id, "Sync worktree") {
+                return effects;
+            }
+            let Some(repo) = state.repos.iter().find(|repo| repo.id == repo_id) else {
+                return Vec::new();
+            };
+            if repo.history_rewrite_busy()
+                || repo.git_operation_in_flight()
+                || repo.worktrees_in_flight > 0
+            {
+                util::push_notification(
+                    inputs,
+                    state,
+                    crate::model::AppNotificationKind::Warning,
+                    "Wait for the running Git operation before syncing this worktree.".into(),
+                );
+                return Vec::new();
+            }
+            if !preview.available.contains(&strategy)
+                || preview.blocked_reason.is_some()
+                || repo.spec.workdir != preview.worktree
+            {
+                util::push_notification(
+                    inputs,
+                    state,
+                    crate::model::AppNotificationKind::Warning,
+                    "This worktree sync preview is no longer applicable. Open a new preview."
+                        .into(),
+                );
+                return Vec::new();
+            }
+            begin_head_changing_local_action(state, repo_id);
+            let repo = state
+                .repos
+                .iter_mut()
+                .find(|repo| repo.id == repo_id)
+                .expect("checked repository");
+            let seq = repo.ops_rev;
+            repo.worktree_sync_request = Some(seq);
+            repo.worktree_sync_conflict = None;
+            vec![Effect::RepoCommand(RepoCommandEffect::SyncWorktree {
+                repo_id,
+                command: crate::msg::WorktreeSyncCommand {
+                    lifetime: repo.lifetime_id(),
+                    seq,
+                    preview,
+                    strategy,
+                    first_unmerged_path: None,
+                },
             })]
         }
         Msg::MergeRef { repo_id, reference } => {

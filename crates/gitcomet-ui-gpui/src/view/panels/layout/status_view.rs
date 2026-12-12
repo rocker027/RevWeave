@@ -1,6 +1,8 @@
 //! The details pane with nothing selected: the status sections with their
 //! actions and resize handles, and the commit box.
 
+mod commit_split;
+
 use super::*;
 use crate::localization::{Language, text};
 
@@ -147,6 +149,7 @@ impl DetailsPaneView {
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
+                    .children(self.commit_split_view(cx))
                     .child(status_sections)
                     .child(
                         // A rule above the commit box, in the same hairline as

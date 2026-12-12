@@ -78,6 +78,7 @@ impl MainPaneView {
         });
         let worktree_finish = cx.new(|cx| {
             super::worktree_finish::WorktreeFinishView::new(
+                root_view.clone(),
                 store.clone(),
                 ui_model.clone(),
                 theme,

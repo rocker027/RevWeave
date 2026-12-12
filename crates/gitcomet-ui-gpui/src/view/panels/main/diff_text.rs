@@ -15,6 +15,7 @@ impl DiffRenderer {
     pub(super) fn render_selected_patch_diff(
         &mut self,
         theme: AppTheme,
+        text_rows_rendered: &mut bool,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
@@ -32,7 +33,7 @@ impl DiffRenderer {
             Some(Loadable::Ready(_)) => {
                 self.ensure_rendered_patch_diff_cache(cx);
                 if self.rendered_patch_diff_cache_is_current() {
-                    self.render_text_diff(theme, window, cx)
+                    self.render_text_diff(theme, text_rows_rendered, window, cx)
                 } else {
                     components::empty_state(theme, "Diff", "Processing patch…").into_any_element()
                 }
@@ -54,6 +55,7 @@ impl DiffRenderer {
     pub(super) fn render_text_diff(
         &mut self,
         theme: AppTheme,
+        text_rows_rendered: &mut bool,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
@@ -121,6 +123,7 @@ impl DiffRenderer {
         } else if self.diff_visible_len() == 0 {
             components::empty_state(theme, "Diff", "Nothing to render.").into_any_element()
         } else {
+            *text_rows_rendered = true;
             let markers = self.diff_scrollbar_markers_cache.clone();
             match self.diff_view {
                 DiffViewMode::Inline => {

@@ -845,3 +845,76 @@ fn a_successful_undo_drops_a_stale_force_push_lease() {
     );
     assert!(state.repos[0].pending.force_push_lease.is_none());
 }
+
+#[test]
+fn recovery_center_rejects_a_replaced_entry_even_with_the_same_label() {
+    let (mut repos, ids, mut state, repo_id) = setup();
+    commit_finished(&mut repos, &ids, &mut state);
+    let displayed = next_undo(&state).unwrap();
+    let repo = &state.repos[0];
+    let direction = GitUndoDirection::Undo;
+    let click = Msg::RecoverGitOperation {
+        repo_id,
+        lifetime: repo.lifetime(),
+        direction,
+        entry_id: repo.git_undo.entries(direction).next().unwrap().0,
+    };
+    let mut newer = displayed.clone();
+    newer.changes[0].before = Some(id(B));
+    newer.changes[0].after = Some(id(C));
+    state.repos[0].git_undo.record(newer.clone());
+    let effects = reduce(&mut repos, &ids, &mut state, click);
+    assert!(
+        effects.is_empty(),
+        "stale control must not undo a newer commit"
+    );
+    assert_eq!(next_undo(&state), Some(newer));
+    assert!(!state.repos[0].git_undo.in_flight());
+}
+
+#[test]
+fn recovery_center_checks_lifetime_direction_and_uses_the_normal_transaction() {
+    let (mut repos, ids, mut state, repo_id) = setup();
+    commit_finished(&mut repos, &ids, &mut state);
+    let repo = &state.repos[0];
+    let lifetime = repo.lifetime();
+    let entry_id = repo
+        .git_undo
+        .entries(GitUndoDirection::Undo)
+        .next()
+        .unwrap()
+        .0;
+    let click = |lifetime, direction| Msg::RecoverGitOperation {
+        repo_id,
+        lifetime,
+        direction,
+        entry_id,
+    };
+    for stale in [
+        click(lifetime + 1, GitUndoDirection::Undo),
+        click(lifetime, GitUndoDirection::Redo),
+    ] {
+        assert!(reduce(&mut repos, &ids, &mut state, stale).is_empty());
+    }
+    state.active_repo = None;
+    assert!(
+        reduce(
+            &mut repos,
+            &ids,
+            &mut state,
+            click(lifetime, GitUndoDirection::Undo)
+        )
+        .is_empty()
+    );
+    state.active_repo = Some(repo_id);
+    let effects = reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        click(lifetime, GitUndoDirection::Undo),
+    );
+    assert!(
+        matches!(effects.as_slice(),[Effect::ApplyGitUndo{updates,checks,..}]
+        if updates[0].expected==Some(id(B)) && updates[0].new==id(A) && checks==&vec![check("main",true,false)])
+    );
+}

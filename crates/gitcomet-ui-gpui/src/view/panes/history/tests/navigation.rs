@@ -1,5 +1,7 @@
 use super::*;
 
+mod toolbar;
+
 struct NavigationFixture {
     root: Entity<GitCometView>,
     history: Entity<HistoryView>,
@@ -266,6 +268,10 @@ fn home_end_select_first_and_last_row(cx: &mut gpui::TestAppContext, indexed: bo
     cx.simulate_keystrokes("end");
     fixture.assert_commit(cx, 2);
     cx.simulate_keystrokes("home");
+    fixture.assert_commit(cx, 0);
+    cx.simulate_keystrokes("ctrl-end");
+    fixture.assert_commit(cx, 2);
+    cx.simulate_keystrokes("ctrl-home");
     fixture.assert_commit(cx, 0);
     // macOS's Command+Down/Up do the same, as in GitKraken.
     if cfg!(target_os = "macos") {
@@ -1210,9 +1216,13 @@ fn branch_keys_keep_worktree_rows(cx: &mut gpui::TestAppContext, indexed: bool) 
             .replace_snapshot_for_test(Arc::new(state.clone()));
         set_history_view_state_for_tests(cx, &fixture.root, Arc::new(state.clone()));
         sync_view_with_store(cx, &fixture.root);
-        cx.simulate_keystrokes("shift-down shift-j shift-up shift-k");
+        cx.simulate_keystrokes("shift-down shift-j shift-up shift-k m shift-m");
+        toolbar::click(cx, "history_mark_base");
+        toolbar::click(cx, "history_branch_older");
         sync_view_with_store(cx, &fixture.root);
         let snapshot = fixture.store.snapshot();
+        assert!(snapshot.repos[0].navigation.comparison_mark.is_none());
+        assert!(snapshot.repos[0].history_state.range_selection.is_none());
         assert!(snapshot.repos[0].history_state.selected_commit.is_none());
         assert_eq!(
             snapshot.repos[0].history_state.worktree_selection,
