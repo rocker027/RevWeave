@@ -711,6 +711,9 @@ impl GitCometView {
         self.sidebar_pane.update(cx, |pane, cx| {
             pane.set_worktree_workspace_mount(workspace_mount, cx);
         });
+        // A newly opened checkout has no common directory while loading.
+        // Present its action only after the worktree page has mounted again.
+        self.observe_worktree_action(cx);
         let worktree_page = workspace_mount == panes::WorktreeWorkspaceMount::Main;
         if let Some(pane) = &self.focused_diff_pane {
             let language = Language::current(cx);
@@ -814,7 +817,8 @@ impl GitCometView {
                 .child(self.open_repo_panel(cx))
                 .child(stable_cached_fixed_height_view(
                     self.action_bar.clone(),
-                    action_bar_height(cx),
+                    action_bar_height(cx)
+                        + self.action_bar.read(cx).operation_row_height(window, cx),
                 ))
                 .child(if finish_workspace {
                     div()

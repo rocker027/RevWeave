@@ -1,5 +1,6 @@
 //! Refresh the visible workspace against the store's authoritative worktree list.
 use super::*;
+pub(super) use crate::view::worktree_actions::WorkspaceAction;
 use gitcomet_core::services::CancellationToken;
 use gitcomet_state::model::LoadKind;
 use std::time::Duration;
@@ -129,14 +130,22 @@ impl SidebarPaneView {
             return;
         }
         let worktrees = Arc::clone(worktrees);
+        let current = repo.spec.workdir.clone();
         let common_dir = repo.common_dir.clone();
+        if self.workspace_owner != common_dir {
+            self.workspace_owner.clone_from(&common_dir);
+            self.workspace_filter = 0;
+            self.workspace_selected.clear();
+            self.workspace_search
+                .update(cx, |input, cx| input.set_text("", cx));
+        }
         if !same_checkout || previous.is_some_and(|scan| scan.list_revision != revision) {
             self.worktree_workspace_status.clear();
         }
         let cancellation = CancellationToken::new();
         let operation = cancellation.clone();
         let read = cx.background_spawn(async move {
-            worktree_workspace_status::read(common_dir.as_deref(), &worktrees, &operation)
+            worktree_workspace_status::read(common_dir.as_deref(), &worktrees, &current, &operation)
         });
         let guard = cancellation.clone();
         let task = cx.spawn(async move |pane, cx| {
@@ -159,6 +168,22 @@ impl SidebarPaneView {
             _task: task,
         });
         cx.notify();
+    }
+
+    pub(super) fn request_workspace_action(
+        &mut self,
+        repo_id: RepoId,
+        path: PathBuf,
+        action: WorkspaceAction,
+        _window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let root = self.root_view.clone();
+        cx.defer(move |app| {
+            let _ = root.update(app, |root, cx| {
+                root.open_worktree_with_action(repo_id, path, Some(action), cx);
+            });
+        });
     }
 
     pub(super) fn switch_worktree_workspace(

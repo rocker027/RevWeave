@@ -1,6 +1,11 @@
 //! Preview integration into the active linked checkout before running Git.
+mod commits;
+mod review;
+pub(super) use commits::CommitList;
+
 use super::*;
 use gitcomet_core::domain::Worktree;
+use gitcomet_core::services::CancellationToken;
 use gitcomet_core::worktree_sync::{
     WorktreeSyncBase as Base, WorktreeSyncPreview, WorktreeSyncStrategy as Strategy,
 };
@@ -12,8 +17,17 @@ pub(super) struct Draft {
     base: Base,
     upstream: Option<String>,
     preview: Loadable<Arc<WorktreeSyncPreview>>,
+    incoming: Option<Vec<(String, String)>>,
+    cancellation: CancellationToken,
     _request: gpui::Task<()>,
     strategy: Option<Strategy>,
+    strategy_focus: Vec<FocusHandle>,
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
 }
 
 fn active_linked_checkout(repo: &RepoState) -> Option<&Worktree> {
@@ -37,6 +51,27 @@ fn strategy_label(strategy: Strategy, language: Language) -> &'static str {
 }
 
 impl SidebarPaneView {
+    #[cfg(test)]
+    pub(in crate::view) fn sync_choices_for_test(
+        &self,
+    ) -> Option<(Strategy, Strategy, &[(String, String)])> {
+        let draft = self.worktree_sync.as_ref()?;
+        Some((
+            draft.preview.ready()?.recommended?,
+            draft.strategy?,
+            draft.incoming.as_deref()?,
+        ))
+    }
+
+    pub(in crate::view) fn preview_primary_sync(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.preview_worktree_sync(Base::Primary, cx);
+        window.focus(&self.sidebar_focus, cx);
+    }
+
     pub(super) fn worktree_sync_entry(
         &self,
         theme: AppTheme,
@@ -56,8 +91,7 @@ impl SidebarPaneView {
             .style(components::ButtonStyle::Outlined)
             .disabled(!available || repo.git_operation_in_flight())
             .on_click(theme, cx, |pane, _, window, cx| {
-                pane.preview_worktree_sync(Base::Primary, cx);
-                window.focus(&pane.sidebar_focus, cx);
+                pane.preview_primary_sync(window, cx);
             })
             .debug_selector(|| "worktree_sync_open".to_owned())
             .w_full()
@@ -117,13 +151,16 @@ impl SidebarPaneView {
             .and_then(|draft| draft.strategy);
         let store = self.store.clone();
         let unavailable = text(cx, "The checkout is no longer open.", "這個工作樹已關閉。");
+        let cancellation = CancellationToken::new();
+        let token = cancellation.clone();
         let read = cx.background_spawn(async move {
-            store
+            let preview = store
                 .repository(repo_id, lifetime)
                 .ok_or_else(|| unavailable.to_owned())?
                 .preview_worktree_sync(base)
-                .map(Arc::new)
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string())?;
+            let incoming = worktree_workspace_status::incoming_commits(&preview, &token);
+            Ok::<_, String>((Arc::new(preview), incoming))
         });
         // Replacing the draft drops its foreground task. A slow read for a
         // previous checkout or source can never publish into the new panel.
@@ -133,14 +170,22 @@ impl SidebarPaneView {
                 let Some(draft) = pane.worktree_sync.as_mut() else {
                     return;
                 };
-                if let Ok(preview) = &result {
+                if let Ok((preview, _)) = &result {
                     draft.upstream.clone_from(&preview.upstream_ref);
+                    draft.strategy_focus = preview
+                        .available
+                        .iter()
+                        .map(|_| cx.focus_handle())
+                        .collect();
                     draft.strategy = previous_strategy
                         .filter(|s| preview.available.contains(s))
                         .or(preview.recommended);
                 }
                 draft.preview = match result {
-                    Ok(preview) => Loadable::Ready(preview),
+                    Ok((preview, incoming)) => {
+                        draft.incoming = incoming;
+                        Loadable::Ready(preview)
+                    }
                     Err(reason) => Loadable::Error(reason),
                 };
                 cx.notify();
@@ -153,10 +198,51 @@ impl SidebarPaneView {
             base,
             upstream,
             preview: Loadable::Loading,
+            incoming: None,
+            cancellation,
             _request: request,
             strategy: None,
+            strategy_focus: Vec::new(),
         });
         cx.notify();
+    }
+
+    pub(super) fn step_sync_strategy(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(draft) = self.worktree_sync.as_mut() else {
+            return false;
+        };
+        let Some(preview) = draft.preview.ready() else {
+            return false;
+        };
+        let focused = draft
+            .strategy_focus
+            .iter()
+            .position(|focus| focus.is_focused(window));
+        if focused.is_none() && !self.sidebar_focus.is_focused(window) {
+            return false;
+        }
+        let Some(index) = focused.or_else(|| {
+            preview
+                .available
+                .iter()
+                .position(|s| Some(*s) == draft.strategy)
+        }) else {
+            return false;
+        };
+        let next = match key {
+            "left" => index.saturating_sub(1),
+            "right" => (index + 1).min(preview.available.len() - 1),
+            _ => return false,
+        };
+        draft.strategy = Some(preview.available[next]);
+        window.focus(&draft.strategy_focus[next], cx);
+        cx.notify();
+        true
     }
 
     fn confirm_worktree_sync(&mut self, cx: &mut gpui::Context<Self>) {
@@ -175,6 +261,7 @@ impl SidebarPaneView {
                     && !repo.git_operation_in_flight()
             })
             || !preview.available.contains(&strategy)
+            || draft.incoming.is_none()
             || preview.blocked_reason.is_some()
             || preview.behind == 0
         {
@@ -210,6 +297,7 @@ impl SidebarPaneView {
         let checkout = self.cached_path_display(&repo.spec.workdir);
         let mut body = div()
             .id("worktree_sync_scroll")
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -282,28 +370,33 @@ impl SidebarPaneView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(language.text("Sync source", "同步來源")),
             )
-            .child(sources);
-        let target_branch = active_linked_checkout(repo)?.branch.as_deref()?;
-        let target = match language {
-            Language::English => format!("Update {target_branch}"),
-            Language::TraditionalChinese => format!("更新 {target_branch}"),
-        };
+            .child(sources)
+            .when(draft.base == Base::Upstream, |body| {
+                body.child(
+                    div()
+                        .text_size(theme.ui_text(12.0))
+                        .text_color(theme.colors.foreground.secondary)
+                        .child(language.text(
+                            "Using the locally stored tracking branch. No fetch is performed.",
+                            "使用本機記錄的上游追蹤分支，本次不會抓取遠端更新。",
+                        )),
+                )
+            });
         body = body.child(
-            div().min_w_0().child(target).child(
-                div()
-                    .id("worktree_sync_destination_path")
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme.ui_text(12.0))
-                    .text_color(theme.colors.foreground.secondary)
-                    .child(checkout.clone())
-                    .gitcomet_tooltip(theme, checkout),
-            ),
+            div()
+                .id("worktree_sync_destination_path")
+                .min_w_0()
+                .truncate()
+                .text_size(theme.ui_text(12.0))
+                .text_color(theme.colors.foreground.secondary)
+                .child(checkout.clone())
+                .gitcomet_tooltip(theme, checkout),
         );
 
         let preview = draft.preview.ready();
         let can_confirm = preview.is_some_and(|p| {
-            p.blocked_reason.is_none()
+            draft.incoming.is_some()
+                && p.blocked_reason.is_none()
                 && p.behind > 0
                 && draft.strategy.is_some_and(|s| p.available.contains(&s))
         }) && !repo.git_operation_in_flight();
@@ -313,8 +406,7 @@ impl SidebarPaneView {
                 "正在檢查提交與本機改動…",
             ));
         } else if let Some(preview) = preview {
-            body =
-                body.child(self.sync_preview_details(preview, draft.strategy, theme, language, cx));
+            body = body.child(self.sync_preview_details(preview, draft, theme, language, cx));
         } else if let Loadable::Error(reason) = &draft.preview {
             body = body.child(
                 div()
@@ -371,7 +463,7 @@ impl SidebarPaneView {
                         .child(
                             components::Button::new(
                                 "worktree_sync_confirm",
-                                language.text("Confirm sync", "確認同步"),
+                                review::confirm_label(draft.strategy, language),
                             )
                             .style(components::ButtonStyle::Filled)
                             .disabled(!can_confirm)
@@ -386,16 +478,12 @@ impl SidebarPaneView {
     fn sync_preview_details(
         &self,
         preview: &WorktreeSyncPreview,
-        selected: Option<Strategy>,
+        draft: &Draft,
         theme: AppTheme,
         language: Language,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let base = short_ref(&preview.base_ref);
-        let base_oid = preview.base_head.short();
-        let head_oid = preview.head.short();
-        let branch = &preview.branch;
-        let flow = format!("{base} ({base_oid}) → {branch} ({head_oid})");
+        let selected = draft.strategy;
         let (behind, ahead) = (preview.behind, preview.ahead);
         let counts = match language {
             Language::English => format!("↓ {behind} behind   ↑ {ahead} ahead"),
@@ -405,18 +493,17 @@ impl SidebarPaneView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .id("worktree_sync_direction")
-                    .debug_selector(|| "worktree_sync_direction".to_owned())
-                    .child(flow),
-            )
+            .min_w_0()
+            .flex_none()
+            .child(review::direction(preview, theme, language))
             .child(
                 div()
                     .id("worktree_sync_counts")
                     .debug_selector(|| "worktree_sync_counts".to_owned())
                     .child(counts),
             );
+        let incoming = (behind > 0)
+            .then(|| review::incoming(self, draft.incoming.as_deref(), behind, language, cx));
         if let Some(reason) = &preview.blocked_reason {
             let translated = match reason.as_str() {
                 "Finish the current Git operation first" => "請先完成目前進行中的 Git 操作。",
@@ -433,6 +520,7 @@ impl SidebarPaneView {
                         .child(language.text("Sync unavailable", "目前無法同步"))
                         .child(div().child(language.text(reason, translated).to_owned())),
                 )
+                .children(incoming)
                 .into_any_element();
         }
         if behind == 0 {
@@ -450,7 +538,7 @@ impl SidebarPaneView {
                 .into_any_element();
         }
         let mut strategies = div().flex().flex_wrap().gap_1();
-        for &strategy in &preview.available {
+        for (&strategy, focus) in preview.available.iter().zip(&draft.strategy_focus) {
             let id = match strategy {
                 Strategy::FastForward => "worktree_sync_strategy_ff",
                 Strategy::Merge => "worktree_sync_strategy_merge",
@@ -458,6 +546,7 @@ impl SidebarPaneView {
             };
             strategies = strategies.child(
                 components::Button::new(id, strategy_label(strategy, language))
+                    .focus_handle(focus.clone())
                     .style(components::ButtonStyle::Outlined)
                     .selected(selected == Some(strategy))
                     .on_click(theme, cx, move |pane, _, _, cx| {
@@ -469,7 +558,9 @@ impl SidebarPaneView {
                     .debug_selector(move || id.to_owned()),
             );
         }
-        details = details.child(strategies);
+        details = details
+            .child(review::advice(preview, theme, language))
+            .child(strategies);
         if let Some(strategy) = selected {
             let description = match strategy {
                 Strategy::FastForward => language.text(
@@ -492,7 +583,12 @@ impl SidebarPaneView {
                 "Rebase uses --autostash to save tracked edits and reapply them afterward. Reapplying can cause conflicts. Untracked files stay in place.",
                 "變基會用 --autostash 暫存已追蹤檔案的改動，完成後還原。還原時可能發生衝突。未追蹤檔案留在原處。",
             ));
+        } else if preview.dirty {
+            details = details.child(language.text(
+                "Untracked files stay in place. Sync stops if an incoming file would overwrite them.",
+                "未追蹤檔案會留在原處，若同步可能覆寫這些檔案就會停止。",
+            ));
         }
-        details.into_any_element()
+        details.children(incoming).into_any_element()
     }
 }

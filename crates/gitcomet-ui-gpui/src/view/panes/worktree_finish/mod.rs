@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 pub(in crate::view) mod branch_status;
 pub(in crate::view) mod conflict_file;
+mod keyboard;
+mod preview;
 mod queue;
+pub(in crate::view) use queue::result_summary;
 pub(in crate::view) mod setup;
 
 pub(in crate::view) struct VisibilityChanged;
@@ -27,6 +30,7 @@ pub(in crate::view) struct WorktreeFinishView {
     agent_poll: Option<queue::AgentPoll>,
     pub(in crate::view) focus: FocusHandle,
     target_picker_focus: FocusHandle,
+    sources_scroll: ScrollHandle,
     focus_return: Option<FocusHandle>,
     window: gpui::AnyWindowHandle,
     _subscriptions: [gpui::Subscription; 3],
@@ -120,6 +124,7 @@ impl WorktreeFinishView {
             agent_poll: None,
             focus: cx.focus_handle(),
             target_picker_focus: cx.focus_handle(),
+            sources_scroll: ScrollHandle::new(),
             focus_return: None,
             window: window.window_handle(),
             _subscriptions: subscriptions,
@@ -183,6 +188,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         if kind == WorktreePopoverKind::BranchStatus {
             self.branch_status_filter_input
@@ -212,6 +218,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         cx.notify();
     }
@@ -223,6 +230,7 @@ impl WorktreeFinishView {
         self.worktree_finish_setup = None;
         self.branch_status = None;
         self.selected_path = None;
+        self.sources_scroll = ScrollHandle::new();
         self.agent_poll = None;
         if let Some(focus) = self.focus_return.take() {
             let handle = self.window;
@@ -251,7 +259,9 @@ impl Render for WorktreeFinishView {
             .key_context("WorktreeFinish")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if setup::handle_reorder_key(this, event, window, cx) {
+                if setup::handle_reorder_key(this, event, window, cx)
+                    || keyboard::navigate(this, event, window, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }

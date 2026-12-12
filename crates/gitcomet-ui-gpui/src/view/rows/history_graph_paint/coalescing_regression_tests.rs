@@ -228,6 +228,7 @@ fn indexed_history_actual_paint_paths_are_bounded_by_displayed_columns(
                                         None,
                                         true,
                                         false,
+                                        None,
                                         selected,
                                         history_canvas::HistoryRowVisual::new(
                                             theme, &row, 10, selected, false, background,

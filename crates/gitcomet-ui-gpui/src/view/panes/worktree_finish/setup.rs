@@ -1,5 +1,6 @@
 use super::WorktreeFinishView;
 use crate::localization::Language;
+use crate::view::worktree_actions::compact_name;
 use crate::view::*;
 use gitcomet_core::path_utils::canonicalize_or_original;
 use gitcomet_state::model::{
@@ -27,7 +28,9 @@ pub(in crate::view) struct SetupSourceRow {
 pub(in crate::view) struct SetupDraft {
     pub(in crate::view) repo_id: RepoId,
     pub(in crate::view) target_branch: String,
-    target_picker_anchor: Option<gpui::Point<Pixels>>,
+    pub(in crate::view) batch_mode: bool,
+    pub(in crate::view) expanded_changes: Vec<PathBuf>,
+    pub(super) target_picker_anchor: Option<gpui::Point<Pixels>>,
     pub(in crate::view) mode: FinishMode,
     pub(in crate::view) rows: Vec<SetupSourceRow>,
     pub(in crate::view) editing_squash_row: Option<usize>,
@@ -154,46 +157,27 @@ pub(in crate::view) fn prepare_setup_draft(
     if matches!(repo.branches, Loadable::NotLoaded | Loadable::Error(_)) {
         this.store.dispatch(Msg::RefreshBranches { repo_id });
     }
-    let (Some(worktrees), Some(branches)) = (repo.worktrees.ready(), repo.branches.ready()) else {
+    let (Some(worktrees), Some(_)) = (repo.worktrees.ready(), repo.branches.ready()) else {
         this.worktree_finish_setup = None;
         return;
     };
-    let local_branches: Vec<_> = branches.iter().map(|b| b.name.clone()).collect();
-    let current_branch = repo
-        .head_branch
-        .ready()
-        .filter(|b| !b.is_empty() && b.as_str() != "HEAD")
-        .cloned();
-
-    let preselected_branch = worktrees.iter().find_map(|wt| {
-        preselected_canon
-            .contains(&canonicalize_or_original(wt.path.clone()))
-            .then(|| wt.branch.clone())
-            .flatten()
-    });
+    // Never silently choose one of the requested sources as the destination.
+    // With no usable primary branch, let the user choose a local branch.
     let target_branch = target
-        .filter(|t| !t.is_empty())
+        .filter(|name| !name.is_empty())
         .or_else(|| {
-            current_branch
+            let primary = worktrees.first()?;
+            if primary.bare
+                || primary.detached
+                || preselected_canon.contains(&canonicalize_or_original(primary.path.clone()))
+            {
+                return None;
+            }
+            primary
+                .branch
                 .clone()
-                .filter(|b| Some(b) != preselected_branch.as_ref())
+                .filter(|name| !name.is_empty() && name != "HEAD")
         })
-        .or_else(|| {
-            local_branches
-                .iter()
-                .find(|b| {
-                    matches!(b.as_str(), "main" | "master")
-                        && Some(*b) != preselected_branch.as_ref()
-                })
-                .cloned()
-        })
-        .or_else(|| {
-            local_branches
-                .iter()
-                .find(|b| Some(*b) != preselected_branch.as_ref())
-                .cloned()
-        })
-        .or(current_branch)
         .unwrap_or_default();
 
     let mut rows = Vec::new();
@@ -221,8 +205,25 @@ pub(in crate::view) fn prepare_setup_draft(
         });
     }
 
+    let selected_slots: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| row.selected.then_some(i))
+        .collect();
+    let mut selected_rows: Vec<_> = selected_slots.iter().map(|&i| rows[i].clone()).collect();
+    selected_rows.sort_by_key(|row| {
+        preselected_canon
+            .iter()
+            .position(|path| *path == canonicalize_or_original(row.path.clone()))
+    });
+    for (slot, row) in selected_slots.into_iter().zip(selected_rows) {
+        rows[slot] = row;
+    }
+    let single = rows.iter().filter(|row| row.selected).count() == 1;
     let draft = SetupDraft {
         repo_id,
+        batch_mode: !single,
+        expanded_changes: Vec::new(),
         target_branch,
         target_picker_anchor: None,
         mode: mode.unwrap_or(FinishMode::MergeInto),
@@ -281,13 +282,15 @@ fn move_source(
     let Some(draft) = this.worktree_finish_setup.as_mut() else {
         return;
     };
+    if !draft.batch_mode || !draft.rows.get(index).is_some_and(|row| row.selected) {
+        return;
+    }
     let next = if up {
-        index.checked_sub(1)
+        (0..index).rev().find(|&i| draft.rows[i].selected)
     } else {
-        index.checked_add(1)
+        (index + 1..draft.rows.len()).find(|&i| draft.rows[i].selected)
     };
-    let Some(next) = next.filter(|next| *next < draft.rows.len() && index < draft.rows.len())
-    else {
+    let Some(next) = next else {
         return;
     };
     draft.rows.swap(index, next);
@@ -314,7 +317,8 @@ pub(super) fn handle_reorder_key(
     let Some(draft) = &this.worktree_finish_setup else {
         return false;
     };
-    if draft.target_picker_anchor.is_some()
+    if !draft.batch_mode
+        || draft.target_picker_anchor.is_some()
         || this
             .worktree_finish_squash_input
             .read(cx)
@@ -625,8 +629,9 @@ fn target_branch_menu(
                     if let Some(draft) = &mut this.worktree_finish_setup {
                         draft.target_branch.clone_from(&name);
                         for row in &mut draft.rows {
-                            if row.branch.as_deref() == Some(name.as_str()) {
+                            if row.branch.as_deref() == Some(name.as_str()) && row.selected {
                                 row.selected = false;
+                                draft.batch_mode = true;
                             }
                         }
                     }
@@ -826,33 +831,35 @@ pub(in crate::view) fn panel(
     } else {
         draft.target_branch.clone()
     };
-    let target_button = components::Button::new("worktree_finish_target_picker", target_label)
-        .style(components::ButtonStyle::Outlined)
-        .open(draft.target_picker_anchor.is_some())
-        .focus_handle(this.target_picker_focus.clone())
-        .truncate_label()
-        .end_slot(icons::svg_icon(
-            "icons/chevron_down.svg",
-            theme.colors.foreground.secondary,
-            scaled_px(12.0),
-        ))
-        .on_click_with_bounds(theme, cx, |this, _, bounds, window, cx| {
-            if let Some(draft) = &mut this.worktree_finish_setup {
-                draft.target_picker_anchor = Some(bounds.bottom_right());
-                this.worktree_finish_target_filter_input
-                    .update(cx, |input, cx| input.set_text(String::new(), cx));
-                window.focus(
-                    &this
-                        .worktree_finish_target_filter_input
-                        .read(cx)
-                        .focus_handle(),
-                    cx,
-                );
-                cx.notify();
-            }
-        })
-        .max_w(scaled_px(220.0))
-        .debug_selector(|| "worktree_finish_target_picker".to_string());
+    let target_button =
+        components::Button::new("worktree_finish_target_picker", compact_name(&target_label))
+            .style(components::ButtonStyle::Outlined)
+            .open(draft.target_picker_anchor.is_some())
+            .focus_handle(this.target_picker_focus.clone())
+            .truncate_label()
+            .end_slot(icons::svg_icon(
+                "icons/chevron_down.svg",
+                theme.colors.foreground.secondary,
+                scaled_px(12.0),
+            ))
+            .on_click_with_bounds(theme, cx, |this, _, bounds, window, cx| {
+                if let Some(draft) = &mut this.worktree_finish_setup {
+                    draft.target_picker_anchor = Some(bounds.bottom_right());
+                    this.worktree_finish_target_filter_input
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    window.focus(
+                        &this
+                            .worktree_finish_target_filter_input
+                            .read(cx)
+                            .focus_handle(),
+                        cx,
+                    );
+                    cx.notify();
+                }
+            })
+            .max_w(scaled_px(220.0))
+            .gitcomet_tooltip(theme, target_label.into())
+            .debug_selector(|| "worktree_finish_target_picker".to_string());
     let target_menu = draft
         .target_picker_anchor
         .map(|anchor| target_branch_menu(this, &draft.target_branch, &local_branches, anchor, cx));
@@ -870,6 +877,7 @@ pub(in crate::view) fn panel(
         .gap_2();
     let mut rows_container = div()
         .id("worktree_finish_sources_list")
+        .track_scroll(&this.sources_scroll)
         .debug_selector(|| "worktree_finish_sources_list".to_string())
         .px_2()
         .py_1()
@@ -889,8 +897,20 @@ pub(in crate::view) fn panel(
         );
     }
 
-    let row_count = draft.rows.len();
-    for (ix, row) in draft.rows.iter().enumerate() {
+    let mut rows = draft.rows.iter().enumerate().collect::<Vec<_>>();
+    // Keep the model indices stable for the editor and selection, while
+    // displaying the execution queue before all available worktrees.
+    rows.sort_by_key(|(_, row)| !row.selected);
+    let mut order = 0;
+    let mut showing_candidates = false;
+    for (ix, row) in rows {
+        if row.selected {
+            order += 1;
+        } else if !showing_candidates {
+            showing_candidates = true;
+            rows_container =
+                rows_container.child(title(theme, language.text("Other worktrees", "其他工作樹")));
+        }
         let ineligible_reason: Option<&'static str> = if row.bare {
             Some(language.text("Bare worktree", "Bare 工作樹"))
         } else if row.detached {
@@ -910,47 +930,16 @@ pub(in crate::view) fn panel(
                     Some(language.text("Previewing…", "預覽中…").to_string())
                 }
                 Loadable::Error(err) => Some(format!("⚠ {err}")),
-                Loadable::Ready(p) => {
-                    let delta = format!("+{} / -{}", p.ahead, p.behind);
-                    let status = if !p.conflict_paths.is_empty() {
-                        match language {
-                            Language::English => {
-                                format!("Conflict ({} file(s)) ⚠", p.conflict_paths.len())
-                            }
-                            Language::TraditionalChinese => {
-                                format!("預判衝突（{} 檔）⚠", p.conflict_paths.len())
-                            }
-                        }
-                    } else if draft.mode == FinishMode::RebaseOnto {
-                        if p.target_is_ancestor_of_source && !row.squash {
-                            language.text("Nothing new", "沒有新增").to_string()
-                        } else if row.squash {
-                            language
-                                .text("Rebase then Squash (1 commit)", "變基後壓成 1 筆")
-                                .to_string()
-                        } else {
-                            match language {
-                                Language::English => format!("Rebase {} commit(s)", p.ahead),
-                                Language::TraditionalChinese => {
-                                    format!("變基 {} 筆提交", p.ahead)
-                                }
-                            }
-                        }
-                    } else if p.source_is_ancestor_of_target
-                        || (row.squash && p.merged_tree.is_some() && p.merged_tree == p.target_tree)
-                    {
-                        language.text("Nothing new", "沒有新增").to_string()
-                    } else if row.squash {
-                        language
-                            .text("1 Squash commit", "1 筆 Squash 提交")
-                            .to_string()
-                    } else if p.target_is_ancestor_of_source {
-                        language.text("Fast-forward", "快轉").to_string()
-                    } else {
-                        language.text("Merge commit", "合併提交").to_string()
-                    };
-                    Some(format!("{delta} · {status}"))
-                }
+                Loadable::Ready(p) => Some(super::preview::summary(
+                    language,
+                    draft.mode,
+                    p,
+                    row.squash,
+                    run.sources
+                        .iter()
+                        .position(|source| source.path == row.path)
+                        .is_some_and(|position| position > 0),
+                )),
             }
         });
 
@@ -968,6 +957,7 @@ pub(in crate::view) fn panel(
         let can_remove = can_select && !row.is_primary;
 
         let focused = this.selected_path.as_ref() == Some(&row.path);
+        let compact = compact_name(&branch_label);
         let path = row.path.clone();
         let mut list_row = div()
             .flex()
@@ -1005,29 +995,45 @@ pub(in crate::view) fn panel(
                         })
                         .debug_selector(move || format!("worktree_finish_src_select_{ix}")),
                     )
-                    .child(
-                        components::Button::new(format!("worktree_finish_src_up_{ix}"), "▲")
-                            .style(components::ButtonStyle::Subtle)
-                            .disabled(ix == 0)
-                            .on_click(theme, cx, move |this, _e, _w, cx| {
-                                move_source(this, ix, true, cx);
-                            })
-                            .debug_selector(move || format!("worktree_finish_src_up_{ix}")),
-                    )
-                    .child(
-                        components::Button::new(format!("worktree_finish_src_down_{ix}"), "▼")
-                            .style(components::ButtonStyle::Subtle)
-                            .disabled(ix + 1 >= row_count)
-                            .on_click(theme, cx, move |this, _e, _w, cx| {
-                                move_source(this, ix, false, cx);
-                            })
-                            .debug_selector(move || format!("worktree_finish_src_down_{ix}")),
-                    )
+                    .when(row.selected, |buttons| {
+                        buttons
+                            .child(
+                                components::Button::new(
+                                    format!("worktree_finish_src_up_{ix}"),
+                                    "▲",
+                                )
+                                .style(components::ButtonStyle::Subtle)
+                                .disabled(order == 1)
+                                .on_click(theme, cx, move |this, _e, _w, cx| {
+                                    move_source(this, ix, true, cx);
+                                })
+                                .debug_selector(move || format!("worktree_finish_src_up_{ix}")),
+                            )
+                            .child(
+                                components::Button::new(
+                                    format!("worktree_finish_src_down_{ix}"),
+                                    "▼",
+                                )
+                                .style(components::ButtonStyle::Subtle)
+                                .disabled(order == selected_requests.len())
+                                .on_click(theme, cx, move |this, _e, _w, cx| {
+                                    move_source(this, ix, false, cx);
+                                })
+                                .debug_selector(move || format!("worktree_finish_src_down_{ix}")),
+                            )
+                    })
                     .child(
                         components::Button::new(
                             format!("worktree_finish_src_inspect_{ix}"),
-                            branch_label.clone(),
+                            if row.selected {
+                                format!("{order}. {compact}")
+                            } else if can_select {
+                                format!("{} · {compact}", language.text("Available", "可加入"))
+                            } else {
+                                compact
+                            },
                         )
+                        .truncate_label()
                         .style(if focused {
                             components::ButtonStyle::Outlined
                         } else {
@@ -1040,6 +1046,8 @@ pub(in crate::view) fn panel(
                             }
                             cx.notify();
                         })
+                        .max_w(relative(1.0))
+                        .gitcomet_tooltip(theme, branch_label.clone().into())
                         .debug_selector(move || format!("worktree_finish_src_inspect_{ix}")),
                     ),
             )
@@ -1047,6 +1055,8 @@ pub(in crate::view) fn panel(
                 div()
                     .text_size(theme.ui_text(11.0))
                     .text_color(theme.colors.foreground.secondary)
+                    .min_w_0()
+                    .truncate()
                     .child(short_path),
             );
         if let Some(status) = ineligible_reason.or(preview_summary.as_deref()) {
@@ -1070,13 +1080,21 @@ pub(in crate::view) fn panel(
                 div()
                     .text_size(theme.ui_text(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(branch_label),
+                    .id("worktree_finish_source_branch")
+                    .min_w_0()
+                    .truncate()
+                    .child(branch_label.clone())
+                    .gitcomet_tooltip(theme, branch_label.into()),
             )
             .child(
                 div()
                     .text_size(theme.ui_text(12.0))
                     .text_color(theme.colors.foreground.secondary)
-                    .child(row.path.display().to_string()),
+                    .id("worktree_finish_source_path")
+                    .min_w_0()
+                    .truncate()
+                    .child(row.path.display().to_string())
+                    .gitcomet_tooltip(theme, row.path.display().to_string().into()),
             )
             .child(
                 div()
@@ -1138,6 +1156,23 @@ pub(in crate::view) fn panel(
                     .child(reason),
             );
         } else if !row.selected {
+            row_el = row_el.child(
+                components::Button::new(
+                    format!("worktree_finish_add_source_{ix}"),
+                    language.text("Include in this finish", "加入本次收尾"),
+                )
+                .style(components::ButtonStyle::Outlined)
+                .on_click(theme, cx, move |this, _, _, cx| {
+                    if let Some(draft) = this.worktree_finish_setup.as_mut() {
+                        if let Some(row) = draft.rows.get_mut(ix) {
+                            row.selected = true;
+                        }
+                    }
+                    trigger_preview_if_needed(this);
+                    cx.notify();
+                })
+                .debug_selector(move || format!("worktree_finish_add_source_{ix}")),
+            );
             row_el = row_el.child(description(
                 theme,
                 language
@@ -1328,16 +1363,50 @@ pub(in crate::view) fn panel(
             .as_ref()
             .and_then(|run| run.sources.iter().find(|source| source.path == row.path))
             .and_then(|source| source.preview.ready())
-            && !preview.commit_subjects.is_empty()
         {
+            let expanded = draft.expanded_changes.contains(&row.path);
+            let change_path = row.path.clone();
+            let label = match language {
+                Language::English => format!(
+                    "{} commits · {} changed paths {}",
+                    preview.ahead,
+                    preview.touched_paths.len(),
+                    if expanded { "▴" } else { "▾" }
+                ),
+                Language::TraditionalChinese => format!(
+                    "{} 筆提交 · {} 個變更路徑 {}",
+                    preview.ahead,
+                    preview.touched_paths.len(),
+                    if expanded { "▴" } else { "▾" }
+                ),
+            };
             row_el = row_el.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(theme.ui_text(12.0))
-                    .child(language.text("Commits", "提交")),
+                components::Button::new(format!("worktree_finish_changes_{ix}"), label)
+                    .style(components::ButtonStyle::Outlined)
+                    .on_click(theme, cx, move |this, _, _, cx| {
+                        if let Some(draft) = this.worktree_finish_setup.as_mut() {
+                            if draft.expanded_changes.contains(&change_path) {
+                                draft.expanded_changes.retain(|path| path != &change_path);
+                            } else {
+                                draft.expanded_changes.push(change_path.clone());
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .debug_selector(move || format!("worktree_finish_changes_{ix}")),
             );
-            for subject in &preview.commit_subjects {
-                row_el = row_el.child(div().text_size(theme.ui_text(12.0)).child(subject.clone()));
+            if expanded {
+                for subject in &preview.commit_subjects {
+                    row_el =
+                        row_el.child(div().text_size(theme.ui_text(12.0)).child(subject.clone()));
+                }
+                for path in &preview.touched_paths {
+                    row_el = row_el.child(
+                        div()
+                            .text_size(theme.ui_text(12.0))
+                            .child(path.display().to_string()),
+                    );
+                }
             }
         }
         detail = detail.child(row_el);
@@ -1351,10 +1420,39 @@ pub(in crate::view) fn panel(
         .flex_col()
         .gap_1();
 
+    let mut effective_requests = selected_requests.clone();
+    if let Some(run) = &matching_run {
+        for request in &mut effective_requests {
+            if run
+                .sources
+                .iter()
+                .any(|source| source.path == request.path && source.cleanup_disqualified.is_some())
+            {
+                request.remove_after = false;
+            }
+        }
+    }
+    let remove_count = effective_requests
+        .iter()
+        .filter(|source| source.remove_after)
+        .count();
+    let cleanup_summary = match language {
+        Language::English => format!(
+            "Folders: {} kept · {} eligible for removal after checks",
+            selected_requests.len() - remove_count,
+            remove_count
+        ),
+        Language::TraditionalChinese => format!(
+            "資料夾：保留 {} 個 · 預計通過檢查後移除 {} 個",
+            selected_requests.len() - remove_count,
+            remove_count
+        ),
+    };
+    summary_box = summary_box.child(description(theme, cleanup_summary));
     for line in finish_impact(
         language,
         draft.mode,
-        &selected_requests,
+        &effective_requests,
         &draft.target_branch,
     ) {
         summary_box = summary_box.child(
@@ -1365,7 +1463,26 @@ pub(in crate::view) fn panel(
         );
     }
 
+    if draft.mode == FinishMode::MergeInto && selected_requests.len() > 1 {
+        summary_box = summary_box.child(description(theme, language.text(
+            "Each preview compares against the starting target. Earlier merges may change later results.",
+            "每筆預覽各自與起始目標比較，後續結果可能因先前的合併而改變。",
+        ).to_owned()));
+    }
     if let Some(run) = &matching_run {
+        for source in run.sources.iter().filter(|source| source.remove_after) {
+            if let Some(reason) = &source.cleanup_disqualified {
+                summary_box = summary_box.child(description(
+                    theme,
+                    format!(
+                        "{} · {} · {}",
+                        source.path.display(),
+                        language.text("Folder will be kept", "將保留資料夾"),
+                        super::queue::blocker_text(reason, language)
+                    ),
+                ));
+            }
+        }
         for blocker in &run.preview_blockers {
             summary_box = summary_box.child(
                 div()
@@ -1490,6 +1607,86 @@ pub(in crate::view) fn panel(
                         ),
                 ),
         )
+        .when(
+            !draft.batch_mode && !draft.target_branch.is_empty(),
+            |page| {
+                let source = selected_requests
+                    .first()
+                    .map(|s| compact_name(&s.branch))
+                    .unwrap_or_default();
+                let target = compact_name(&draft.target_branch);
+                let direction = match draft.mode {
+                    FinishMode::MergeInto => format!("{source} → {target}"),
+                    FinishMode::RebaseOnto => match language {
+                        Language::English => format!("Rebase {source} onto {target}"),
+                        Language::TraditionalChinese => format!("將 {source} 變基至 {target}"),
+                    },
+                };
+                page.child(
+                    div()
+                        .id("worktree_finish_direction")
+                        .debug_selector(|| "worktree_finish_direction".into())
+                        .min_w_0()
+                        .truncate()
+                        .px_2()
+                        .py_1()
+                        .text_size(theme.ui_text(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(direction)
+                        .gitcomet_tooltip(theme, confirm_label.clone()),
+                )
+            },
+        )
+        .child(
+            components::Button::new(
+                "worktree_finish_batch_mode",
+                if draft.batch_mode {
+                    language.text("Add source worktrees…", "加入來源工作樹…")
+                } else {
+                    language.text("Use batch finish…", "改用批次收尾…")
+                },
+            )
+            .style(components::ButtonStyle::Subtle)
+            .on_click(theme, cx, |this, _, _, cx| {
+                if let Some(draft) = this.worktree_finish_setup.as_mut() {
+                    draft.batch_mode = true;
+                    if let Some(row) = draft.rows.iter().find(|row| {
+                        !row.selected
+                            && !row.bare
+                            && !row.detached
+                            && row
+                                .branch
+                                .as_deref()
+                                .is_some_and(|b| b != draft.target_branch)
+                    }) {
+                        this.selected_path = Some(row.path.clone());
+                    }
+                }
+                cx.notify();
+            })
+            .debug_selector(|| "worktree_finish_batch_mode".to_owned()),
+        )
+        .when(draft.batch_mode && selected_requests.len() == 1, |page| {
+            page.child(
+                components::Button::new(
+                    "worktree_finish_single_mode",
+                    language.text("Use single-worktree preview", "返回單筆預覽"),
+                )
+                .style(components::ButtonStyle::Subtle)
+                .on_click(theme, cx, |this, _, _, cx| {
+                    if let Some(draft) = this.worktree_finish_setup.as_mut() {
+                        draft.batch_mode = false;
+                        this.selected_path = draft
+                            .rows
+                            .iter()
+                            .find(|row| row.selected)
+                            .map(|row| row.path.clone());
+                    }
+                    cx.notify();
+                })
+                .debug_selector(|| "worktree_finish_single_mode".to_owned()),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -1498,20 +1695,25 @@ pub(in crate::view) fn panel(
                 .border_t_1()
                 .border_b_1()
                 .border_color(theme.colors.stroke.default)
-                .child(
-                    div()
-                        .w(relative(0.42))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .border_r_1()
-                        .border_color(theme.colors.stroke.default)
-                        .child(title(
-                            theme,
-                            language.text("Source worktrees", "來源工作樹"),
-                        ))
-                        .child(rows_container),
-                )
+                .when(draft.batch_mode, |body| {
+                    body.child(
+                        div()
+                            .w(relative(0.42))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .border_r_1()
+                            .border_color(theme.colors.stroke.default)
+                            .child(title(
+                                theme,
+                                language.text(
+                                    "Execution order · select sources",
+                                    "執行順序 · 勾選來源",
+                                ),
+                            ))
+                            .child(rows_container),
+                    )
+                })
                 .child(detail),
         )
         .child(
@@ -1595,6 +1797,7 @@ pub(in crate::view) fn panel(
                                 }));
                             this.open_queue(repo_id, run_id, cx);
                         })
+                        .max_w(relative(0.58))
                         .gitcomet_tooltip(theme, confirm_label)
                         .debug_selector(|| "worktree_finish_confirm_go".to_string()),
                 ),

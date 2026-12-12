@@ -762,6 +762,12 @@ impl GitCometView {
             self.worktree_page_repo = None;
         }
         self.observe_worktree_sync_handoff(cx);
+        if uncover {
+            self.worktree_action = None;
+            self.worktree_switch_task = None;
+        } else if self.worktree_action.is_some() {
+            cx.notify();
+        }
         self.observe_finish_file(cx);
         if commit_selected {
             // The details pane shows the highlighted commit: a selection

@@ -240,6 +240,11 @@ pub(super) fn build_history_base_cache(
     }
 
     let mut base = HistoryBaseCache {
+        paged_branch_steps: super::branch_navigation::paged_branch_steps(
+            &page.commits,
+            &visible_indices,
+            &visible_ix_by_commit,
+        ),
         request,
         visible_indices,
         visible_ix_by_commit: Arc::new(visible_ix_by_commit),

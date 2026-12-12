@@ -422,6 +422,14 @@ pub(in super::super) struct SidebarPaneView {
     worktree_workspace_loading: bool,
     worktree_workspace_mount: WorktreeWorkspaceMount,
     worktree_sync: Option<worktree_workspace_sync::Draft>,
+    workspace_rows: Vec<worktree_workspace::keyboard::RowFocus>,
+    workspace_scroll: ScrollHandle,
+    workspace_filter: u8,
+    workspace_wide: bool,
+    workspace_owner: Option<Arc<std::path::Path>>,
+    workspace_selected: Vec<PathBuf>,
+    workspace_search: Entity<TextInput>,
+    _workspace_search_subscription: gpui::Subscription,
     pub(in super::super) active_context_menu_invoker: Option<SharedString>,
     selected_branch: Option<SelectedBranch>,
     // A branch can appear in several pinned groups and as an individual pin.
@@ -599,6 +607,25 @@ impl SidebarPaneView {
             }
         });
 
+        let workspace_search = cx.new(|cx| {
+            TextInput::new_inert(
+                TextInputOptions {
+                    placeholder: text(
+                        cx,
+                        "Search branch or path · ↓ results",
+                        "搜尋分支或路徑 · ↓ 選取結果",
+                    )
+                    .into(),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let workspace_search_subscription = cx.subscribe(
+            &workspace_search,
+            |_, _, _: &crate::kit::TextInputChanged, cx| cx.notify(),
+        );
+
         let file_search_scroll = ScrollHandle::new();
         let file_browser_search_input = cx.new(|cx| {
             let mut input = TextInput::new_inert(
@@ -743,6 +770,14 @@ impl SidebarPaneView {
             worktree_workspace_loading: false,
             worktree_workspace_mount: WorktreeWorkspaceMount::Hidden,
             worktree_sync: None,
+            workspace_rows: Vec::new(),
+            workspace_scroll: ScrollHandle::new(),
+            workspace_filter: 0,
+            workspace_wide: false,
+            workspace_owner: None,
+            workspace_selected: Vec::new(),
+            workspace_search,
+            _workspace_search_subscription: workspace_search_subscription,
             active_context_menu_invoker: None,
             selected_branch: None,
             selected_branch_pin_key: None,
@@ -2330,6 +2365,7 @@ impl Render for SidebarPaneView {
             self.render_count += 1;
             self.rendered_rows = 0;
         }
+        self.workspace_wide = window.viewport_size().width >= px(1100.0);
         if self.worktree_workspace_mount == WorktreeWorkspaceMount::Main {
             let theme = self.theme;
             let scale = ui_scale::UiScale::current(cx);
@@ -2347,7 +2383,7 @@ impl Render for SidebarPaneView {
                     div()
                         .size_full()
                         .min_h_0()
-                        .max_w(scale.px(840.0))
+                        .max_w(scale.px(1280.0))
                         .p(scale.px(16.0))
                         .flex()
                         .flex_col()

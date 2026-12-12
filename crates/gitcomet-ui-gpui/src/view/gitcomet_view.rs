@@ -1299,6 +1299,7 @@ impl GitCometView {
             state: Arc::clone(&initial_state),
             window_handle: window.window_handle(),
             worktree_switch_task: None,
+            worktree_action: None,
             worktree_sync_handoff: None,
             pending_finish_file: None,
             worktree_page_repo: None,

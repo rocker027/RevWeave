@@ -1529,7 +1529,7 @@ impl Render for StandaloneBuffer {
 
 #[derive(Default)]
 pub(super) struct Routing {
-    generation: u64,
+    pub(super) generation: u64,
     pub(super) pending: Vec<(PathBuf, PathBuf, bool)>,
     previous_failures: BTreeMap<PathBuf, Option<OperationId>>,
 }
@@ -1546,6 +1546,7 @@ impl GitCometView {
         self.pending_finish_file = None;
         self.worktree_sync_handoff = None;
         self.worktree_switch_task = None;
+        self.worktree_action = None;
         for (_, _, display) in &mut self.document_routing.pending {
             *display = false;
         }
@@ -1703,6 +1704,7 @@ impl GitCometView {
         // A foreground document can also arrive directly from another window.
         if display {
             self.worktree_switch_task = None;
+            self.worktree_action = None;
         }
         self.document_routing
             .previous_failures

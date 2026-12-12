@@ -1,3 +1,5 @@
+mod conflict;
+
 use super::*;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
@@ -168,10 +170,70 @@ fn item_label(phase: &ItemPhase, language: Language) -> &'static str {
         ItemPhase::AwaitingReview { .. } => language.text("Awaiting review", "待檢閱"),
         ItemPhase::AwaitingCredential { .. } => language.text("Credentials needed", "需要憑證"),
         ItemPhase::NeedsDecision { .. } => language.text("Decision needed", "需要決定"),
-        ItemPhase::Done(_) => language.text("Completed", "已完成"),
+        ItemPhase::Done(ItemOutcome::NothingNew) => language.text("Unchanged", "無新增"),
+        ItemPhase::Done(_) => language.text("Completed", "已整合"),
         ItemPhase::Skipped(_) => language.text("Skipped", "已略過"),
         ItemPhase::Failed { .. } => language.text("Failed", "失敗"),
     }
+}
+
+pub(in crate::view) fn result_summary(run: &WorktreeFinishRun, language: Language) -> String {
+    let results = summarize_results(
+        run.sources
+            .iter()
+            .map(|source| (&source.phase, &source.cleanup)),
+        language,
+    );
+    if run.phase == RunPhase::Aborted {
+        format!(
+            "{} · {results}",
+            language.text("Finish stopped", "收尾已停止")
+        )
+    } else {
+        results
+    }
+}
+
+fn summarize_results<'a>(
+    sources: impl Iterator<Item = (&'a ItemPhase, &'a CleanupOutcome)>,
+    language: Language,
+) -> String {
+    let (mut completed, mut unchanged, mut skipped, mut failed) = (0, 0, 0, 0);
+    let (mut removed, mut kept) = (0, 0);
+    for (phase, cleanup) in sources {
+        match phase {
+            ItemPhase::Done(ItemOutcome::NothingNew) => unchanged += 1,
+            ItemPhase::Done(_) => completed += 1,
+            ItemPhase::Skipped(_) => skipped += 1,
+            ItemPhase::Failed { .. } => failed += 1,
+            _ => {}
+        }
+        match cleanup {
+            CleanupOutcome::Removed => removed += 1,
+            CleanupOutcome::Kept(_) => kept += 1,
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    for (count, label) in [
+        (completed, language.text("Completed", "已整合")),
+        (unchanged, language.text("Unchanged", "無新增")),
+        (skipped, language.text("Skipped", "已略過")),
+        (failed, language.text("Failed", "失敗")),
+        (removed, language.text("Folders removed", "已移除資料夾")),
+        (
+            kept,
+            language.text("Folders kept after checks", "檢查後保留資料夾"),
+        ),
+    ] {
+        if count > 0 {
+            parts.push(format!("{label} {count}"));
+        }
+    }
+    if parts.is_empty() {
+        return language.text("No results yet", "尚無執行結果").to_owned();
+    }
+    parts.join(" · ")
 }
 
 fn conflict_snapshot(phase: &ItemPhase) -> Option<&FinishSnapshot> {
@@ -189,6 +251,39 @@ fn conflict_snapshot(phase: &ItemPhase) -> Option<&FinishSnapshot> {
             | DriftKind::Unexpected { snapshot, .. } => Some(snapshot),
         },
         _ => None,
+    }
+}
+
+fn skip_label(phase: &ItemPhase, language: Language) -> &'static str {
+    if matches!(
+        phase,
+        ItemPhase::PausedConflict { .. }
+            | ItemPhase::AgentDispatched { .. }
+            | ItemPhase::AwaitingReview { .. }
+    ) {
+        language.text("Restore this item and continue", "還原此筆並繼續")
+    } else {
+        language.text("Skip item", "略過此筆")
+    }
+}
+
+fn stop_label(run: &WorktreeFinishRun, language: Language) -> &'static str {
+    let has_operation = match run.phase {
+        RunPhase::Paused { current } => run
+            .sources
+            .get(current)
+            .and_then(|source| conflict_snapshot(&source.phase))
+            .is_some_and(|snapshot| {
+                snapshot.operation != gitcomet_core::worktree_finish::FinishOperation::None
+                    || snapshot.has_squash_msg
+                    || !conflict_paths(snapshot).is_empty()
+            }),
+        _ => false,
+    };
+    if has_operation {
+        language.text("Stop finish, keep conflict state", "停止收尾，保留衝突狀態")
+    } else {
+        language.text("Stop remaining items", "停止剩餘項目")
     }
 }
 
@@ -210,10 +305,19 @@ fn close_button(
 ) -> gpui::AnyElement {
     components::Button::new(
         "worktree_finish_queue_close",
-        language.text("Close", "關閉"),
+        language.text("Return to workspace", "返回工作區"),
     )
     .style(components::ButtonStyle::Outlined)
     .on_click(theme, cx, |this, _, _, cx| this.close(cx))
+    .gitcomet_tooltip(
+        theme,
+        language
+            .text(
+                "Return to the workspace. A confirmed finish run stays active.",
+                "返回工作區，已確認的收尾作業會保留。",
+            )
+            .into(),
+    )
     .debug_selector(|| "worktree_finish_queue_close".to_string())
     .into_any_element()
 }
@@ -222,7 +326,7 @@ fn short_sha(id: &gitcomet_core::domain::CommitId) -> &str {
     id.as_ref().get(0..8).unwrap_or(id.as_ref())
 }
 
-fn blocker_text(blocker: &CleanupBlocker, language: Language) -> String {
+pub(super) fn blocker_text(blocker: &CleanupBlocker, language: Language) -> String {
     match blocker {
         CleanupBlocker::PrimaryWorktree => language
             .text("Primary worktree cannot be removed", "主工作樹無法移除")
@@ -330,13 +434,18 @@ pub(super) fn panel(
         RunPhase::Paused { .. } => language.text("Paused", "已暫停"),
         RunPhase::CleanupCheck => language.text("Checking cleanup", "重查清理條件中"),
         RunPhase::CleaningUp => language.text("Cleaning up", "清理工作樹中"),
-        RunPhase::Finished => language.text("Finished", "已完成"),
+        RunPhase::Finished => language.text("Queue ended", "佇列已結束"),
         RunPhase::Aborted => language.text("Aborted", "已中止"),
     };
 
     let selected = selected_source(run, this.selected_path.as_deref());
+    let paused_conflict = selected.is_some_and(|ix| {
+        run.phase == (RunPhase::Paused { current: ix })
+            && matches!(run.sources[ix].phase, ItemPhase::PausedConflict { .. })
+    });
     let mut rows = div()
         .id("worktree_finish_queue_rows")
+        .track_scroll(&this.sources_scroll)
         .debug_selector(|| "worktree_finish_queue_rows".to_string())
         .w(gpui::relative(0.35))
         .max_w(px(420.0))
@@ -348,7 +457,7 @@ pub(super) fn panel(
         .flex_col()
         .overflow_y_scroll();
     let mut detail = div()
-        .id("worktree_finish_queue_detail")
+        .id(("worktree_finish_queue_detail", selected.unwrap_or_default()))
         .debug_selector(|| "worktree_finish_queue_detail".to_string())
         .flex_1()
         .min_w_0()
@@ -388,7 +497,11 @@ pub(super) fn panel(
                     div()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{}. {}", ix + 1, src.branch)),
+                        .child(format!(
+                            "{}. {}",
+                            ix + 1,
+                            crate::view::worktree_actions::compact_name(&src.branch)
+                        )),
                 )
                 .child(
                     div()
@@ -397,9 +510,13 @@ pub(super) fn panel(
                         .text_color(theme.colors.foreground.secondary)
                         .child(item_label(&src.phase, language)),
                 )
+                .gitcomet_tooltip(
+                    theme,
+                    format!("{}\n{}", src.branch, src.path.display()).into(),
+                )
                 .on_activate(
                     false,
-                    controls::ControlActivation::Composite,
+                    controls::ControlActivation::Action,
                     cx.listener(move |this, _e: &gpui::ClickEvent, _, cx| {
                         this.selected_path = Some(path.clone());
                         cx.notify();
@@ -666,22 +783,42 @@ pub(super) fn panel(
             }),
         };
 
+        let title = if paused_conflict {
+            format!(
+                "{} / {}   ·   {} → {}",
+                ix + 1,
+                run.sources.len(),
+                src.branch,
+                run.target.branch
+            )
+        } else {
+            src.branch.clone()
+        };
         let mut card = div()
             .min_w_0()
+            .flex_none()
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 div()
+                    .id("worktree_finish_source_title")
+                    .min_w_0()
+                    .truncate()
                     .text_size(theme.ui_text(17.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(src.branch.clone()),
+                    .child(title.clone())
+                    .gitcomet_tooltip(theme, title.into()),
             )
             .child(
                 div()
                     .text_size(theme.ui_text(12.0))
                     .text_color(theme.colors.foreground.secondary)
-                    .child(src.path.display().to_string()),
+                    .id("worktree_finish_source_path")
+                    .min_w_0()
+                    .truncate()
+                    .child(src.path.display().to_string())
+                    .gitcomet_tooltip(theme, src.path.display().to_string().into()),
             )
             .child(div().text_size(theme.ui_text(13.0)).child(status_text));
         if let Some(site) = src.phase.conflict_site()
@@ -691,7 +828,15 @@ pub(super) fn panel(
                 Language::English => format!("Execution worktree: {}", site.display()),
                 Language::TraditionalChinese => format!("執行工作樹：{}", site.display()),
             };
-            card = card.child(div().text_size(theme.ui_text(12.0)).child(label));
+            card = card.child(
+                div()
+                    .id("worktree_finish_execution_site")
+                    .text_size(theme.ui_text(12.0))
+                    .min_w_0()
+                    .truncate()
+                    .child(label.clone())
+                    .gitcomet_tooltip(theme, label.into()),
+            );
         }
         if src.squash {
             card = card.child(
@@ -717,11 +862,7 @@ pub(super) fn panel(
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(language.text("Conflicted files", "衝突檔案")),
-                    );
+                    .min_w_0();
                 for (file_index, path) in paths.into_iter().enumerate() {
                     let label = path.display().to_string();
                     if run.phase == (RunPhase::Paused { current: ix })
@@ -741,12 +882,12 @@ pub(super) fn panel(
                                 .text("Open file with conflict markers", "開啟仍含衝突標記的檔案")
                         };
                         files = files.child(
-                            components::Button::new(id.clone(), label)
+                            components::Button::new(id.clone(), format!("{tooltip}  ·  {label}"))
                                 .style(components::ButtonStyle::Outlined)
                                 .truncate_label()
                                 .on_click(theme, cx, move |_, _, _, cx| cx.emit(file.clone()))
                                 .debug_selector(|| id)
-                                .gitcomet_tooltip(theme, tooltip.into()),
+                                .gitcomet_tooltip(theme, format!("{tooltip}\n{label}").into()),
                         );
                     } else {
                         files = files.child(div().text_size(theme.ui_text(12.0)).child(label));
@@ -781,6 +922,12 @@ pub(super) fn panel(
     }
 
     let mut notes = div().px_2().py_1().flex().flex_col().gap_1();
+    if matches!(run.phase, RunPhase::Paused { .. }) {
+        notes = notes.child(div().child(language.text(
+            "Stopping preserves the current Git state. Earlier completed items still undergo any requested folder cleanup.",
+            "停止收尾會保留目前 Git 狀態。先前已完成的項目仍會執行已勾選的資料夾清理檢查。",
+        )));
+    }
     if let Some(error) = &run.last_error {
         notes = notes.child(
             div()
@@ -876,13 +1023,18 @@ pub(super) fn panel(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(theme.ui_text(15.0))
-                        .child(mode_label),
+                        .id("worktree_finish_queue_target")
+                        .min_w_0()
+                        .truncate()
+                        .child(mode_label.clone())
+                        .gitcomet_tooltip(theme, mode_label.into()),
                 )
                 .child(
                     div()
                         .text_size(theme.ui_text(12.0))
                         .text_color(theme.colors.foreground.secondary)
-                        .child(phase_label),
+                        .child(phase_label)
+                        .child(div().child(result_summary(run, language))),
                 ),
         )
         .child(
@@ -906,11 +1058,14 @@ pub(super) fn panel(
                 .items_center()
                 .justify_end()
                 .gap_2()
+                .when(paused_conflict, |footer| {
+                    footer.child(conflict::restore(run_id, theme, language, cx))
+                })
                 .when(can_abort_paused, |d| {
                     d.child(
                         components::Button::new(
                             "worktree_finish_abort_remaining",
-                            language.text("Abort remaining", "中止剩餘"),
+                            stop_label(run, language),
                         )
                         .style(components::ButtonStyle::Danger)
                         .on_click(theme, cx, move |this, _, _, _| {
@@ -928,7 +1083,7 @@ pub(super) fn panel(
                     d.child(
                         components::Button::new(
                             "worktree_finish_reconfirm_abort",
-                            language.text("Abort remaining", "中止剩餘"),
+                            language.text("Stop remaining items", "停止剩餘項目"),
                         )
                         .style(components::ButtonStyle::Danger)
                         .on_click(theme, cx, move |this, _e, _w, _cx| {
@@ -993,175 +1148,8 @@ fn render_paused_item_actions(
     let run_id = run.id;
     let src = &run.sources[item];
     match &src.phase {
-        ItemPhase::PausedConflict {
-            site,
-            stops,
-            before_head,
-            snapshot,
-        } => {
-            if run.mode == FinishMode::MergeInto && src.squash {
-                card = card.child(
-                    div()
-                        .text_size(theme.ui_text(11.0))
-                        .text_color(theme.colors.status.warning.foreground)
-                        .child(language.text(
-                            "This is a Squash merge conflict (no MERGE_HEAD). Resolve conflicts, then use Recheck & Continue or Skip here.",
-                            "這是 Squash 合併的衝突（無 MERGE_HEAD）。解完衝突後請在此面板按重新檢查並繼續，或略過此筆。",
-                        )),
-                );
-            }
-            let site_open = site.clone();
-            let ai_site = site.clone();
-            let ai_head = before_head.clone();
-            let ai_stops = *stops;
-            let has_conflicts =
-                !snapshot.unmerged.is_empty() || !snapshot.conflict_marker_paths.is_empty();
-            if let Some(error) = &run.agent_dispatch.last_error {
-                card = card.child(
-                    div()
-                        .text_color(theme.colors.status.danger.foreground)
-                        .child(error.clone()),
-                );
-            }
-            let mut action_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(
-                    components::Button::new(
-                        "worktree_finish_resolve_with_ai",
-                        language.text("Resolve with AI", "讓 AI 解決衝突"),
-                    )
-                    .style(components::ButtonStyle::Filled)
-                    .disabled(src.agent_receipt_unknown || !has_conflicts)
-                    .on_click(theme, cx, move |this, _, _, _| {
-                        this.store.dispatch(Msg::WorktreeFinish(
-                            WorktreeFinishMsg::ResolveWithAi {
-                                run_id,
-                                item,
-                                site: ai_site.clone(),
-                                stops: ai_stops,
-                                before_head: ai_head.clone(),
-                            },
-                        ));
-                    })
-                    .debug_selector(|| "worktree_finish_resolve_with_ai".to_string()),
-                )
-                .child(
-                    components::Button::new(
-                        "worktree_finish_open_site",
-                        language.text("Open conflict worktree", "開啟衝突工作樹"),
-                    )
-                    .style(components::ButtonStyle::Outlined)
-                    .on_click(theme, cx, move |this, _e, _w, cx| {
-                        this.store.dispatch(Msg::OpenRepo(site_open.clone()));
-                        this.close(cx);
-                    })
-                    .debug_selector(|| "worktree_finish_open_site".to_string()),
-                )
-                .child(
-                    components::Button::new(
-                        "worktree_finish_recheck",
-                        language.text("Recheck", "重新檢查"),
-                    )
-                    .style(components::ButtonStyle::Outlined)
-                    .on_click(theme, cx, move |this, _e, _w, _cx| {
-                        this.store
-                            .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Recheck { run_id }));
-                    })
-                    .debug_selector(|| "worktree_finish_recheck".to_string()),
-                )
-                .child(
-                    components::Button::new(
-                        "worktree_finish_load_agents",
-                        language.text("Orca agents…", "派給 Orca agent…"),
-                    )
-                    .style(components::ButtonStyle::Outlined)
-                    .on_click(theme, cx, move |this, _e, _w, _cx| {
-                        this.store
-                            .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::LoadAgents {
-                                run_id,
-                            }));
-                    })
-                    .debug_selector(|| "worktree_finish_load_agents".to_string()),
-                )
-                .child(
-                    components::Button::new(
-                        "worktree_finish_skip",
-                        language.text("Skip item", "略過此筆"),
-                    )
-                    .style(components::ButtonStyle::Danger)
-                    .on_click(theme, cx, move |this, _e, _w, _cx| {
-                        this.store
-                            .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::SkipItem { run_id }));
-                    })
-                    .debug_selector(|| "worktree_finish_skip".to_string()),
-                );
-
-            if src.agent_receipt_unknown {
-                card = card.child(
-                    div()
-                        .text_size(theme.ui_text(11.0))
-                        .text_color(theme.colors.status.warning.foreground)
-                        .child(language.text(
-                            "A previous agent launch receipt is uncertain or still active; fresh dispatch is disabled to prevent duplicate agents.",
-                            "先前派工收據不明或代理可能仍在執行，已停用重複派工；請先檢查工作區或重新檢查 Git。",
-                        )),
-                );
-            }
-            match &run.agent_dispatch.installed {
-                Loadable::Ready(agents) if !agents.is_empty() => {
-                    for (ix, agent) in agents.iter().enumerate() {
-                        let agent_id = agent.id.clone();
-                        let label = format!("▶ {}", agent.name);
-                        action_row = action_row.child(
-                            components::Button::new(
-                                format!("worktree_finish_dispatch_agent_{ix}"),
-                                label,
-                            )
-                            .style(components::ButtonStyle::Filled)
-                            .disabled(src.agent_receipt_unknown)
-                            .on_click(theme, cx, move |this, _e, _w, _cx| {
-                                this.store.dispatch(Msg::WorktreeFinish(
-                                    WorktreeFinishMsg::DispatchAgent {
-                                        run_id,
-                                        agent_id: agent_id.clone(),
-                                    },
-                                ));
-                            })
-                            .debug_selector(move || format!("worktree_finish_dispatch_agent_{ix}")),
-                        );
-                    }
-                }
-                Loadable::Loading => {
-                    action_row = action_row.child(
-                        div()
-                            .text_size(theme.ui_text(11.0))
-                            .text_color(theme.colors.foreground.secondary)
-                            .child(language.text("Querying Orca…", "查詢 Orca agent 中…")),
-                    );
-                }
-                Loadable::Error(_) | Loadable::Ready(_) => {
-                    if matches!(
-                        run.agent_dispatch.availability,
-                        Some(AgentDispatchAvailability::NotFound)
-                    ) {
-                        card = card.child(
-                            div()
-                                .text_size(theme.ui_text(11.0))
-                                .text_color(theme.colors.foreground.secondary)
-                                .child(language.text(
-                                    "Orca CLI not found — resolve conflicts manually in tab.",
-                                    "找不到 Orca CLI，請在分頁手動解決衝突。",
-                                )),
-                        );
-                    }
-                }
-                Loadable::NotLoaded => {}
-            }
-
-            card = card.child(action_row);
+        ItemPhase::PausedConflict { .. } => {
+            return conflict::paused_actions(card, run, item, theme, language, cx);
         }
         ItemPhase::AgentLaunching { agent_id, .. } => {
             card = card.child(
@@ -1283,7 +1271,7 @@ fn render_paused_item_actions(
                         .child(
                             components::Button::new(
                                 "worktree_finish_skip",
-                                language.text("Skip item", "略過此筆"),
+                                skip_label(&src.phase, language),
                             )
                             .style(components::ButtonStyle::Danger)
                             .on_click(theme, cx, move |this, _e, _w, _cx| {
@@ -1370,7 +1358,7 @@ fn render_paused_item_actions(
                         .child(
                             components::Button::new(
                                 "worktree_finish_skip",
-                                language.text("Skip item", "略過此筆"),
+                                skip_label(&src.phase, language),
                             )
                             .style(components::ButtonStyle::Outlined)
                             .on_click(
@@ -1428,7 +1416,7 @@ fn render_paused_item_actions(
                     row = row.child(
                         components::Button::new(
                             "worktree_finish_skip",
-                            language.text("Skip item", "略過此筆"),
+                            skip_label(&src.phase, language),
                         )
                         .style(components::ButtonStyle::Subtle)
                         .on_click(theme, cx, move |this, _e, _w, _cx| {
@@ -1479,7 +1467,7 @@ fn render_paused_item_actions(
                         .child(
                             components::Button::new(
                                 "worktree_finish_skip",
-                                language.text("Skip item", "略過此筆"),
+                                skip_label(&src.phase, language),
                             )
                             .style(components::ButtonStyle::Outlined)
                             .on_click(
@@ -1512,7 +1500,7 @@ fn render_paused_item_actions(
                 div().flex().items_center().gap_1().child(
                     components::Button::new(
                         "worktree_finish_skip",
-                        language.text("Skip item", "略過此筆"),
+                        skip_label(&src.phase, language),
                     )
                     .style(components::ButtonStyle::Outlined)
                     .on_click(theme, cx, move |this, _e, _w, _cx| {
@@ -1530,6 +1518,76 @@ fn render_paused_item_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_result_summary_separates_integrations_skips_failures_and_cleanup() {
+        let entries = [
+            (
+                ItemPhase::Done(ItemOutcome::Merged {
+                    commit: CommitId("a".into()),
+                }),
+                CleanupOutcome::Removed,
+            ),
+            (
+                ItemPhase::Done(ItemOutcome::NothingNew),
+                CleanupOutcome::Kept(CleanupBlocker::DirtyOrUntracked),
+            ),
+            (
+                ItemPhase::Skipped(SkipReason::UserSkipped),
+                CleanupOutcome::NotRequested,
+            ),
+            (
+                ItemPhase::Failed {
+                    message: "failed".into(),
+                    output: None,
+                },
+                CleanupOutcome::NotRequested,
+            ),
+            (ItemPhase::Queued, CleanupOutcome::Pending),
+        ];
+        assert_eq!(
+            summarize_results(
+                entries.iter().map(|(phase, cleanup)| (phase, cleanup)),
+                Language::TraditionalChinese
+            ),
+            "已整合 1 · 無新增 1 · 已略過 1 · 失敗 1 · 已移除資料夾 1 · 檢查後保留資料夾 1"
+        );
+        assert_eq!(
+            summarize_results(
+                entries.iter().map(|(phase, cleanup)| (phase, cleanup)),
+                Language::English
+            ),
+            "Completed 1 · Unchanged 1 · Skipped 1 · Failed 1 · Folders removed 1 · Folders kept after checks 1"
+        );
+        assert_eq!(
+            summarize_results(std::iter::empty(), Language::TraditionalChinese),
+            "尚無執行結果"
+        );
+    }
+
+    #[test]
+    fn queue_skip_label_discloses_restore_only_when_the_step_is_aborted() {
+        let phase = ItemPhase::PausedConflict {
+            site: "target".into(),
+            stops: 1,
+            before_head: CommitId("a".into()),
+            snapshot: FinishSnapshot::default(),
+        };
+        assert_eq!(
+            skip_label(&phase, Language::TraditionalChinese),
+            "還原此筆並繼續"
+        );
+        assert_eq!(
+            skip_label(
+                &ItemPhase::Failed {
+                    message: "failed".into(),
+                    output: None
+                },
+                Language::TraditionalChinese
+            ),
+            "略過此筆"
+        );
+    }
 
     #[test]
     fn queue_reports_each_actual_conflict_once_across_index_and_marker_results() {

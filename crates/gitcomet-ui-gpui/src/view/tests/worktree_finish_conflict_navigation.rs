@@ -57,6 +57,23 @@ fn worktree_finish_conflict_file_opens_the_unopened_target_checkout_without_cont
     open_topic_finish_preview(cx, &view, &store, &linked);
     confirm_and_wait_for_conflict(cx, &view);
 
+    for theme in [AppTheme::gitcomet_dark(), AppTheme::gitcomet_light()] {
+        cx.simulate_resize(gpui::size(px(820.), px(780.)));
+        cx.update(|_, app| view.update(app, |root, cx| root.set_theme(theme, cx)));
+        test_support::redraw(cx);
+        let file = cx.debug_bounds("worktree_finish_conflict_file_0").unwrap();
+        let check = cx.debug_bounds("worktree_finish_recheck").unwrap();
+        let ai = cx.debug_bounds("worktree_finish_resolve_with_ai").unwrap();
+        let restore = cx.debug_bounds("worktree_finish_skip").unwrap();
+        let stop = cx.debug_bounds("worktree_finish_abort_remaining").unwrap();
+        assert!(file.bottom() <= check.top() && check.bottom() <= ai.top());
+        assert!(check.bottom() <= restore.top());
+        for control in [file, check, ai, restore, stop] {
+            assert!(control.left() >= px(0.) && control.right() <= px(820.));
+            assert!(control.top() >= px(0.) && control.bottom() <= px(780.));
+        }
+    }
+
     let state = store.snapshot();
     assert_eq!(state.repos.len(), 1);
     assert_eq!(state.repos[0].spec.workdir, linked);
@@ -92,6 +109,17 @@ fn worktree_finish_conflict_file_opens_the_unopened_target_checkout_without_cont
                 })
         },
     );
+    pump_until(cx, "merge controls beside the paused finish banner", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.debug_bounds("worktree_finish_banner").is_some()
+            && cx.debug_bounds("merge_controls").is_some()
+    });
+    let banner = cx.debug_bounds("worktree_finish_banner").unwrap();
+    let merge = cx.debug_bounds("merge_controls").unwrap();
+    let create = cx.debug_bounds("create_branch").unwrap();
+    assert!(banner.size.width > px(0.) && banner.right() <= merge.left());
+    assert!(merge.right() <= create.left());
+    assert!(cx.debug_bounds("toolbar_branch_status").unwrap().right() <= px(820.));
     let state = store.snapshot();
     let run = state
         .worktree_finish_runs
@@ -151,6 +179,7 @@ fn selecting_another_queue_item_during_conflict_file_open_preserves_the_selectio
         shows(cx, "repository_view_worktrees")
     });
     open_topic_finish_preview(cx, &view, &store, &linked);
+    click(cx, "worktree_finish_batch_mode");
     click(cx, "worktree_finish_src_select_2");
     pump_until(cx, "ordered two-source preview", |cx| {
         sync_view_snapshot(cx, &view);
@@ -196,6 +225,12 @@ fn selecting_another_queue_item_during_conflict_file_open_preserves_the_selectio
         },
     );
     assert!(shows(cx, "worktree_finish_queue_item_1"));
+    assert!(!shows(cx, "worktree_finish_conflict_file_0"));
+    cx.simulate_keystrokes("up");
+    test_support::redraw(cx);
+    assert!(shows(cx, "worktree_finish_conflict_file_0"));
+    cx.simulate_keystrokes("down");
+    test_support::redraw(cx);
     assert!(!shows(cx, "worktree_finish_conflict_file_0"));
     assert!(cx.update(|_, app| {
         let root = view.read(app);

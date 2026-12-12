@@ -112,6 +112,36 @@ fn combined_tracking_ref_chip_targets_its_named_local_branch() {
     assert_eq!(history_branch_chip_target(&grouped_remotes), None);
 }
 
+#[test]
+fn selection_exposes_the_lane_without_hover_and_leaves_real_refs_and_inline_text_alone() {
+    use HistoryBranchNamesMode::{Inline, SeparateColumn};
+    let primary = CommitNodeState {
+        primary: true,
+        selected: true,
+        is_head: false,
+        is_stash_node: false,
+    };
+    let other = CommitNodeState {
+        primary: false,
+        ..primary
+    };
+    for theme in [AppTheme::gitcomet_dark(), AppTheme::gitcomet_light()] {
+        let mut row = test_row_visual(theme);
+        row.background =
+            crate::theme::composite_over(row.background, theme.colors.accent.subtle_background);
+        let hint = |node: CommitNodeState, mode, refs, hovered| {
+            node.lane_hint_color(mode, refs, hovered, theme, row)
+        };
+        let ink =
+            hint(primary, SeparateColumn, false, false).expect("keyboard selection names the lane");
+        assert!(contrast_ratio(ink, row.background) >= 4.5);
+        assert!(hint(primary, SeparateColumn, true, true).is_none());
+        assert!(hint(primary, Inline, false, true).is_none());
+        assert!(hint(other, SeparateColumn, false, false).is_none());
+        assert!(hint(other, SeparateColumn, false, true).is_some());
+    }
+}
+
 fn test_row_visual(theme: AppTheme) -> HistoryRowVisual {
     HistoryRowVisual {
         lane: history_graph::lane_color(theme, 3),

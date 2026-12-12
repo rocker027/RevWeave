@@ -803,6 +803,12 @@ mod badges {
                 left_group.right() <= right_group.left(),
                 "action groups must not overlap at {width}px {density:?}: {left_group:?}, {right_group:?}"
             );
+            let push = cx.debug_bounds("push").unwrap();
+            let create = cx.debug_bounds("create_branch").unwrap();
+            assert!(
+                push.bottom() <= create.top() || push.right() <= create.left(),
+                "Push and Create branch overlap at {width}px {density:?}: {push:?} {create:?}"
+            );
             for selector in [
                 "global_nav",
                 "worktree_badge",
@@ -857,10 +863,23 @@ mod badges {
         redraw(cx);
         let left_group = cx.debug_bounds("left_action_group").expect("left group");
         let controls = cx.debug_bounds("merge_controls").expect("merge controls");
+        let row = cx.debug_bounds("operation_action_row").expect("second row");
+        let action_bar = cx.debug_bounds("action_bar").expect("action bar");
+        assert!(row.top() >= left_group.bottom() && row.bottom() <= action_bar.bottom());
+        assert!(controls.top() >= row.top() && controls.bottom() <= row.bottom());
+        assert!(controls.right() <= cx.debug_bounds("create_branch").unwrap().left());
+        assert!(cx.debug_bounds("toolbar_branch_status").unwrap().right() <= row.right());
         assert!(
             controls.left() >= left_group.left() && controls.right() <= left_group.right(),
             "merge controls must not be clipped at minimum width ({density:?}): {controls:?} outside {left_group:?}"
         );
+
+        cx.simulate_resize(gpui::size(px(2100.), px(600.)));
+        redraw(cx);
+        assert!(cx.debug_bounds("operation_action_row").is_none());
+        let left = cx.debug_bounds("left_action_group").unwrap();
+        let merge = cx.debug_bounds("merge_controls").unwrap();
+        assert!(merge.top() >= left.top() && merge.bottom() <= left.bottom());
     }
 
     #[gpui::test]

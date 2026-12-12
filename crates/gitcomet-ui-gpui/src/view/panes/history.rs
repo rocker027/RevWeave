@@ -18,6 +18,7 @@ mod branch_navigation;
 mod cache_build;
 mod columns;
 pub(in crate::view) mod find;
+mod graph_toolbar;
 mod history_panel;
 mod indexed;
 pub(in crate::view) mod indexed_graph;

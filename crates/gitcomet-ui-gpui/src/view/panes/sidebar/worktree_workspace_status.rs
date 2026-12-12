@@ -8,17 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct WorktreeStatus {
     pub(super) available: bool,
     /// Number of changed entries, including individual untracked files.
     pub(super) dirty: Option<usize>,
     pub(super) divergence: Option<UpstreamDivergence>,
+    pub(super) conflicts: Option<usize>,
+    pub(super) recent: Vec<(String, String)>,
 }
 
 pub(super) fn read(
     common_dir: Option<&Path>,
     worktrees: &[Worktree],
+    current: &Path,
     cancellation: &CancellationToken,
 ) -> HashMap<PathBuf, WorktreeStatus> {
     // Git lists the primary checkout first, even when called from a linked one.
@@ -34,7 +37,12 @@ pub(super) fn read(
         {
             status.available = true;
             if !worktree.bare {
-                status.dirty = dirty_count(&worktree.path, &git_dir, cancellation);
+                if let Some((dirty, conflicts)) =
+                    dirty_counts(&worktree.path, &git_dir, cancellation)
+                {
+                    status.dirty = Some(dirty);
+                    status.conflicts = Some(conflicts);
+                }
             }
             if let Some((base, head)) = base.zip(commit(worktree)) {
                 status.divergence = if base == head {
@@ -42,6 +50,11 @@ pub(super) fn read(
                 } else {
                     divergence(common, base, head, cancellation)
                 };
+            }
+            if worktree.path == current
+                && let Some(head) = commit(worktree)
+            {
+                status.recent = recent_commits(common, head, cancellation).unwrap_or_default();
             }
             // The path can be replaced while a slow status command is running.
             if registered_git_dir(common, worktree).as_ref() != Some(&git_dir) {
@@ -56,11 +69,11 @@ pub(super) fn read(
 fn commit(worktree: &Worktree) -> Option<&str> {
     let head = worktree.head.as_ref()?;
     let id = head.as_ref();
-    (!worktree.bare
-        && !head.is_uncommitted()
-        && matches!(id.len(), 40 | 64)
-        && id.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then_some(id)
+    (!worktree.bare && !head.is_uncommitted() && valid_oid(id)).then_some(id)
+}
+
+fn valid_oid(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn read_command(path: &Path) -> Command {
@@ -89,7 +102,11 @@ fn read_output(
     (output.status.success() && output.stdout.len() <= limit).then_some(output.stdout)
 }
 
-fn dirty_count(path: &Path, git_dir: &Path, cancellation: &CancellationToken) -> Option<usize> {
+fn dirty_counts(
+    path: &Path,
+    git_dir: &Path,
+    cancellation: &CancellationToken,
+) -> Option<(usize, usize)> {
     let mut command = read_command(path);
     command.arg("--git-dir").arg(git_dir);
     command.args([
@@ -106,13 +123,15 @@ fn dirty_count(path: &Path, git_dir: &Path, cancellation: &CancellationToken) ->
     changed_entries(&output)
 }
 
-fn changed_entries(output: &[u8]) -> Option<usize> {
+fn changed_entries(output: &[u8]) -> Option<(usize, usize)> {
     let mut records = output.split_inclusive(|&byte| byte == 0);
     let mut count = 0;
+    let mut conflicts = 0;
     while let Some(record) = records.next() {
         let record = record.strip_suffix(b"\0")?;
         match record.first()? {
-            b'1' | b'u' | b'?' => {}
+            b'1' | b'?' => {}
+            b'u' => conflicts += 1,
             b'2' => {
                 // Git follows a rename/copy entry with its unadorned original path.
                 records.next()?.strip_suffix(b"\0")?;
@@ -122,7 +141,78 @@ fn changed_entries(output: &[u8]) -> Option<usize> {
         }
         count += 1;
     }
-    Some(count)
+    Some((count, conflicts))
+}
+
+/// Only the current checkout needs a recent-history preview.
+fn recent_commits(
+    common_dir: &Path,
+    head: &str,
+    cancellation: &CancellationToken,
+) -> Option<Vec<(String, String)>> {
+    commit_subjects(common_dir, head, 3, cancellation)
+}
+
+pub(super) const INCOMING_LIMIT: usize = 8;
+
+/// Use the same immutable tips as the divergence count, even if a ref moves during the read.
+pub(super) fn incoming_commits(
+    preview: &gitcomet_core::worktree_sync::WorktreeSyncPreview,
+    cancellation: &CancellationToken,
+) -> Option<Vec<(String, String)>> {
+    if preview.behind == 0 {
+        return Some(Vec::new());
+    }
+    let (head, base) = (preview.head.as_ref(), preview.base_head.as_ref());
+    if !valid_oid(head) || !valid_oid(base) || head.len() != base.len() {
+        return None;
+    }
+    let commits = commit_subjects(
+        &preview.common_dir,
+        &format!("{head}..{base}"),
+        INCOMING_LIMIT,
+        cancellation,
+    )?;
+    (commits.len() == preview.behind.min(INCOMING_LIMIT)).then_some(commits)
+}
+
+fn commit_subjects(
+    common_dir: &Path,
+    revisions: &str,
+    limit: usize,
+    cancellation: &CancellationToken,
+) -> Option<Vec<(String, String)>> {
+    let mut command = read_command(common_dir);
+    command
+        .args(["--git-dir=.", "log", "--no-show-signature", "--no-color"])
+        .arg(format!("--max-count={limit}"))
+        .arg("--format=%H%x00%s%x00")
+        .arg(revisions)
+        .arg("--");
+    let output = read_output(command, 1024 * 1024, cancellation)?;
+    parse_recent_commits(&output)
+}
+
+fn parse_recent_commits(output: &[u8]) -> Option<Vec<(String, String)>> {
+    let mut records = output.split_inclusive(|&byte| byte == 0);
+    let mut recent = Vec::new();
+    while let Some(head) = records.next() {
+        if head.iter().all(u8::is_ascii_whitespace) {
+            return Some(recent);
+        }
+        let head = std::str::from_utf8(head.strip_suffix(b"\0")?).ok()?.trim();
+        if !valid_oid(head) {
+            return None;
+        }
+        let subject = String::from_utf8_lossy(records.next()?.strip_suffix(b"\0")?)
+            .chars()
+            .take(512)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        // Abbreviate only when rendering. Navigation must never resolve a prefix.
+        recent.push((head.to_owned(), subject));
+    }
+    Some(recent)
 }
 
 fn divergence(
@@ -203,9 +293,19 @@ mod tests {
         let rows = [checkout(&primary), checkout(&linked)];
         let token = CancellationToken::new();
         let common = primary.join(".git");
-        let statuses = read(Some(&common), &rows, &token);
+        let statuses = read(Some(&common), &rows, &linked, &token);
         assert_eq!(statuses[&primary].dirty, Some(0));
         assert_eq!(statuses[&linked].dirty, Some(4));
+        assert_eq!(statuses[&linked].conflicts, Some(0));
+        assert_eq!(
+            statuses[&linked]
+                .recent
+                .iter()
+                .map(|(_, subject)| subject.as_str())
+                .collect::<Vec<_>>(),
+            vec!["linked two", "linked one", "base"]
+        );
+        assert!(statuses[&primary].recent.is_empty());
         assert_eq!(
             statuses[&linked].divergence,
             Some(UpstreamDivergence {
@@ -214,7 +314,10 @@ mod tests {
             })
         );
         fs::remove_file(linked.join("untracked/two")).unwrap();
-        assert_eq!(read(Some(&common), &rows, &token)[&linked].dirty, Some(3));
+        assert_eq!(
+            read(Some(&common), &rows, &linked, &token)[&linked].dirty,
+            Some(3)
+        );
         // The old registration remains visible in Git's porcelain list.
         fs::rename(&linked, dir.path().join("moved")).unwrap();
         fs::create_dir(&linked).unwrap();
@@ -224,11 +327,11 @@ mod tests {
             &common, &rows[1]
         ));
         assert_eq!(
-            read(Some(&common), &rows, &token)[&linked],
+            read(Some(&common), &rows, &linked, &token)[&linked],
             WorktreeStatus::default()
         );
         token.cancel();
-        assert!(read(Some(&common), &rows, &token).is_empty());
+        assert!(read(Some(&common), &rows, &linked, &token).is_empty());
     }
 
     #[test]
@@ -257,6 +360,7 @@ mod tests {
         let statuses = read(
             Some(&path.join(".git")),
             &[unborn, missing.clone(), bare.clone()],
+            path,
             &CancellationToken::new(),
         );
         assert_eq!(
@@ -264,7 +368,9 @@ mod tests {
             WorktreeStatus {
                 available: true,
                 dirty: Some(0),
-                divergence: None
+                divergence: None,
+                conflicts: Some(0),
+                recent: Vec::new(),
             }
         );
         assert_eq!(statuses[&missing.path], WorktreeStatus::default());
@@ -303,7 +409,12 @@ mod tests {
             branch: Some("topic".to_owned()),
             ..primary.clone()
         };
-        let statuses = read(Some(&bare), &[primary, tree], &CancellationToken::new());
+        let statuses = read(
+            Some(&bare),
+            &[primary, tree],
+            &linked,
+            &CancellationToken::new(),
+        );
         assert!(statuses[&bare].available);
         assert_eq!(statuses[&bare].dirty, None);
         assert_eq!(
@@ -311,16 +422,87 @@ mod tests {
             WorktreeStatus {
                 available: true,
                 dirty: Some(1),
-                divergence: None
+                divergence: None,
+                conflicts: Some(0),
+                recent: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn worktree_workspace_reports_real_conflicts_and_current_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join("primary");
+        let linked = dir.path().join("topic");
+        fs::create_dir(&primary).unwrap();
+        git(&primary, &["init", "-q", "-b", "trunk"]);
+        append_config(
+            &primary,
+            &[
+                ("user.name", "Test"),
+                ("user.email", "test@example.invalid"),
+                ("core.hooksPath", "unused-hooks"),
+            ],
+        );
+        fs::write(primary.join("file"), b"base\n").unwrap();
+        git(&primary, &["add", "."]);
+        git(&primary, &["commit", "-qm", "base"]);
+        git(
+            &primary,
+            &["worktree", "add", "-qb", "topic", linked.to_str().unwrap()],
+        );
+        for (path, content, message) in [
+            (&primary, b"main\n".as_slice(), "main"),
+            (&linked, b"topic\n".as_slice(), "topic"),
+        ] {
+            fs::write(path.join("file"), content).unwrap();
+            git(path, &["commit", "-qam", message]);
+        }
+        let result = git_command()
+            .arg("-C")
+            .arg(&linked)
+            .args(["merge", "--no-edit", "trunk"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let rows = [checkout(&primary), checkout(&linked)];
+        let statuses = read(
+            Some(&primary.join(".git")),
+            &rows,
+            &linked,
+            &CancellationToken::new(),
+        );
+        assert_eq!(statuses[&linked].dirty, Some(1));
+        assert_eq!(statuses[&linked].conflicts, Some(1));
+        assert_eq!(statuses[&linked].recent[0].1, "topic");
+        assert_eq!(statuses[&linked].recent.len(), 2);
+        assert!(statuses[&primary].recent.is_empty());
+    }
+
+    #[test]
+    fn worktree_workspace_parses_history_and_conflicts_without_filename_ambiguity() {
+        assert_eq!(
+            changed_entries(b"u UU ... conflicted\nname\0? other\0"),
+            Some((2, 1))
+        );
+        let head = "a".repeat(40);
+        let output = format!("{head}\0subject\0\n{head}\0second\0\n");
+        assert_eq!(
+            parse_recent_commits(output.as_bytes()),
+            Some(vec![
+                (head.clone(), "subject".to_owned()),
+                (head.clone(), "second".to_owned())
+            ])
+        );
+        assert_eq!(parse_recent_commits(b"bad\0subject\0"), None);
+        assert_eq!(parse_recent_commits(head.as_bytes()), None);
     }
 
     #[test]
     fn worktree_workspace_counts_binary_paths_and_rejects_incomplete_status() {
         assert_eq!(
             changed_entries(b"2 R. ... new\npath\0? src\xff\0? x\0"),
-            Some(2)
+            Some((2, 0))
         );
         assert_eq!(changed_entries(b"2 R. ... new\0"), None);
         assert_eq!(changed_entries(b"? unterminated"), None);

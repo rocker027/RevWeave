@@ -79,6 +79,12 @@ impl SidebarPaneView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
+        if self.workspace_visible(cx) && self.worktree_sync.is_none() {
+            self.workspace_search
+                .update(cx, |input, cx| input.select_all_text(window, cx));
+            window.focus(&self.workspace_search.read(cx).focus_handle(), cx);
+            return true;
+        }
         let files = self.search_targets_files();
         if !self.has_sidebar_search(cx) {
             return false;
@@ -191,10 +197,27 @@ impl SidebarPaneView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        if self.workspace_key_down(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
             return;
         }
         if self.cancel_worktree_sync(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.workspace_visible(cx)
+            && self
+                .workspace_search
+                .read(cx)
+                .focus_handle()
+                .is_focused(window)
+        {
+            self.workspace_search
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.focus_after_search(window, cx);
             cx.stop_propagation();
             return;
         }

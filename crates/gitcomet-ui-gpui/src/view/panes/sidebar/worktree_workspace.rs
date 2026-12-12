@@ -1,5 +1,8 @@
 //! Linked checkouts of the active repository. Selecting a row opens that checkout.
 
+mod detail;
+pub(super) mod keyboard;
+use super::worktree_workspace_refresh::WorkspaceAction;
 use super::*;
 use crate::kit::interaction::ControlInteractionExt as _;
 use crate::view::commands::Command;
@@ -46,7 +49,12 @@ fn status_label(
     if !primary {
         match divergence {
             Some(counts) => {
-                details.push(format!("↓ {}   ↑ {}", counts.behind, counts.ahead));
+                if counts.behind > 0 {
+                    details.push(format!("↓ {}", counts.behind));
+                }
+                if counts.ahead > 0 {
+                    details.push(format!("↑ {}", counts.ahead));
+                }
             }
             None => details.push(language.text("History unknown", "提交差距未知").to_owned()),
         }
@@ -124,6 +132,10 @@ impl SidebarPaneView {
         theme: AppTheme,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
+        let mut previous: BTreeMap<_, _> = std::mem::take(&mut self.workspace_rows)
+            .into_iter()
+            .map(|row| (row.path, row.handle))
+            .collect();
         if let Some(panel) = self.render_worktree_sync(theme, cx) {
             return panel;
         }
@@ -177,6 +189,29 @@ impl SidebarPaneView {
         };
 
         let repo_id = repo.id;
+        let worktrees = worktrees.clone();
+        let workdir = repo.spec.workdir.clone();
+        let query = self.workspace_search.read(cx).text().to_lowercase();
+        let main_page = self.worktree_workspace_mount == WorktreeWorkspaceMount::Main;
+        self.workspace_selected.retain(|path| {
+            worktrees
+                .iter()
+                .skip(1)
+                .any(|tree| &tree.path == path && finish_branch(tree).is_some())
+        });
+
+        let batch_ready = !self.workspace_selected.is_empty()
+            && self.workspace_selected.iter().all(|path| {
+                worktrees
+                    .iter()
+                    .skip(1)
+                    .any(|tree| &tree.path == path && finish_branch(tree).is_some())
+                    && self
+                        .worktree_workspace_status
+                        .get(path)
+                        .is_some_and(|status| status.available)
+                    && !self.state.worktree_finish_protects_worktree(repo_id, path)
+            });
         let active_finish = active_finish_run(&self.state, repo_id);
         let primary = &worktrees[0];
         let base = checkout_label(primary, language);
@@ -190,14 +225,18 @@ impl SidebarPaneView {
         );
 
         let mut list = div()
-            .id(("worktree_workspace_list", repo.id.0))
+            .id(("worktree_workspace_list", repo_id.0))
+            .track_scroll(&self.workspace_scroll)
             .debug_selector(|| "worktree_workspace_list".to_owned())
+            .min_w_0()
+            .w_full()
             .min_h_0()
             .flex_1()
             .overflow_y_scroll();
+        let mut visible = 0;
         for (index, worktree) in worktrees.iter().enumerate() {
             let is_primary = index == 0;
-            let current = worktree.path == repo.spec.workdir;
+            let current = worktree.path == workdir;
             let path = self.cached_path_display(&worktree.path);
             let label = checkout_label(worktree, language);
             let marker = match (is_primary, current) {
@@ -208,6 +247,23 @@ impl SidebarPaneView {
             };
             let status = self.worktree_workspace_status.get(&worktree.path);
             let unavailable = status.is_some_and(|row| !row.available);
+            let matches_query = query.split_whitespace().all(|word| {
+                label.to_lowercase().contains(word) || path.to_lowercase().contains(word)
+            });
+            let matches_filter = !main_page
+                || match self.workspace_filter {
+                    1 => status.and_then(|s| s.dirty).is_some_and(|n| n > 0),
+                    2 => status
+                        .and_then(|s| s.divergence)
+                        .is_some_and(|d| d.behind > 0),
+                    3 => status.and_then(|s| s.conflicts).is_some_and(|n| n > 0),
+                    _ => true,
+                };
+            if !matches_query || !matches_filter {
+                continue;
+            }
+
+            visible += 1;
             let details = if unavailable {
                 language
                     .text("Worktree unavailable", "工作樹無法使用")
@@ -216,6 +272,22 @@ impl SidebarPaneView {
                 language
                     .text("Checking status…", "正在檢查狀態…")
                     .to_owned()
+            } else if main_page && let Some(status) = status {
+                // Changed files and divergent commits already have action buttons.
+                let mut labels = Vec::new();
+                if !worktree.bare {
+                    match status.dirty {
+                        Some(0) => labels.push(language.text("Clean", "乾淨").to_owned()),
+                        None => {
+                            labels.push(language.text("Changes unknown", "改動未知").to_owned())
+                        }
+                        _ => {}
+                    }
+                }
+                if !is_primary && status.divergence.is_none() {
+                    labels.push(language.text("History unknown", "提交差距未知").to_owned());
+                }
+                labels.join("   ")
             } else {
                 status_label(
                     language,
@@ -228,6 +300,15 @@ impl SidebarPaneView {
             let action_path: Arc<Path> = worktree.path.as_path().into();
             let checkout = div()
                 .id(action_path.clone())
+                .when(!unavailable, |row| {
+                    row.track_focus(&keyboard::RowFocus::register(
+                        &mut self.workspace_rows,
+                        &mut previous,
+                        &worktree.path,
+                        visible - 1,
+                        cx,
+                    ))
+                })
                 .flex_1()
                 .debug_selector(move || format!("worktree_workspace_row_{index}"))
                 .px_2()
@@ -254,7 +335,7 @@ impl SidebarPaneView {
                                 .truncate()
                                 .text_size(theme.ui_text(14.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(label),
+                                .child(crate::view::worktree_actions::compact_name(&label)),
                         )
                         .when(!marker.is_empty(), |row| {
                             row.child(
@@ -286,10 +367,10 @@ impl SidebarPaneView {
                             .child(details),
                     )
                 })
-                .gitcomet_tooltip(theme, path)
+                .gitcomet_tooltip(theme, format!("{label}\n{path}").into())
                 .on_activate(
                     unavailable,
-                    controls::ControlActivation::Action,
+                    controls::ControlActivation::ManagedFocus,
                     cx.listener(move |this, _, window, cx| {
                         this.switch_worktree_workspace(
                             repo_id,
@@ -299,13 +380,147 @@ impl SidebarPaneView {
                         );
                     }),
                 );
-            let row = div()
+            let row = div().flex().items_center().min_w_0().child(checkout);
+            let mut actions = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .min_w_0()
-                .border_b_1()
-                .border_color(theme.colors.stroke.default)
-                .child(checkout);
+                .gap_1()
+                .px_1()
+                .pb_1();
+            if !unavailable {
+                for (action, count, prefix) in [
+                    (
+                        WorkspaceAction::Changes,
+                        status.and_then(|s| s.dirty).unwrap_or(0),
+                        "changes",
+                    ),
+                    (
+                        WorkspaceAction::Conflicts,
+                        status.and_then(|s| s.conflicts).unwrap_or(0),
+                        "conflicts",
+                    ),
+                    (
+                        WorkspaceAction::Sync,
+                        if is_primary || finish_branch(worktree).is_none() {
+                            0
+                        } else {
+                            status.and_then(|s| s.divergence).map_or(0, |d| d.behind)
+                        },
+                        "behind",
+                    ),
+                    (
+                        WorkspaceAction::Compare,
+                        if is_primary {
+                            0
+                        } else {
+                            status.and_then(|s| s.divergence).map_or(0, |d| d.ahead)
+                        },
+                        "ahead",
+                    ),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    let (symbol, hint) = match action {
+                        WorkspaceAction::Changes => {
+                            ("•", language.text("View changes", "查看改動"))
+                        }
+                        WorkspaceAction::Conflicts => {
+                            ("⚠", language.text("Resolve conflicts", "處理衝突"))
+                        }
+                        WorkspaceAction::Sync => (
+                            "↓",
+                            language.text("Preview sync with primary", "預覽與主工作樹同步"),
+                        ),
+                        WorkspaceAction::Compare => {
+                            ("↑", language.text("Compare with primary", "與主工作樹比較"))
+                        }
+                    };
+                    let caption = format!("{symbol} {count}");
+                    let path = worktree.path.clone();
+                    let id = format!("worktree_workspace_{prefix}_{index}");
+                    let selector = id.clone();
+                    actions = actions.child(
+                        components::Button::new(id, caption)
+                            .style(components::ButtonStyle::Subtle)
+                            .on_click(theme, cx, move |this, _, window, cx| {
+                                this.request_workspace_action(
+                                    repo_id,
+                                    path.clone(),
+                                    action,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .debug_selector(move || selector.clone())
+                            .gitcomet_tooltip(theme, hint.into()),
+                    );
+                }
+            }
+            let menu_path = worktree.path.clone();
+            let menu_branch = worktree.branch.clone();
+            actions = actions.child(
+                components::Button::new(format!("worktree_workspace_menu_{index}"), "⋯")
+                    .style(components::ButtonStyle::Subtle)
+                    .disabled(!status.is_some_and(|s| s.available))
+                    .on_click(theme, cx, move |this, event, window, cx| {
+                        let kind = WorktreePopoverKind::Menu {
+                            path: menu_path.clone(),
+                            branch: menu_branch.clone(),
+                        };
+                        let _ = this.root_view.update(cx, |root, cx| {
+                            root.open_popover_at(
+                                PopoverKind::worktree(repo_id, kind),
+                                event.position(),
+                                window,
+                                cx,
+                            )
+                        });
+                    })
+                    .debug_selector(move || format!("worktree_workspace_menu_{index}"))
+                    .gitcomet_tooltip(
+                        theme,
+                        language.text("Worktree actions", "工作樹操作").into(),
+                    ),
+            );
+            if main_page
+                && !is_primary
+                && finish_branch(worktree).is_some()
+                && active_finish.is_none()
+            {
+                let path = worktree.path.clone();
+                let checked = self.workspace_selected.contains(&path);
+                actions = actions.child(
+                    components::Button::new(
+                        format!("worktree_workspace_select_{index}"),
+                        language.text(
+                            if checked {
+                                "☑ Include"
+                            } else {
+                                "☐ Include"
+                            },
+                            if checked {
+                                "☑ 已選取"
+                            } else {
+                                "☐ 納入批次"
+                            },
+                        ),
+                    )
+                    .style(components::ButtonStyle::Subtle)
+                    .disabled(unavailable && !checked)
+                    .on_click(theme, cx, move |this, _, _, cx| {
+                        if let Some(index) = this.workspace_selected.iter().position(|p| p == &path)
+                        {
+                            this.workspace_selected.remove(index);
+                        } else {
+                            this.workspace_selected.push(path.clone());
+                        }
+                        cx.notify();
+                    })
+                    .debug_selector(move || format!("worktree_workspace_select_{index}")),
+                );
+            }
             let row = if !is_primary && active_finish.is_none() && finish_branch(worktree).is_some()
             {
                 let source = worktree.path.clone();
@@ -326,15 +541,33 @@ impl SidebarPaneView {
                             )
                             .into(),
                     );
-                row.child(div().flex_none().pr_1().child(finish))
+                if main_page {
+                    actions = actions.child(finish);
+                    row
+                } else {
+                    row.child(div().flex_none().pr_1().child(finish))
+                }
             } else {
                 row
             };
-            list = list.child(row);
+            list = list.child(
+                div()
+                    .border_b_1()
+                    .border_color(theme.colors.stroke.default)
+                    .child(row)
+                    .when(main_page, |row| row.child(actions)),
+            );
+        }
+        if visible == 0 {
+            list = list.child(div().p_3().child(language.text(
+                "No matching worktrees. Change the search or filter.",
+                "沒有符合的工作樹，請調整搜尋或篩選。",
+            )));
         }
         if worktrees.len() == 1 {
             list = list.child(
                 div()
+                    .debug_selector(|| "worktree_workspace_onboarding".to_owned())
                     .flex()
                     .flex_col()
                     .items_start()
@@ -349,30 +582,21 @@ impl SidebarPaneView {
                                 "目前沒有連結的工作樹。新增後，就能在另一個資料夾處理不同的分支。",
                             )),
                     )
-                    .child(
-                        components::Button::new(
-                            "worktree_workspace_add",
-                            language.text("Add worktree…", "新增工作樹…"),
-                        )
-                        .style(components::ButtonStyle::Outlined)
-                        .on_click(theme, cx, |pane, _, window, cx| {
-                            pane.run_command(Command::AddWorktree.id(), window, cx);
-                        })
-                        .debug_selector(|| "worktree_workspace_add".to_owned()),
-                    ),
             );
         }
 
         div()
             .flex()
             .flex_col()
-            .h_full()
+            .size_full()
+            .min_w_0()
             .min_h_0()
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap_1()
                     .px_2()
                     .py_1()
@@ -384,12 +608,104 @@ impl SidebarPaneView {
                             .text_size(theme.ui_text(12.0))
                             .text_color(theme.colors.foreground.secondary)
                             .truncate()
-                            .child(heading)
-                            .gitcomet_tooltip(theme, legend.into()),
+                            .child(heading.clone())
+                            .gitcomet_tooltip(theme, format!("{heading}\n{legend}").into()),
                     )
-                    .child(refresh),
+                    .child(refresh)
+                    .child(
+                        components::Button::new(
+                            "worktree_workspace_add",
+                            language.text("Add worktree…", "新增工作樹…"),
+                        )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, |pane, _, window, cx| {
+                            pane.run_command(Command::AddWorktree.id(), window, cx)
+                        })
+                        .debug_selector(|| "worktree_workspace_add".to_owned()),
+                    ),
             )
-            .child(list)
+            .child(self.workspace_search_field(cx))
+            .when(main_page, |page| {
+                let mut filters = div().flex().flex_wrap().gap_1().p_2();
+                for (filter, suffix, en, zh) in [
+                    (0, "all", "All", "全部"),
+                    (1, "changes", "Changes", "有改動"),
+                    (2, "sync", "Behind", "待同步"),
+                    (3, "conflicts", "Conflicts", "有衝突"),
+                ] {
+                    let id = format!("worktree_workspace_filter_{suffix}");
+                    let selector = id.clone();
+                    filters = filters.child(
+                        components::Button::new(id, language.text(en, zh))
+                            .style(components::ButtonStyle::Subtle)
+                            .selected(self.workspace_filter == filter)
+                            .on_click(theme, cx, move |this, _, _, cx| {
+                                this.workspace_filter = filter;
+                                cx.notify();
+                            })
+                            .debug_selector(move || selector.clone()),
+                    );
+                }
+                page.child(filters)
+            })
+            .child({
+                if main_page {
+                    let mut body = div().flex().flex_1().min_h_0().min_w_0();
+                    let mut column = div().min_w_0().min_h_0().flex().flex_col();
+                    if self.workspace_wide {
+                        column = column.w(relative(0.45));
+                    } else {
+                        body = body.flex_col();
+                        column = column.h(relative(0.56)).w_full();
+                    }
+                    body.child(column.child(list))
+                        .child(self.workspace_detail(repo_id, &worktrees, &workdir, theme, cx))
+                        .into_any_element()
+                } else {
+                    list.into_any_element()
+                }
+            })
+            .when(
+                main_page && !self.workspace_selected.is_empty() && active_finish.is_none(),
+                |page| {
+                    let count = self.workspace_selected.len();
+                    page.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                components::Button::new(
+                                    "worktree_workspace_clear_selection",
+                                    language.text("Clear selection", "清除選取"),
+                                )
+                                .style(components::ButtonStyle::Subtle)
+                                .on_click(theme, cx, |this, _, _, cx| {
+                                    this.workspace_selected.clear();
+                                    cx.notify();
+                                })
+                                .debug_selector(|| "worktree_workspace_clear_selection".to_owned()),
+                            )
+                            .child(
+                                components::Button::new(
+                                    "worktree_workspace_batch_finish",
+                                    match language {
+                                        Language::English => format!("Finish {count} worktrees…"),
+                                        Language::TraditionalChinese => {
+                                            format!("批次收尾 {count} 棵工作樹…")
+                                        }
+                                    },
+                                )
+                                .disabled(!batch_ready)
+                                .on_click(theme, cx, move |this, _, window, cx| {
+                                    this.open_workspace_batch(repo_id, window, cx)
+                                })
+                                .debug_selector(|| "worktree_workspace_batch_finish".to_owned()),
+                            ),
+                    )
+                },
+            )
             .when(active_finish.is_some(), |page| {
                 page.child(
                     div().flex_none().p_2().child(
@@ -443,6 +759,16 @@ mod tests {
             "Changes unknown   History unknown"
         );
         assert_eq!(status_label(Language::English, true, true, None, None), "");
+        assert_eq!(
+            status_label(
+                Language::English,
+                false,
+                false,
+                Some(0),
+                Some(UpstreamDivergence::default())
+            ),
+            "Clean"
+        );
     }
 
     #[test]

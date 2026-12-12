@@ -11,6 +11,7 @@ pub(super) type ExtensionBarItem = (
 pub(super) type RelocatedBarItems = Vec<(BarItemLocation, gpui::AnyView)>;
 
 pub(super) struct BarItems {
+    pub(super) second_row: Vec<AnyElement>,
     registry: Option<Rc<Registry>>,
     items: Vec<(BarItemLocation, Option<AnyElement>)>,
 }
@@ -20,6 +21,7 @@ impl BarItems {
         Self {
             registry: crate::view::extension_host::registry(cx),
             items: Vec::new(),
+            second_row: Vec::new(),
         }
     }
 

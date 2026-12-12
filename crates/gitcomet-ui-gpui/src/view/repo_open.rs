@@ -285,11 +285,22 @@ impl GitCometView {
         path: std::path::PathBuf,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.open_worktree_with_action(repo_id, path, None, cx);
+    }
+
+    pub(super) fn open_worktree_with_action(
+        &mut self,
+        repo_id: RepoId,
+        path: std::path::PathBuf,
+        action: Option<super::worktree_actions::WorkspaceAction>,
+        cx: &mut gpui::Context<Self>,
+    ) {
         let snapshot = self.store.snapshot();
         let Some((repo, tree)) = listed_worktree(&snapshot, repo_id, &path) else {
             return;
         };
-        if repo.spec.workdir == path {
+        self.worktree_action = None;
+        if repo.spec.workdir == path && action.is_none() {
             self.worktree_switch_task = None;
             return;
         }
@@ -340,7 +351,15 @@ impl GitCometView {
                     root.show_repository_entry_denial(reason, cx);
                     return;
                 }
-                root.activate_or_open_repo_path(path, cx);
+                if action.is_some() && !root.can_open_workspace_action(cx) {
+                    return;
+                }
+                if path != source {
+                    root.activate_or_open_repo_path(path.clone(), cx);
+                }
+                if let (Some(action), Some(owner)) = (action, owner) {
+                    root.queue_worktree_action(repo_id, path, owner, action, cx);
+                }
             });
         }));
     }

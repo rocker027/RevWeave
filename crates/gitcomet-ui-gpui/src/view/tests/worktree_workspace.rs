@@ -1,3 +1,5 @@
+mod interaction;
+
 use super::extension_view_panels::{click, shows};
 use super::*;
 use crate::test_support::git;
@@ -65,8 +67,12 @@ fn worktree_sync_picker_changes_base_and_fast_forwards_only_the_linked_checkout(
     wait_for_sync_control("worktree_sync_open", cx, &view);
     click(cx, "worktree_sync_open");
     wait_for_sync_control("worktree_sync_direction", cx, &view);
+    assert!(shows(cx, "worktree_sync_commit_0"));
+    assert!(shows(cx, "worktree_sync_recommendation"));
     click(cx, "worktree_sync_source_upstream");
     wait_for_sync_control("worktree_sync_noop", cx, &view);
+    assert!(!shows(cx, "worktree_sync_commit_0"));
+    assert!(!shows(cx, "worktree_sync_recommendation"));
     click(cx, "worktree_sync_source_primary");
     wait_for_sync_control("worktree_sync_strategy_ff", cx, &view);
     click(cx, "worktree_sync_confirm");
@@ -182,8 +188,11 @@ pub(super) fn open_repository_window<'a>(
     store.disable_repo_monitors_for_test();
     store.dispatch(Msg::SetGitRuntimeState(available_git_runtime_state()));
     store.dispatch(Msg::OpenRepo(primary.to_owned()));
-    let (view, cx) =
-        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        crate::app::bind_text_input_keys_for_test(cx);
+        GitCometView::new(store.clone(), events, None, window, cx)
+    });
     pump_until(cx, "worktree tab for the primary checkout", |cx| {
         sync_view_snapshot(cx, &view);
         shows(cx, "repository_view_worktrees") && shows(cx, "sidebar_tab_worktrees")
@@ -202,6 +211,134 @@ fn open_workspace<'a>(
     let (store, view, cx) = open_repository_window(cx, path);
     click_debug_selector(cx, "sidebar_tab_worktrees");
     (store, view, cx)
+}
+
+#[gpui::test]
+fn worktree_workspace_filters_searches_and_opens_changes_in_the_linked_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, root, primary) = primary_repo();
+    git(
+        &primary,
+        &["worktree", "add", "-qb", "feature/login", "../linked"],
+    );
+    let linked = root.join("linked");
+    std::fs::write(linked.join("draft"), "draft").unwrap();
+    let (_store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1300.0), px(900.0)));
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_changes_1", cx, &view);
+    let bounds = cx.debug_bounds("worktree_workspace_list").unwrap();
+    let detail = cx.debug_bounds("worktree_workspace_detail").unwrap();
+    assert!(detail.origin.x >= bounds.origin.x + bounds.size.width);
+    click(cx, "worktree_workspace_filter_changes");
+    assert!(!shows(cx, "worktree_workspace_row_0"));
+    assert!(shows(cx, "worktree_workspace_row_1"));
+    click(cx, "worktree_workspace_filter_all");
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("LOGIN linked");
+    pump_until(cx, "match branch and path together", |cx| {
+        !shows(cx, "worktree_workspace_row_0") && shows(cx, "worktree_workspace_row_1")
+    });
+    cx.simulate_keystrokes("escape");
+    pump_until(cx, "clear search", |cx| {
+        shows(cx, "worktree_workspace_row_0")
+    });
+    click(cx, "worktree_workspace_changes_1");
+    pump_until(cx, "working changes belong to linked checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            let root = view.read(app);
+            root.main_slot() == MainSlot::History
+                && root.active_repo().is_some_and(|repo| {
+                    repo.spec.workdir == linked
+                        && repo.worktree_status_entries().is_some_and(|entries| {
+                            entries.iter().any(|entry| entry.path == Path::new("draft"))
+                        })
+                })
+        })
+    });
+    assert_eq!(std::fs::read(linked.join("draft")).unwrap(), b"draft");
+}
+
+#[gpui::test]
+fn worktree_workspace_behind_opens_preview_then_compares_the_checked_out_heads(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_temp, primary, linked) = divergent_sync_fixture();
+    let refs = git(&primary, &["show-ref", "--heads"]);
+    let (_store, view, cx) = open_repository_window(cx, &primary);
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_behind_1", cx, &view);
+    click(cx, "worktree_workspace_filter_sync");
+    assert!(!shows(cx, "worktree_workspace_row_0"));
+    click(cx, "worktree_workspace_behind_1");
+    wait_for_sync_control("worktree_sync_strategy_merge", cx, &view);
+    cx.simulate_keystrokes("escape");
+    wait_for_sync_control("worktree_sync_open", cx, &view);
+    click(cx, "worktree_workspace_detail_compare");
+    pump_until(cx, "direct comparison of main to topic", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            let root = view.read(app);
+            root.main_slot() == MainSlot::History
+                && root.active_repo().is_some_and(|repo| {
+                    repo.spec.workdir == linked
+                        && repo
+                            .history_state
+                            .range_selection
+                            .as_ref()
+                            .is_some_and(|range| {
+                                range.from_label == "main"
+                                    && range.to_label == "topic"
+                                    && range.options
+                                        == gitcomet_core::services::ComparisonOptions::direct()
+                            })
+                        && repo
+                            .history_state
+                            .range_files
+                            .ready()
+                            .is_some_and(|files| files.len() == 1)
+                })
+        })
+    });
+    assert_eq!(git(&primary, &["show-ref", "--heads"]), refs);
+}
+
+#[gpui::test]
+fn worktree_workspace_conflict_badge_opens_correct_three_way_view(cx: &mut gpui::TestAppContext) {
+    let (_temp, primary, linked) = divergent_sync_fixture();
+    let output = std::process::Command::new("git")
+        .current_dir(&linked)
+        .args(["merge", "--no-edit", "main"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let before = git(&linked, &["ls-files", "-u"]);
+    assert!(!before.is_empty());
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_conflicts_1", cx, &view);
+    click(cx, "worktree_workspace_filter_conflicts");
+    assert!(!shows(cx, "worktree_workspace_row_0"));
+    click(cx, "worktree_workspace_conflicts_1");
+    pump_until(cx, "open the existing conflict in topic", |cx| {
+        sync_view_snapshot(cx, &view);
+        let state = store.snapshot();
+        active_merge_view_target(&state).is_some_and(|(id, diff)| {
+            diff.file_path() == Some(Path::new("shared.txt"))
+                && state.repos.iter().any(|repo| {
+                    repo.id == id
+                        && repo.spec.workdir == linked
+                        && repo
+                            .conflict_state
+                            .conflict_file
+                            .ready()
+                            .is_some_and(Option::is_some)
+                })
+        })
+    });
+    assert_eq!(git(&linked, &["ls-files", "-u"]), before);
 }
 
 #[gpui::test]
@@ -227,6 +364,12 @@ fn worktree_workspace_top_tabs_open_with_sidebar_collapsed_and_return_to_history
             && shows(cx, "worktree_workspace_row_1")
     });
     assert!(shows(cx, "repository_view_worktrees_underline"));
+    cx.simulate_resize(gpui::size(px(820.0), px(900.0)));
+    test_support::redraw(cx);
+    let list = cx.debug_bounds("worktree_workspace_list").unwrap();
+    let detail = cx.debug_bounds("worktree_workspace_detail").unwrap();
+    assert!(list.bottom() <= detail.top());
+    assert!(list.size.height > px(100.0) && detail.size.height > px(100.0));
     click(cx, "worktree_workspace_row_1");
     pump_until(cx, "sync action on the selected linked checkout", |cx| {
         sync_view_snapshot(cx, &view);
@@ -562,7 +705,8 @@ fn worktree_workspace_refresh_picks_up_external_members_commits_and_edits(
     git(&linked, &["commit", "--allow-empty", "-qm", "topic"]);
     click(cx, "worktree_workspace_refresh");
     wait_counts(cx, &linked, (0, 0, 1));
-    assert!(!shows(cx, "worktree_workspace_add"));
+    assert!(shows(cx, "worktree_workspace_add"));
+    assert!(!shows(cx, "worktree_workspace_onboarding"));
 
     // The list and every HEAD stay the same when only untracked files change.
     std::fs::write(linked.join("untracked"), b"changed").unwrap();

@@ -6,6 +6,56 @@ const AUTHOR_DIAMETER_PX: f32 = 20.0;
 const AUTHOR_DOT_DIAMETER_PX: f32 = 7.0;
 const RING_PX: f32 = 1.5;
 
+/// A solid outer ring marks HEAD even while another lane is selected.
+#[derive(Clone, Copy)]
+pub(super) struct HeadRing {
+    pub outer: Bounds<Pixels>,
+    pub inner: Bounds<Pixels>,
+    stroke: Pixels,
+}
+
+impl HeadRing {
+    /// Keep a full device pixel of space inside the ring. At tight pitches
+    /// take the missing space from the inner disc, never the next row.
+    pub fn new(
+        node: Bounds<Pixels>,
+        cell: Bounds<Pixels>,
+        scale: ui_scale::UiScale,
+        device_scale: f32,
+    ) -> Self {
+        let stroke = super::history_shapes::device_px(scale.px(1.25), device_scale);
+        let gap = super::history_shapes::device_px(scale.px(1.), device_scale);
+        let space = (node.left() - cell.left())
+            .min(cell.right() - node.right())
+            .min(node.top() - cell.top())
+            .min(cell.bottom() - node.bottom());
+        let available = px((f32::from(space) * device_scale).floor().max(0.) / device_scale);
+        let pixel = px(1. / device_scale);
+        // Preserve the author mark at a pinned edge. Compress the stroke
+        // and its gap to one physical pixel each before shrinking the mark.
+        let margin = (stroke + gap).min(available).max(pixel * 2.);
+        let stroke = stroke.min(margin - pixel);
+        let outer = node.dilate(margin.min(available));
+        let inner = outer.dilate(-margin);
+        Self {
+            outer,
+            inner,
+            stroke,
+        }
+    }
+
+    pub fn paint(self, theme: AppTheme, window: &mut Window) {
+        super::history_shapes::paint_rounded_rect(
+            self.outer,
+            self.outer.size.width * 0.5,
+            theme.colors.surface.canvas,
+            self.stroke,
+            theme.colors.accent.foreground,
+            window,
+        );
+    }
+}
+
 /// The node ring rounds half up (2px at 1x); chip borders keep gpui's
 /// half-toward-zero like every other 1px border.
 pub(super) fn ring_width(scale: ui_scale::UiScale, scale_factor: f32) -> Pixels {

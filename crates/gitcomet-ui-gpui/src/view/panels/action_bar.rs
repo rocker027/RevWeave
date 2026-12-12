@@ -393,6 +393,18 @@ fn push_tooltip_text(
     }
 }
 
+fn has_operation_banner(state: &AppState) -> bool {
+    state
+        .active_repo
+        .and_then(|id| state.repos.iter().find(|repo| repo.id == id))
+        .is_some_and(|repo| {
+            merge_in_progress(repo)
+                || active_sequencer_state(repo) != gitcomet_core::services::SequencerState::None
+                || matches!(repo.bisect, Loadable::Ready(Some(_)))
+                || state.worktree_finish_run_for_repo(repo.id).is_some()
+        })
+}
+
 pub(in super::super) struct ActionBarView {
     pub(super) relocated_items: RelocatedBarItems,
     extension_items: Vec<ExtensionBarItem>,
@@ -485,6 +497,14 @@ impl ActionBarView {
             let next = Arc::clone(&model.read(cx).state);
             let next_fingerprint = Self::notify_fingerprint(&next);
 
+            if has_operation_banner(&this.state) != has_operation_banner(&next) {
+                // The outer cache owns the bar height. Invalidate it only on
+                // entry to or exit from an operation, not every progress tick.
+                let root = this.root_view.clone();
+                cx.defer(move |cx| {
+                    let _ = root.update(cx, |_, cx| cx.notify());
+                });
+            }
             this.state = next;
             if next_fingerprint != this.notify_fingerprint {
                 this.notify_fingerprint = next_fingerprint;
@@ -667,8 +687,15 @@ impl ActionBarView {
                 tab.gitcomet_tooltip(theme, title)
             });
             if index.is_none() {
+                let worktree_label = match self
+                    .active_repo()
+                    .and_then(|repo| repo.worktrees.ready())
+                {
+                    Some(trees) => format!("{} {}", text(cx, "Worktrees", "工作樹"), trees.len()),
+                    None => text(cx, "Worktrees", "工作樹").to_owned(),
+                };
                 let worktrees = components::BarTab::new("repository_view_worktrees")
-                    .label(text(cx, "Worktrees", "工作樹"))
+                    .label(worktree_label)
                     .icon("icons/git_worktree.svg")
                     .selected(tabs.worktrees_selected)
                     .render(theme, ui_scale)
@@ -749,6 +776,39 @@ impl ActionBarView {
         }
         self.active_context_menu_invoker = next;
         cx.notify();
+    }
+
+    /// The outer cache and the rendered bar must reserve the same space.
+    /// At narrow widths, keep navigation and tracking together, with local
+    /// actions below. Honor extensions that move these actions elsewhere.
+    pub(in crate::view) fn operation_row_height(&self, window: &Window, cx: &App) -> Pixels {
+        let scale =
+            crate::ui_scale::UiScale::from_window(window).with_appearance(self.theme.metrics);
+        let density = action_bar_density(
+            window.viewport_size().width,
+            scale.percent(),
+            self.theme.metrics,
+        );
+        let items = BarItems::new(cx);
+        let at_start = |item| items.location(item) == BarItemLocation::ActionBarStart;
+        let local_actions = density == ActionBarDensity::Compact
+            && (at_start(BuiltinBarItem::CreateBranch) || at_start(BuiltinBarItem::Stash));
+        let banner = density != ActionBarDensity::Wide
+            && self.extension_navigation.is_none()
+            && at_start(BuiltinBarItem::OperationControls)
+            && has_operation_banner(&self.state);
+        if !local_actions && !banner {
+            return px(0.);
+        }
+        let tiles = local_actions
+            && action_bar_width_budget(window.viewport_size().width, self.theme.metrics)
+                >= scale.px(TOOLBAR_TILE_MIN_WIDTH_PX);
+        let height = if tiles {
+            components::toolbar_tile_height(scale)
+        } else {
+            components::control_height(scale)
+        };
+        height + scale.px(8.)
     }
 
     fn active_repo_id(&self) -> Option<RepoId> {
@@ -1851,8 +1911,24 @@ impl BarItemOwner for ActionBarView {
         } else {
             items.push(BuiltinBarItem::Tracking, tracking_actions);
         }
-        items.push(BuiltinBarItem::CreateBranch, create_branch.flex_none());
-        items.push(BuiltinBarItem::Stash, stash);
+
+        for (item, element) in [
+            (
+                BuiltinBarItem::CreateBranch,
+                create_branch.flex_none().into_any_element(),
+            ),
+            (BuiltinBarItem::Stash, stash.into_any_element()),
+        ] {
+            if action_bar
+                && density == ActionBarDensity::Compact
+                && items.location(item) == BarItemLocation::ActionBarStart
+            {
+                items.second_row.push(element);
+            } else {
+                items.push(item, element);
+            }
+        }
+
         if self.extension_navigation.is_none() {
             if let Some(badge) = historical_badge {
                 items.push(BuiltinBarItem::HistoricalBrowse, badge);
@@ -1872,7 +1948,6 @@ impl BarItemOwner for ActionBarView {
                 .when_some(active_finish_run, |d, (repo_id, run)| {
                     let run_id = run.id;
                     let total = run.sources.len();
-                    let done_count = run.sources.iter().filter(|s| s.phase.is_terminal()).count();
                     let banner_label = match run.phase {
                         gitcomet_state::model::RunPhase::Previewing => language
                             .text("Finish · Re-previewing", "收尾 · 重新預覽中")
@@ -1896,18 +1971,14 @@ impl BarItemOwner for ActionBarView {
                         | gitcomet_state::model::RunPhase::CleaningUp => language
                             .text("Finish · Cleaning up", "收尾 · 清理中")
                             .to_string(),
-                        gitcomet_state::model::RunPhase::Finished => match language {
-                            Language::English => format!("Finish {done_count}/{total} · Done"),
-                            Language::TraditionalChinese => {
-                                format!("收尾 {done_count}/{total} · 已完成")
-                            }
-                        },
-                        gitcomet_state::model::RunPhase::Aborted => language
-                            .text("Finish · Aborted", "收尾 · 已中止")
-                            .to_string(),
+                        gitcomet_state::model::RunPhase::Finished
+                        | gitcomet_state::model::RunPhase::Aborted => {
+                            crate::view::panes::worktree_finish::result_summary(&run, language)
+                        }
                     };
                     d.child(
-                        components::Button::new("worktree_finish_banner", banner_label)
+                        components::Button::new("worktree_finish_banner", banner_label.clone())
+                            .truncate_label()
                             .style(components::ButtonStyle::Outlined)
                             .on_click(theme, cx, move |this, e: &ClickEvent, window, cx| {
                                 this.open_popover_at(
@@ -1920,6 +1991,8 @@ impl BarItemOwner for ActionBarView {
                                     cx,
                                 );
                             })
+                            .max_w(scaled_px(340.0))
+                            .gitcomet_tooltip(theme, banner_label.into())
                             .debug_selector(|| "worktree_finish_banner".to_string()),
                     )
                 })
@@ -2102,7 +2175,17 @@ impl BarItemOwner for ActionBarView {
                 || sequencer_banner.is_some()
                 || has_bisect_controls
             {
-                items.push(BuiltinBarItem::OperationControls, operation_controls);
+                if action_bar
+                    && dense_spacing
+                    && items.location(BuiltinBarItem::OperationControls)
+                        == BarItemLocation::ActionBarStart
+                {
+                    items
+                        .second_row
+                        .insert(0, operation_controls.min_w_0().into_any_element());
+                } else {
+                    items.push(BuiltinBarItem::OperationControls, operation_controls);
+                }
             }
         }
 
@@ -2182,16 +2265,14 @@ impl Render for ActionBarView {
         } else {
             theme.metrics.ramp(if dense { 4.0 } else { 8.0 }, 6.0)
         });
-        div()
-            .debug_selector(|| "action_bar".to_string())
+        let operation_height = self.operation_row_height(window, cx);
+        let toolbar = div()
             .w_full()
             .h(action_bar_height(cx))
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .px(scale.px(if dense { 4.0 } else { 8.0 }))
-            .bg(theme.colors.surface.chrome)
             .child(
                 div()
                     .debug_selector(|| "left_action_group".to_string())
@@ -2220,7 +2301,32 @@ impl Render for ActionBarView {
                         &self.relocated_items,
                         BarItemLocation::ActionBarEnd,
                     )),
-            )
+            );
+        div()
+            .debug_selector(|| "action_bar".to_string())
+            .w_full()
+            .h(action_bar_height(cx) + operation_height)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(scale.px(if dense { 4.0 } else { 8.0 }))
+            .bg(theme.colors.surface.chrome)
+            .child(toolbar)
+            .when(!items.second_row.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "operation_action_row".to_owned())
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .min_w_0()
+                        .h(operation_height)
+                        .border_t_1()
+                        .border_color(theme.colors.stroke.subtle)
+                        .gap(gap)
+                        .children(items.second_row),
+                )
+            })
     }
 }
 
