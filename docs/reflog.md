@@ -24,3 +24,17 @@ are not in the reflog and cannot be rescued this way.
 The same menu offers **Reset (--soft)**, **Reset (--mixed)** and **Reset (--hard)**
 to the entry's commit, with the same confirmation as the history log's commit menu.
 A hard reset discards uncommitted changes.
+
+## AI checkpoints
+
+Open **Reflog → AI checkpoints** to read up to 500 recent refs in
+`refs/claude/`, `refs/codex-backups/`, `refs/orca/checkpoints/` and
+`refs/t3/checkpoints/`. The list shows commits only and sorts them by commit
+date. This view leaves the [history filters](hidden-refs.md) unchanged. Choose
+**Refresh** to read new refs. The filter searches the ref, subject and commit ID.
+
+Select a row to compare its recorded commit with HEAD. Choose **Set base** and
+then another row to compare two checkpoints. **Rescue branch…** opens a branch
+prompt at the selected commit with checkout off. The prompt uses the captured
+commit ID even if the tool has since moved its ref. An unreachable commit may
+eventually be pruned by Git.

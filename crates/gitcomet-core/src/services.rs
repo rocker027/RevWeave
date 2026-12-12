@@ -1197,6 +1197,17 @@ pub trait GitRepository: Send + Sync {
         )))
     }
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>>;
+    /// Read checkpoint refs on demand, independently of normal graph visibility.
+    fn agent_checkpoints(
+        &self,
+        _limit: usize,
+        _cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::domain::AgentCheckpoint>> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "agent checkpoints are unavailable for this backend",
+        )))
+    }
+
     fn current_branch(&self, cancellation: &CancellationToken) -> Result<String>;
 
     fn head_commit_id(&self) -> Result<Option<CommitId>> {

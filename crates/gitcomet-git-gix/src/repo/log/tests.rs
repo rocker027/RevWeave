@@ -205,6 +205,49 @@ fn only_a_missing_object_allows_the_date_order_fallback() {
 }
 
 #[test]
+fn agent_checkpoints_keep_namespace_boundaries_and_capture_real_commit_ids() {
+    use gitcomet_core::services::{CancellationToken, GitRepository};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    init_test_repo(path);
+    write_file(path, "src", "one\n");
+    git_success(path, &["add", "."]);
+    git_success(path, &["commit", "-m", "baseline"]);
+    let head = git_stdout(path, &["rev-parse", "HEAD"]);
+    for name in [
+        "refs/claude/c1",
+        "refs/codex-backups/old-main",
+        "refs/orca/checkpoints/w/turn-1",
+        "refs/t3/checkpoints/1",
+        "refs/claude-extra/x",
+        "refs/heads/claude/topic",
+        "refs/orca/not-checkpoints/a",
+    ] {
+        git_success(path, &["update-ref", name, &head]);
+    }
+    git_success(path, &["update-ref", "refs/claude/noncommit", "HEAD:src"]);
+    let repo = open_repo(path);
+    let token = CancellationToken::new();
+    let entries = repo.agent_checkpoints(50, &token).unwrap();
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.commit.as_ref() == head && e.subject == "baseline" && e.time.is_some())
+    );
+    assert_eq!(entries[0].reference, "refs/claude/c1");
+    assert_eq!(repo.agent_checkpoints(1, &token).unwrap().len(), 1);
+    assert!(repo.agent_checkpoints(0, &token).unwrap().is_empty());
+    git_success(path, &["update-ref", "-d", "refs/claude/c1"]);
+    assert_eq!(entries[0].commit.as_ref(), head);
+    assert_eq!(repo.agent_checkpoints(50, &token).unwrap().len(), 3);
+    token.cancel();
+    assert!(repo.agent_checkpoints(50, &token).is_err());
+    assert_eq!(git_stdout(path, &["rev-parse", "HEAD"]), head);
+    assert!(git_stdout(path, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
 fn compare_files_lists_changes_between_two_commits() {
     use gitcomet_core::domain::FileStatusKind;
     use gitcomet_core::services::{CancellationToken, ComparisonOptions, GitRepository};

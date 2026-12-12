@@ -2314,6 +2314,16 @@ pub struct StashEntry {
     pub created_at: Option<SystemTime>,
 }
 
+/// A commit reachable through one of the agent checkpoint namespaces.
+/// Use the immutable commit id for actions. The reference is display data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentCheckpoint {
+    pub reference: String,
+    pub commit: CommitId,
+    pub time: Option<SystemTime>,
+    pub subject: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReflogEntry {
     pub index: usize,

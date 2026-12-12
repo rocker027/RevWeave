@@ -8,6 +8,8 @@ use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
 
+mod checkpoints;
+use checkpoints::Page;
 mod columns;
 use columns::{ReflogColumn, ReflogColumnResizeState, ReflogColumnWidths};
 
@@ -54,6 +56,8 @@ fn reflog_column(ui_scale: UiScale, design_px: f32) -> Pixels {
 /// selected row, and the filter text are exactly where the user left them when
 /// they switch back.
 pub(in super::super) struct ReflogPanelState {
+    page: Page,
+    checkpoints: checkpoints::Browser,
     query_input: Entity<components::TextInput>,
     _query_input_subscription: gpui::Subscription,
     selected: Option<SharedString>,
@@ -160,6 +164,14 @@ impl ReflogPaneView {
         state.repos.len().hash(&mut hasher);
         for repo in &state.repos {
             repo.id.hash(&mut hasher);
+            if self
+                .panels
+                .get(&repo.id)
+                .is_some_and(|p| p.page == Page::Checkpoints)
+            {
+                repo.lifetime().hash(&mut hasher);
+                repo.head_commit_id().hash(&mut hasher);
+            }
             if self.panels.contains_key(&repo.id) {
                 repo.reflog_rev.hash(&mut hasher);
                 repo.is_backend_parked().hash(&mut hasher);
@@ -179,6 +191,13 @@ impl ReflogPaneView {
             let open: FxHashSet<RepoId> = self.state.repos.iter().map(|repo| repo.id).collect();
             self.panels.retain(|repo_id, _| open.contains(repo_id));
             for repo in &self.state.repos {
+                if let Some(panel) = self.panels.get_mut(&repo.id)
+                    && panel.checkpoints.stale(repo.lifetime())
+                    && panel.page == Page::Checkpoints
+                {
+                    panel.checkpoints = Default::default();
+                    panel.page = Page::Reflog;
+                }
                 if repo.is_backend_parked()
                     && let Some(panel) = self.panels.get_mut(&repo.id)
                 {
@@ -296,7 +315,7 @@ impl ReflogPaneView {
         let query_input = cx.new(|cx| {
             components::TextInput::new_inert(
                 components::TextInputOptions {
-                    placeholder: "Filter reflog entries".into(),
+                    placeholder: crate::localization::text(cx, "Filter entries", "篩選記錄").into(),
                     ..Default::default()
                 },
                 cx,
@@ -319,12 +338,15 @@ impl ReflogPaneView {
                 return;
             }
             panel.query = text;
+            panel.checkpoints.filter(&panel.query);
             panel.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
             cx.notify();
         });
         self.panels.insert(
             repo_id,
             ReflogPanelState {
+                page: Page::Reflog,
+                checkpoints: Default::default(),
                 query_input,
                 _query_input_subscription: subscription,
                 selected: None,
@@ -658,8 +680,14 @@ impl ReflogPaneView {
             ui_scale,
             "icons/history.svg",
             "Reflog",
-            true,
+            self.panels[&repo_id].page == Page::Reflog,
         )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(panel) = this.panels.get_mut(&repo_id) {
+                panel.page = Page::Reflog;
+                cx.notify();
+            }
+        }))
         .debug_selector(|| "reflog_panel_tab".to_string())
         .child(close);
 
@@ -674,6 +702,7 @@ impl ReflogPaneView {
             .flex_1()
             .min_w(px(0.0))
             .child(tab)
+            .child(self.checkpoint_tab(repo_id, cx))
             .child(
                 div()
                     .flex_none()
@@ -778,6 +807,13 @@ impl Render for ReflogPaneView {
             return container;
         }
 
+        if self.panels[&repo_id].page == Page::Checkpoints {
+            let count = self.panels[&repo_id].checkpoints.len();
+            let header = self.render_header(theme, self.pane_scale(theme), repo_id, count, cx);
+            return container
+                .child(header)
+                .child(self.checkpoint_view(repo_id, cx));
+        }
         let row_count = self.sync_rows(repo_id);
         let reflog = self
             .state
@@ -1146,6 +1182,49 @@ mod view_tests {
 
     /// The header reads left-to-right as name, then count, then controls: the
     /// filter box is parked against the trailing edge, not next to the tab.
+    #[gpui::test]
+    fn agent_checkpoints_select_pin_compare_and_rescue(cx: &mut gpui::TestAppContext) {
+        let (pane, id, cx) = open_pane(cx, reflog_entries(3));
+        let entries = (1..=2)
+            .map(|i| gitcomet_core::domain::AgentCheckpoint {
+                reference: format!("refs/claude/{i}"),
+                commit: CommitId(format!("{i:040}").into()),
+                subject: format!("work {i}"),
+                time: None,
+            })
+            .collect();
+        cx.update(|_, app| {
+            pane.update(app, |pane, cx| {
+                let panel = pane.panels.get_mut(&id).unwrap();
+                panel.page = Page::Checkpoints;
+                panel
+                    .checkpoints
+                    .seed(pane.state.repos[0].lifetime(), entries);
+                cx.notify();
+            })
+        });
+        crate::test_support::refresh_and_draw(cx);
+        assert!(cx.debug_bounds("history_checkpoints").is_some());
+        assert!(cx.debug_bounds("reflog_row-0").is_none());
+        for selector in ["checkpoint_row_0", "checkpoint_pin", "checkpoint_row_1"] {
+            let row = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            cx.simulate_click(row.center(), gpui::Modifiers::default());
+            crate::test_support::refresh_and_draw(cx);
+        }
+        assert!(cx.debug_bounds("checkpoint_compare").is_some());
+        assert!(cx.debug_bounds("checkpoint_rescue").is_some());
+        let captured = CommitId("f".repeat(40).into());
+        assert!(
+            matches!(checkpoints::rescue_prompt(id,&captured),PopoverKind::CreateBranchFromRefPrompt{target,source_selectable:false,checkout_on_open:false,..} if target==captured.as_ref())
+        );
+        let back = cx.debug_bounds("reflog_panel_tab").unwrap();
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        crate::test_support::refresh_and_draw(cx);
+        assert!(cx.debug_bounds("reflog_row-0").is_some());
+    }
+
     #[gpui::test]
     fn the_filter_box_sits_at_the_trailing_edge_of_the_header(cx: &mut gpui::TestAppContext) {
         let (_pane, _repo_id, cx) = open_pane(cx, reflog_entries(8));

@@ -1088,6 +1088,15 @@ impl GitRepository for GixRepo {
         self.recent_commit_messages_impl(limit)
     }
 
+    fn agent_checkpoints(
+        &self,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::domain::AgentCheckpoint>> {
+        let _operation = self.operation_lease()?;
+        self.agent_checkpoints_impl(limit, cancellation)
+    }
+
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>> {
         let _operation = self.operation_lease()?;
         self.reflog_head_impl(limit)
