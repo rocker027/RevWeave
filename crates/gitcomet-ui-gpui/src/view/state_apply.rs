@@ -1001,6 +1001,20 @@ fn canvas_requested(prev: &AppState, next: &AppState) -> bool {
     matches!((requests(prev), requests(next)), (Some(prev), Some(next)) if prev != next)
 }
 
+/// Whether `next` selects a commit in the active repository that `prev` did
+/// not: a new commit, the same one selected again, or another repository's
+/// selection after switching to it.
+fn newly_selected_commit(prev: &AppState, next: &AppState) -> bool {
+    let selection = |state: &AppState| {
+        let repo_id = state.active_repo?;
+        let repo = state.repos.iter().find(|repo| repo.id == repo_id)?;
+        repo.history_state.selected_commit.as_ref()?;
+        Some((repo_id, repo.history_state.selected_commit_rev))
+    };
+    let next_selection = selection(next);
+    next_selection.is_some() && next_selection != selection(prev)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1156,18 +1170,4 @@ mod tests {
             vec![PathBuf::from("/tmp/repo-new")]
         );
     }
-}
-
-/// Whether `next` selects a commit in the active repository that `prev` did
-/// not: a new commit, the same one selected again, or another repository's
-/// selection after switching to it.
-fn newly_selected_commit(prev: &AppState, next: &AppState) -> bool {
-    let selection = |state: &AppState| {
-        let repo_id = state.active_repo?;
-        let repo = state.repos.iter().find(|repo| repo.id == repo_id)?;
-        repo.history_state.selected_commit.as_ref()?;
-        Some((repo_id, repo.history_state.selected_commit_rev))
-    };
-    let next_selection = selection(next);
-    next_selection.is_some() && next_selection != selection(prev)
 }
