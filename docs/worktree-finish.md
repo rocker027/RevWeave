@@ -10,7 +10,7 @@ Worktree Finish lets you integrate one or more feature/issue worktrees into a si
 - **Command palette**: `Finish Worktrees…` (`finish-worktrees` / `收尾工作樹…`).
 - **Sidebar branch drag-and-drop**: dropping a local branch checked out in another worktree onto another local branch offers cross-worktree **Finish … into …** and **Rebase … onto …** entries.
 
-The toolbar also opens the workspace. An explicitly chosen target takes precedence. Otherwise the initial target is the primary checkout's branch. If the primary checkout is bare, detached or itself selected as a source, choose a local target in the header. Changing the target refreshes the preview and unchecks that branch if it was a source.
+The toolbar opens the source list without checking any worktrees. Opening Finish while a run is active takes you back to its queue. An explicitly chosen target takes precedence. Otherwise the initial target is the primary checkout's branch. If the primary checkout is bare, detached or itself selected as a source, choose a local target in the header. Changing the target refreshes the preview and unchecks that branch if it was a source.
 
 ## Reviewing worktrees
 
@@ -20,7 +20,10 @@ Select a recent commit or an incoming commit in the sync preview to open it in t
 
 With focus in the worktree list, type `/` to search. Use `↓` from the search field to focus the first available result. Use `↑`, `↓`, `Home` and `End` to navigate visible checkouts, then `Enter` to switch. In batch setup and the queue, the same navigation keys change the item being inspected. In batch setup, `Option+↑/↓` on macOS or `Alt+↑/↓` elsewhere changes the order of selected sources.
 
-Choose **Finish…** for a single source. Expand the commit and path counts to inspect its changes. **Use batch finish…** retains the current selection and options. You can also select multiple rows on the Worktrees page and open a batch in selection order. Review and rearrange sources before confirming. Each merge preview compares a source to the initial target. Earlier merges may change the result for later sources, including whether a fast-forward is possible or a conflict occurs.
+1. Choose **Finish…** on a worktree to preview it directly. Use **+ Add sources** to expand the list, or start with several checked rows on the Worktrees page.
+2. Click a branch name to inspect it. Check the box or press **Space** with the list focused to include or exclude it. New sources go to the end of the batch. With one source checked, **Hide list** returns to the compact preview without changing its options.
+3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
+4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
 
 ## Previewing a sync
 
@@ -32,8 +35,8 @@ Use `←` and `→` in the strategy picker to choose among the available strateg
 
 | Mode | Squash unchecked (default) | Squash checked |
 | --- | --- | --- |
-| **Merge into** | Runs `git merge --ff --no-edit -m <message> -- <locked-source-sha>` in the target host worktree (fast-forward, merge commit, or nothing new). | Runs `git merge --squash --no-commit -- <locked-source-sha>` in the target host worktree and commits one single-parent commit through RevWeave. Git does not consider the source branch merged. |
-| **Rebase onto** | Runs `git rebase --no-rebase-merges --no-update-refs --no-autosquash --no-autostash -- <locked-target-sha>` in each source worktree. Rewrites source history; the target branch **does not move** and is not merged into yet. | Rebases onto `<locked-target-sha>` first to flatten history, then compresses `<locked-target-sha>..HEAD` into a single commit on top of target via `squash_commits_with_output`. Target branch still does not move. |
+| **Merge** | Runs `git merge --ff --no-edit -m <message> -- <locked-source-sha>` in the target host worktree (fast-forward, merge commit, or nothing new). | Runs `git merge --squash --no-commit -- <locked-source-sha>` in the target host worktree and commits one single-parent commit through RevWeave. Git does not consider the source branch merged. |
+| **Rebase** | Runs `git rebase --no-rebase-merges --no-update-refs --no-autosquash --no-autostash -- <locked-target-sha>` in each source worktree. Rewrites source history; the target branch **does not move** and is not merged into yet. | Rebases onto `<locked-target-sha>` first to flatten history, then compresses `<locked-target-sha>..HEAD` into a single commit on top of target via `squash_commits_with_output`. Target branch still does not move. |
 
 Both per-source checkboxes (**Squash** and **Remove folder after finish**) default to unchecked.
 

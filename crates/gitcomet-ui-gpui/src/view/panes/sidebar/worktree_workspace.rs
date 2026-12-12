@@ -502,19 +502,15 @@ impl SidebarPaneView {
                 actions = actions.child(
                     components::Button::new(
                         format!("worktree_workspace_select_{index}"),
-                        language.text(
-                            if checked {
-                                "☑ Include"
-                            } else {
-                                "☐ Include"
-                            },
-                            if checked {
-                                "☑ 已選取"
-                            } else {
-                                "☐ 納入批次"
-                            },
-                        ),
+                        if checked {
+                            language.text("Included", "已選取")
+                        } else {
+                            language.text("Include", "納入批次")
+                        },
                     )
+                    .start_slot(super::super::worktree_finish::setup::check_slot(
+                        theme, checked,
+                    ))
                     .style(components::ButtonStyle::Subtle)
                     .disabled(unavailable && !checked)
                     .on_click(theme, cx, move |this, _, _, cx| {

@@ -39,14 +39,13 @@ pub(super) fn navigate(
             {
                 return false;
             }
-            let mut rows: Vec<_> = draft.rows.iter().collect();
-            rows.sort_by_key(|row| !row.selected);
-            let selected = rows.iter().take_while(|row| row.selected).count();
+            let rows = draft.display_rows();
+            let selected = rows.iter().take_while(|(_, row)| row.selected).count();
             let current = rows
                 .iter()
-                .position(|row| Some(&row.path) == this.selected_path.as_ref());
+                .position(|(_, row)| Some(&row.path) == this.selected_path.as_ref());
             (
-                rows.into_iter().map(|row| &row.path).collect(),
+                rows.into_iter().map(|(_, row)| &row.path).collect(),
                 current,
                 selected,
             )
@@ -68,7 +67,7 @@ pub(super) fn navigate(
     }
     // The setup list inserts a section header before unselected candidates.
     this.sources_scroll
-        .scroll_to_item(next + usize::from(next >= selected_count));
+        .scroll_to_item(next + usize::from(selected_count > 0 && next >= selected_count));
     window.focus(&this.focus, cx);
     cx.notify();
     true

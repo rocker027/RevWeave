@@ -142,6 +142,18 @@ impl WorktreeFinishView {
         if self.state.active_repo != Some(repo_id) {
             return;
         }
+        // A second setup cannot run while this repository is busy. Reopen
+        // the existing queue instead of presenting a disabled confirmation.
+        let kind = if matches!(kind, WorktreePopoverKind::FinishSetup { .. })
+            && let Some(run) = self
+                .state
+                .worktree_finish_run_for_repo(repo_id)
+                .filter(|run| run.is_active())
+        {
+            WorktreePopoverKind::FinishQueue { run_id: run.id }
+        } else {
+            kind
+        };
         let was_open = self.route.is_some();
         if was_open
             && self
@@ -259,7 +271,7 @@ impl Render for WorktreeFinishView {
             .key_context("WorktreeFinish")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if setup::handle_reorder_key(this, event, window, cx)
+                if setup::handle_source_key(this, event, window, cx)
                     || keyboard::navigate(this, event, window, cx)
                 {
                     cx.stop_propagation();

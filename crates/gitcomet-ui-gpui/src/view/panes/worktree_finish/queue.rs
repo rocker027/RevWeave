@@ -439,6 +439,14 @@ pub(super) fn panel(
     };
 
     let selected = selected_source(run, this.selected_path.as_deref());
+    let current_item = match run.phase {
+        RunPhase::Running { current } | RunPhase::Paused { current }
+            if current < run.sources.len() =>
+        {
+            Some(current)
+        }
+        _ => None,
+    };
     let paused_conflict = selected.is_some_and(|ix| {
         run.phase == (RunPhase::Paused { current: ix })
             && matches!(run.sources[ix].phase, ItemPhase::PausedConflict { .. })
@@ -783,7 +791,7 @@ pub(super) fn panel(
             }),
         };
 
-        let title = if paused_conflict {
+        let title = if paused_conflict && run.sources.len() > 1 {
             format!(
                 "{} / {}   ·   {} → {}",
                 ix + 1,
@@ -1034,7 +1042,43 @@ pub(super) fn panel(
                         .text_size(theme.ui_text(12.0))
                         .text_color(theme.colors.foreground.secondary)
                         .child(phase_label)
-                        .child(div().child(result_summary(run, language))),
+                        .when(
+                            is_finished
+                                || matches!(
+                                    run.phase,
+                                    RunPhase::CleanupCheck | RunPhase::CleaningUp
+                                ),
+                            |header| header.child(div().child(result_summary(run, language))),
+                        ),
+                )
+                .when_some(
+                    current_item.filter(|_| run.sources.len() > 1),
+                    |header, current| {
+                        let position = format!("{} / {}", current + 1, run.sources.len());
+                        if selected == Some(current) {
+                            return header
+                                .child(div().text_size(theme.ui_text(12.0)).child(position));
+                        }
+                        let action = if matches!(run.phase, RunPhase::Paused { .. }) {
+                            language.text("Return to paused item", "回到暫停項目")
+                        } else {
+                            language.text("Follow current item", "跟隨執行項目")
+                        };
+                        header.child(
+                            components::Button::new(
+                                "worktree_finish_follow",
+                                format!("{action} · {position}"),
+                            )
+                            .style(components::ButtonStyle::Outlined)
+                            .on_click(theme, cx, move |this, _, window, cx| {
+                                this.selected_path = None;
+                                this.sources_scroll.scroll_to_item(current);
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })
+                            .debug_selector(|| "worktree_finish_follow".into()),
+                        )
+                    },
                 ),
         )
         .child(
@@ -1043,7 +1087,7 @@ pub(super) fn panel(
                 .min_h_0()
                 .min_w_0()
                 .flex()
-                .child(rows)
+                .when(run.sources.len() > 1, |body| body.child(rows))
                 .child(detail.child(notes)),
         )
         .child(

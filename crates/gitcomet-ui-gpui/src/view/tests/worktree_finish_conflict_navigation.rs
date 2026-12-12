@@ -226,6 +226,10 @@ fn selecting_another_queue_item_during_conflict_file_open_preserves_the_selectio
     );
     assert!(shows(cx, "worktree_finish_queue_item_1"));
     assert!(!shows(cx, "worktree_finish_conflict_file_0"));
+    click(cx, "worktree_finish_follow");
+    assert!(shows(cx, "worktree_finish_conflict_file_0"));
+    assert!(!shows(cx, "worktree_finish_follow"));
+    click(cx, "worktree_finish_queue_item_1");
     cx.simulate_keystrokes("up");
     test_support::redraw(cx);
     assert!(shows(cx, "worktree_finish_conflict_file_0"));
