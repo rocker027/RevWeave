@@ -507,7 +507,6 @@ fn worktree_row_double_clicks_require_exact_paths(cx: &mut gpui::TestAppContext,
                 button: gpui::MouseButton::Left,
                 click_count: count,
                 modifiers,
-                ..Default::default()
             });
         }
         cx.run_until_parked();
