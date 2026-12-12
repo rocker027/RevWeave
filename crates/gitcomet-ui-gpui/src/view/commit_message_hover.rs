@@ -327,7 +327,6 @@ impl CommitMessageHoverHost {
 /// Places the card against the hovered row, preferring below and flipping above
 /// when there is more room there, and keeps it inside the window.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn commit_message_hover_layout(
     source: Bounds<Pixels>,
     cell: Bounds<Pixels>,
