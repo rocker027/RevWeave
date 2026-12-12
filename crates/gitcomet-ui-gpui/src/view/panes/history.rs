@@ -444,7 +444,7 @@ pub(in crate::view) fn history_worktree_menu_target<'a>(
         .iter()
         .find(|worktree| !worktree.bare && worktree.path == path)?;
     let branch = (!worktree.detached)
-        .then(|| worktree.branch.as_deref())
+        .then_some(worktree.branch.as_deref())
         .flatten();
     Some((repo.lifetime(), branch))
 }
