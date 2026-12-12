@@ -24,6 +24,13 @@ pub(in crate::view) struct SetupSourceRow {
     pub(in crate::view) squash_message: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PreviewRequest {
+    Idle,
+    WaitingForFinish,
+    Sent(u64),
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::view) struct SetupDraft {
     pub(in crate::view) repo_id: RepoId,
@@ -36,14 +43,14 @@ pub(in crate::view) struct SetupDraft {
     pub(in crate::view) editing_squash_row: Option<usize>,
     pub(super) shared_path: Option<PathBuf>,
     pub(super) show_shared: bool,
-    last_preview_key: Option<u64>,
+    preview_request: PreviewRequest,
     superseded_preview: Option<WorktreeFinishRunId>,
     pub(in crate::view) expanded_conflict_paths: Vec<PathBuf>,
 }
 
 impl SetupDraft {
     pub(super) fn refresh_after_comparison(&mut self) {
-        self.last_preview_key = None;
+        self.preview_request = PreviewRequest::Idle;
         self.editing_squash_row = None;
         self.target_picker_anchor = None;
     }
@@ -96,6 +103,15 @@ impl SetupDraft {
         hasher.finish()
     }
 
+    fn matching_preview<'a>(&self, state: &'a AppState) -> Option<&'a WorktreeFinishRun> {
+        state
+            .worktree_finish_runs
+            .iter()
+            .rev()
+            .find(|run| run.origin_repo_id == self.repo_id)
+            .filter(|run| self.matches_run(run))
+    }
+
     pub(in crate::view) fn matches_run(&self, run: &WorktreeFinishRun) -> bool {
         if !run.is_initial_draft()
             || Some(run.id) == self.superseded_preview
@@ -123,14 +139,12 @@ impl SetupDraft {
     }
 }
 
-/// Populate an open setup dialog once its initial worktree list arrives.
+/// Populate a new setup or resume its preview after another finish releases the repo.
 pub(in crate::view) fn sync_pending_setup(
     this: &mut WorktreeFinishView,
+    windows_changed: bool,
     cx: &mut gpui::Context<WorktreeFinishView>,
 ) {
-    if this.worktree_finish_setup.is_some() {
-        return;
-    }
     let Some((
         repo_id,
         WorktreePopoverKind::FinishSetup {
@@ -142,6 +156,21 @@ pub(in crate::view) fn sync_pending_setup(
     else {
         return;
     };
+    if let Some(draft) = this.worktree_finish_setup.as_mut() {
+        if draft.preview_request == PreviewRequest::Idle {
+            return;
+        }
+        if this.state.has_active_worktree_finish_run(*repo_id) {
+            draft.preview_request = PreviewRequest::WaitingForFinish;
+        } else if draft.preview_request == PreviewRequest::WaitingForFinish
+            // The model can coalesce claim and release while a sent preview is rejected.
+            || (windows_changed && draft.matching_preview(&this.state).is_none())
+        {
+            draft.preview_request = PreviewRequest::Idle;
+            trigger_preview_if_needed(this);
+        }
+        return;
+    }
     if this.state.repos.iter().any(|repo| {
         repo.id == *repo_id && repo.worktrees.ready().is_some() && repo.branches.ready().is_some()
     }) {
@@ -252,7 +281,7 @@ pub(in crate::view) fn prepare_setup_draft(
         editing_squash_row: None,
         shared_path: None,
         show_shared: false,
-        last_preview_key: None,
+        preview_request: PreviewRequest::Idle,
         superseded_preview: None,
         expanded_conflict_paths: Vec::new(),
     };
@@ -425,17 +454,21 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
         draft.show_shared = false;
         draft.shared_path = None;
         draft.expanded_conflict_paths.clear();
-        draft.last_preview_key = None;
+        draft.preview_request = PreviewRequest::Idle;
         return;
     }
     let key = draft.preview_key();
-    if draft.last_preview_key == Some(key) {
+    if draft.preview_request == PreviewRequest::Sent(key) {
         return;
     }
     draft.show_shared = false;
     draft.shared_path = None;
     draft.expanded_conflict_paths.clear();
-    draft.last_preview_key = Some(key);
+    if this.state.has_active_worktree_finish_run(draft.repo_id) {
+        draft.preview_request = PreviewRequest::WaitingForFinish;
+        return;
+    }
+    draft.preview_request = PreviewRequest::Sent(key);
     // A previously confirmed preview can still be on screen while this request
     // reaches the store, especially when only the squash message changed.
     draft.superseded_preview = this
@@ -884,17 +917,12 @@ pub(in crate::view) fn panel(
             );
     };
 
-    let active_run = this
-        .state
-        .worktree_finish_runs
-        .iter()
-        .rev()
-        .find(|run| run.origin_repo_id == repo_id)
-        .cloned();
-    let matching_run = active_run
-        .as_ref()
-        .filter(|run| draft.matches_run(run))
-        .cloned();
+    let busy = this.state.has_active_worktree_finish_run(repo_id);
+    let matching_run = if busy {
+        None
+    } else {
+        draft.matching_preview(&this.state).cloned()
+    };
 
     let selected_requests = draft.selected_requests();
     let host_summary = matching_run
@@ -1662,7 +1690,7 @@ pub(in crate::view) fn panel(
         .filter(|run| matches!(run.phase, RunPhase::AwaitingConfirm { .. }) && !run.can_confirm());
     let confirmation_hint = if confirm_ready.is_some() {
         None
-    } else if this.state.has_active_worktree_finish_run(repo_id) {
+    } else if busy {
         Some(
             language
                 .text(
@@ -1896,27 +1924,23 @@ pub(in crate::view) fn panel(
                             .gitcomet_tooltip(theme, hint.into()),
                     )
                 })
-                .when(
-                    blocked_preview.is_some()
-                        && !this.state.has_active_worktree_finish_run(repo_id),
-                    |footer| {
-                        footer.child(
-                            components::Button::new(
-                                "worktree_finish_preview_again",
-                                language.text("Refresh preview", "重新預覽"),
-                            )
-                            .style(components::ButtonStyle::Outlined)
-                            .on_click(theme, cx, |this, _, _, cx| {
-                                if let Some(draft) = &mut this.worktree_finish_setup {
-                                    draft.last_preview_key = None;
-                                }
-                                trigger_preview_if_needed(this);
-                                cx.notify();
-                            })
-                            .debug_selector(|| "worktree_finish_preview_again".to_string()),
+                .when(blocked_preview.is_some(), |footer| {
+                    footer.child(
+                        components::Button::new(
+                            "worktree_finish_preview_again",
+                            language.text("Refresh preview", "重新預覽"),
                         )
-                    },
-                )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, |this, _, _, cx| {
+                            if let Some(draft) = &mut this.worktree_finish_setup {
+                                draft.preview_request = PreviewRequest::Idle;
+                            }
+                            trigger_preview_if_needed(this);
+                            cx.notify();
+                        })
+                        .debug_selector(|| "worktree_finish_preview_again".to_string()),
+                    )
+                })
                 .child(
                     components::Button::new(
                         "worktree_finish_setup_cancel",

@@ -63,12 +63,10 @@ fn click_resolve(cx: &mut gpui::VisualTestContext) {
     cx.simulate_click(button.center(), gpui::Modifiers::default());
 }
 
-#[gpui::test]
-fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agent(
-    cx: &mut gpui::TestAppContext,
-) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+fn paused_finish(
+    root: &Path,
+    dispatcher: Arc<RecordingDispatcher>,
+) -> (AppStore, smol::channel::Receiver<StoreEvent>) {
     let site = root.join("main");
     std::fs::create_dir(&site).unwrap();
     conflicted_merge(&site);
@@ -78,9 +76,8 @@ fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agen
     git(&site, &["config", "user.name", "Test"]);
     git(&site, &["config", "user.email", "test@example.com"]);
     git(&site, &["worktree", "add", "../source", "theirs"]);
-    let dispatcher = Arc::new(RecordingDispatcher::default());
     let (store, events) =
-        AppStore::new_test_with_agent_dispatcher(Arc::new(GixBackend), dispatcher.clone());
+        AppStore::new_test_with_agent_dispatcher(Arc::new(GixBackend), dispatcher);
     store.disable_repo_monitors_for_test();
     store.dispatch(Msg::OpenRepo(site.clone()));
     wait_until("the conflict repository", || {
@@ -123,7 +120,102 @@ fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agen
         matches!(&store.snapshot().worktree_finish_runs[0].sources[0].phase,
             ItemPhase::PausedConflict { site: paused, stops: 1, .. } if paused == &site)
     });
+    (store, events)
+}
+
+#[gpui::test]
+fn worktree_finish_preview_resumes_after_other_window_stops(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("source");
+    let dispatcher = Arc::new(RecordingDispatcher::default());
+    let (owner, _events) = paused_finish(&root, dispatcher.clone());
+    let (other, events) =
+        AppStore::new_test_with_agent_dispatcher(Arc::new(GixBackend), dispatcher);
+    other.disable_repo_monitors_for_test();
+    other.dispatch(Msg::OpenRepo(source.clone()));
+    wait_until("the second window's worktrees and branches", || {
+        other.snapshot().repos.first().is_some_and(|r| {
+            r.common_dir.is_some() && r.worktrees.ready().is_some() && r.branches.ready().is_some()
+        })
+    });
+    let state = other.snapshot();
+    let repo_id = state.repos[0].id;
+    assert!(state.finish_in_other_window(repo_id).is_some());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        GitCometView::new(other.clone(), events, None, window, cx)
+    });
+    cx.update(|_, app| view.update(app, |this, cx| push_test_state(this, state.clone(), cx)));
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![source.clone()],
+                target: Some("main".into()),
+                mode: Some(FinishMode::MergeInto),
+            },
+        ),
+    );
+    other
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(other.snapshot().worktree_finish_runs.is_empty());
+    assert!(cx.debug_bounds("worktree_finish_confirm_hint").is_some());
+
+    owner.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::AbortRemaining {
+        run_id: owner.snapshot().worktree_finish_runs[0].id,
+        keep_conflict_state: false,
+    }));
+    wait_until(
+        "the owner to release its reservation and notify the peer",
+        || {
+            let next = other.snapshot();
+            next.finish_window_revision != state.finish_window_revision
+                && !next.has_active_worktree_finish_run(repo_id)
+        },
+    );
+    let sync = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| push_test_state(this, other.snapshot(), cx))
+        });
+        redraw(cx);
+    };
+    sync(cx);
+    wait_until("a fresh preview without toggling the selection", || {
+        other
+            .snapshot()
+            .worktree_finish_runs
+            .iter()
+            .any(|run| run.can_confirm())
+    });
+    let preview = other.snapshot();
+    let run = &preview.worktree_finish_runs[0];
+    assert_eq!(run.sources[0].path, source);
+    sync(cx);
+    assert!(cx.debug_bounds("worktree_finish_confirm_hint").is_none());
+    other
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(other.snapshot().worktree_finish_runs[0].id, run.id);
+}
+
+#[gpui::test]
+fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agent(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let site = root.join("main");
+    let dispatcher = Arc::new(RecordingDispatcher::default());
+    let (store, events) = paused_finish(&root, dispatcher.clone());
     let state = store.snapshot();
+    let repo_id = state.repos[0].id;
+    let run_id = state.worktree_finish_runs[0].id;
     let reader = store.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
         window.activate();

@@ -81,7 +81,10 @@ impl WorktreeFinishView {
         );
         let subscriptions = [
             cx.observe(&model, |this, model, cx| {
-                this.state = model.read(cx).state.clone();
+                let next = &model.read(cx).state;
+                let windows_changed =
+                    this.state.finish_window_revision != next.finish_window_revision;
+                this.state = next.clone();
                 let Some((repo_id, _)) = this.route.as_ref() else {
                     if this
                         .worktree_finish_setup
@@ -100,7 +103,7 @@ impl WorktreeFinishView {
                     this.close(cx);
                     return;
                 }
-                setup::sync_pending_setup(this, cx);
+                setup::sync_pending_setup(this, windows_changed, cx);
                 if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
                     branch_status::sync(this, repo_id, cx);
                     branch_status::finish_action::sync_pending(this, repo_id, cx);
