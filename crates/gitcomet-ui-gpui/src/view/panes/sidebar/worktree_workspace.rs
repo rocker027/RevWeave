@@ -2,6 +2,7 @@
 
 mod detail;
 pub(super) mod keyboard;
+mod layout;
 use super::worktree_workspace_refresh::WorkspaceAction;
 use super::*;
 use crate::kit::interaction::ControlInteractionExt as _;
@@ -130,6 +131,7 @@ impl SidebarPaneView {
     pub(super) fn render_worktree_workspace(
         &mut self,
         theme: AppTheme,
+        page_width: Option<Pixels>,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let mut previous: BTreeMap<_, _> = std::mem::take(&mut self.workspace_rows)
@@ -192,7 +194,7 @@ impl SidebarPaneView {
         let worktrees = worktrees.clone();
         let workdir = repo.spec.workdir.clone();
         let query = self.workspace_search.read(cx).text().to_lowercase();
-        let main_page = self.worktree_workspace_mount == WorktreeWorkspaceMount::Main;
+        let main_page = page_width.is_some();
         self.workspace_selected.retain(|path| {
             worktrees
                 .iter()
@@ -297,6 +299,35 @@ impl SidebarPaneView {
                     status.and_then(|row| row.divergence),
                 )
             };
+            let status_text = (!details.is_empty()).then(|| {
+                div()
+                    .text_size(theme.ui_text(12.0))
+                    .when(unavailable, |status| {
+                        status.debug_selector(move || {
+                            format!("worktree_workspace_unavailable_{index}")
+                        })
+                    })
+                    .child(details)
+            });
+            let branch = div()
+                .min_w_0()
+                .flex_1()
+                .debug_selector(move || format!("worktree_workspace_branch_{index}"));
+            let branch = if main_page {
+                branch.child(
+                    components::TruncatedText::new(label.clone(), theme.ui_text(14.0))
+                        .profile(components::TextTruncationProfile::Middle)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.colors.foreground.primary)
+                        .render(cx),
+                )
+            } else {
+                branch
+                    .truncate()
+                    .text_size(theme.ui_text(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(crate::view::worktree_actions::compact_name(&label))
+            };
             let action_path: Arc<Path> = worktree.path.as_path().into();
             let checkout = div()
                 .id(action_path.clone())
@@ -323,50 +354,25 @@ impl SidebarPaneView {
                         .disabled(unavailable)
                         .selected(current, selected_branch_row_bg(theme)),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
+                .child(div().flex().gap_2().items_center().child(branch).when(
+                    !marker.is_empty(),
+                    |row| {
+                        row.child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_size(theme.ui_text(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(crate::view::worktree_actions::compact_name(&label)),
+                                .flex_none()
+                                .text_size(theme.ui_text(11.0))
+                                .text_color(theme.colors.accent.foreground)
+                                .child(marker),
                         )
-                        .when(!marker.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(theme.ui_text(11.0))
-                                    .text_color(theme.colors.accent.foreground)
-                                    .child(marker),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme.ui_text(12.0))
-                        .text_color(theme.colors.foreground.secondary)
-                        .child(path.clone()),
-                )
-                .when(!details.is_empty(), |row| {
-                    row.child(
-                        div()
-                            .text_size(theme.ui_text(12.0))
-                            .when(unavailable, |status| {
-                                status.debug_selector(move || {
-                                    format!("worktree_workspace_unavailable_{index}")
-                                })
-                            })
-                            .child(details),
-                    )
-                })
+                    },
+                ))
+                .child(layout::path_and_status(
+                    path.clone(),
+                    status_text,
+                    main_page,
+                    theme,
+                    cx,
+                ))
                 .gitcomet_tooltip(theme, format!("{label}\n{path}").into())
                 .on_activate(
                     unavailable,
@@ -458,6 +464,8 @@ impl SidebarPaneView {
                     );
                 }
             }
+            // Anchor the row actions while Git fills in the counters on the left.
+            actions = actions.child(div().min_w_0().flex_1());
             let menu_path = worktree.path.clone();
             let menu_branch = worktree.branch.clone();
             actions = actions.child(
@@ -585,86 +593,10 @@ impl SidebarPaneView {
             );
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .id("worktree_workspace_base")
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(theme.ui_text(12.0))
-                            .text_color(theme.colors.foreground.secondary)
-                            .truncate()
-                            .child(heading.clone())
-                            .gitcomet_tooltip(theme, format!("{heading}\n{legend}").into()),
-                    )
-                    .child(refresh)
-                    .child(
-                        components::Button::new(
-                            "worktree_workspace_add",
-                            language.text("Add worktree…", "新增工作樹…"),
-                        )
-                        .style(components::ButtonStyle::Outlined)
-                        .on_click(theme, cx, |pane, _, window, cx| {
-                            pane.run_command(Command::AddWorktree.id(), window, cx)
-                        })
-                        .debug_selector(|| "worktree_workspace_add".to_owned()),
-                    ),
-            )
-            .child(self.workspace_search_field(cx))
-            .when(main_page, |page| {
-                let mut filters = div().flex().flex_wrap().gap_1().p_2();
-                for (filter, suffix, en, zh) in [
-                    (0, "all", "All", "全部"),
-                    (1, "changes", "Changes", "有改動"),
-                    (2, "sync", "Behind", "待同步"),
-                    (3, "conflicts", "Conflicts", "有衝突"),
-                ] {
-                    let id = format!("worktree_workspace_filter_{suffix}");
-                    let selector = id.clone();
-                    filters = filters.child(
-                        components::Button::new(id, language.text(en, zh))
-                            .style(components::ButtonStyle::Subtle)
-                            .selected(self.workspace_filter == filter)
-                            .on_click(theme, cx, move |this, _, _, cx| {
-                                this.workspace_filter = filter;
-                                cx.notify();
-                            })
-                            .debug_selector(move || selector.clone()),
-                    );
-                }
-                page.child(filters)
-            })
-            .child({
-                if main_page {
-                    let mut body = div().flex().flex_1().min_h_0().min_w_0();
-                    let mut column = div().min_w_0().min_h_0().flex().flex_col();
-                    if self.workspace_wide {
-                        column = column.w(relative(0.45));
-                    } else {
-                        body = body.flex_col();
-                        column = column.h(relative(0.56)).w_full();
-                    }
-                    body.child(column.child(list))
-                        .child(self.workspace_detail(repo_id, &worktrees, &workdir, theme, cx))
-                        .into_any_element()
-                } else {
-                    list.into_any_element()
-                }
-            })
+        let split = page_width
+            .is_some_and(|width| layout::fits_columns(width, ui_scale::UiScale::current(cx)));
+        let finish = div()
+            .flex_none()
             .when(
                 main_page && !self.workspace_selected.is_empty() && active_finish.is_none(),
                 |page| {
@@ -673,6 +605,7 @@ impl SidebarPaneView {
                         div()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .justify_end()
                             .gap_2()
                             .child(
@@ -721,17 +654,64 @@ impl SidebarPaneView {
                         .w_full(),
                     ),
                 )
-            })
-            .when_some(self.worktree_sync_entry(theme, cx), |page, button| {
-                page.child(
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(theme.colors.stroke.default)
-                        .p_2()
-                        .child(button),
-                )
-            })
+            });
+        let body = layout::WorkspaceBody {
+            controls: self.workspace_controls(main_page, theme, cx),
+            list: list.into_any_element(),
+            finish,
+            sync: self.worktree_sync_entry(theme, cx).map(|button| {
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(theme.colors.stroke.default)
+                    .p_2()
+                    .child(button)
+                    .into_any_element()
+            }),
+        };
+        let detail =
+            main_page.then(|| self.workspace_detail(repo_id, &worktrees, &workdir, theme, cx));
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("worktree_workspace_base")
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme.ui_text(12.0))
+                            .text_color(theme.colors.foreground.secondary)
+                            .truncate()
+                            .child(heading.clone())
+                            .gitcomet_tooltip(theme, format!("{heading}\n{legend}").into()),
+                    )
+                    .child(refresh)
+                    .child(
+                        components::Button::new(
+                            "worktree_workspace_add",
+                            language.text("Add worktree…", "新增工作樹…"),
+                        )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, |pane, _, window, cx| {
+                            pane.run_command(Command::AddWorktree.id(), window, cx)
+                        })
+                        .debug_selector(|| "worktree_workspace_add".to_owned()),
+                    ),
+            )
+            .child(body.render(detail, split, theme))
             .into_any_element()
     }
 }

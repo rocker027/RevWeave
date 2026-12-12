@@ -425,7 +425,6 @@ pub(in super::super) struct SidebarPaneView {
     workspace_rows: Vec<worktree_workspace::keyboard::RowFocus>,
     workspace_scroll: ScrollHandle,
     workspace_filter: u8,
-    workspace_wide: bool,
     workspace_owner: Option<Arc<std::path::Path>>,
     workspace_selected: Vec<PathBuf>,
     workspace_search: Entity<TextInput>,
@@ -773,7 +772,6 @@ impl SidebarPaneView {
             workspace_rows: Vec::new(),
             workspace_scroll: ScrollHandle::new(),
             workspace_filter: 0,
-            workspace_wide: false,
             workspace_owner: None,
             workspace_selected: Vec::new(),
             workspace_search,
@@ -1567,7 +1565,7 @@ impl SidebarPaneView {
                 .into_any_element(),
             (None, SidebarMode::Branches) => self.render_branches_content(theme, cx),
             (None, SidebarMode::Files) => self.render_file_browser_content(theme, cx),
-            (None, SidebarMode::Worktrees) => self.render_worktree_workspace(theme, cx),
+            (None, SidebarMode::Worktrees) => self.render_worktree_workspace(theme, None, cx),
         };
 
         // `size_full`, not just `h_full`: mounted as a cached view this is laid
@@ -2365,10 +2363,14 @@ impl Render for SidebarPaneView {
             self.render_count += 1;
             self.rendered_rows = 0;
         }
-        self.workspace_wide = window.viewport_size().width >= px(1100.0);
         if self.worktree_workspace_mount == WorktreeWorkspaceMount::Main {
             let theme = self.theme;
             let scale = ui_scale::UiScale::current(cx);
+            let max_width = scale.px(1280.0);
+            let padding = scale.px(16.0);
+            // The main page spans the window inside the two 2px frame edges.
+            let page_width =
+                (window.viewport_size().width - px(4.0)).min(max_width) - padding * 2.0;
             return div()
                 .id("worktree_workspace_page")
                 .debug_selector(|| "worktree_workspace_page".to_owned())
@@ -2383,8 +2385,8 @@ impl Render for SidebarPaneView {
                     div()
                         .size_full()
                         .min_h_0()
-                        .max_w(scale.px(1280.0))
-                        .p(scale.px(16.0))
+                        .max_w(max_width)
+                        .p(padding)
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -2399,7 +2401,7 @@ impl Render for SidebarPaneView {
                             div()
                                 .flex_1()
                                 .min_h_0()
-                                .child(self.render_worktree_workspace(theme, cx)),
+                                .child(self.render_worktree_workspace(theme, Some(page_width), cx)),
                         ),
                 )
                 .into_any_element();

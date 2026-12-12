@@ -61,43 +61,51 @@ impl SidebarPaneView {
         let primary = trees.first().is_some_and(|t| t.path == tree.path);
         let label = checkout_label(tree, language);
         let path = tree.path.display().to_string();
-        let mut detail = div()
-            .id("worktree_workspace_detail")
-            .debug_selector(|| "worktree_workspace_detail".to_owned())
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(theme.colors.stroke.default)
-            .p_3()
+        // Let the whole group scroll as one document. Flex-shrinking a
+        // truncated title or path can otherwise collapse it to zero height.
+        let identity = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(theme.ui_text(18.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .id("worktree_workspace_detail_branch")
-                    .min_w_0()
-                    .truncate()
-                    .debug_selector(|| "worktree_workspace_detail_branch".into())
-                    .child(label.clone())
-                    .gitcomet_tooltip(theme, label.into()),
-            )
+            .min_w_0()
+            .gap_1()
             .child(
                 div()
                     .text_size(theme.ui_text(12.0))
+                    .text_color(theme.colors.foreground.secondary)
                     .child(language.text("Current worktree", "目前工作樹")),
+            )
+            .child(
+                div()
+                    .id("worktree_workspace_detail_branch")
+                    .min_w_0()
+                    .debug_selector(|| "worktree_workspace_detail_branch".into())
+                    .child(
+                        components::TruncatedText::new(label.clone(), theme.ui_text(18.0))
+                            .profile(components::TextTruncationProfile::Middle)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.colors.foreground.primary)
+                            .render(cx),
+                    )
+                    .gitcomet_tooltip(theme, label.into()),
             )
             .child(
                 div()
                     .id("worktree_workspace_detail_path")
                     .min_w_0()
-                    .truncate()
-                    .child(path.clone())
+                    .debug_selector(|| "worktree_workspace_detail_path".into())
+                    .child(
+                        components::TruncatedText::path(path.clone(), theme.ui_text(12.0))
+                            .text_color(theme.colors.foreground.secondary)
+                            .render(cx),
+                    )
                     .gitcomet_tooltip(theme, path.into()),
-            )
+            );
+        let mut detail = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(identity)
             .child(div().child(status_label(
                 language,
                 tree.bare,
@@ -157,6 +165,15 @@ impl SidebarPaneView {
                     detail.child(self.workspace_commit_link(CommitList::Recent, index, commit, cx));
             }
         }
-        detail.into_any_element()
+        div()
+            .id("worktree_workspace_detail")
+            .debug_selector(|| "worktree_workspace_detail".to_owned())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .child(detail)
+            .into_any_element()
     }
 }
