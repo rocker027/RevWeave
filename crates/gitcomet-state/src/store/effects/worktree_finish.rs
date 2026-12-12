@@ -1,6 +1,7 @@
 //! Background effect scheduler for the Worktree Finish workflow.
 
 use super::super::executor::TaskExecutor;
+use super::super::finish_temporary::{self, Receipt};
 use super::super::repository_runtime::RepositoryRuntimes;
 use super::super::worker_channel::StoreWorkerSender;
 use super::util::send_or_log;
@@ -84,6 +85,8 @@ pub(super) fn schedule(
             run_id,
             origin_repo_id,
             target_branch,
+            expected_head,
+            expected_common_dir,
             temp_path,
         } => {
             let Some(origin_repo) = repos.repository(&origin_repo_id).cloned() else {
@@ -113,18 +116,38 @@ pub(super) fn schedule(
                     let _origin = super::super::repair_gate::git(&origin_repo.spec().workdir)?;
                     let _worktree = super::super::repair_gate::git(&temp_path)?;
                     let _lease = origin_repo.acquire_operation_lease()?;
-                    if let Some(parent) = temp_path.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| Error::new(ErrorKind::Io(e.kind())))?;
+                    let expected = expected_head.ok_or_else(|| {
+                        Error::new(ErrorKind::Backend(
+                            "Temporary target has no confirmed HEAD.".into(),
+                        ))
+                    })?;
+                    if canonical_common_dir(origin_repo.as_ref()) != expected_common_dir
+                        || origin_repo
+                            .resolve_ref_commit(&format!("refs/heads/{target_branch}"))?
+                            .as_ref()
+                            != Some(&expected)
+                    {
+                        return Err(Error::new(ErrorKind::Backend(
+                            "Temporary target changed since preview.".into(),
+                        )));
                     }
+                    finish_temporary::reserve(&temp_path)?;
                     origin_repo.add_worktree_with_output(
                         &temp_path,
                         &WorktreeCheckout::Existing {
-                            reference: target_branch,
+                            reference: target_branch.clone(),
                         },
                     )?;
                     let temp_repo = backend.open(&temp_path)?;
-                    temp_repo.finish_snapshot(&CancellationToken::new())
+                    let snapshot = temp_repo.finish_snapshot(&CancellationToken::new())?;
+                    Receipt::create(
+                        &expected_common_dir,
+                        &temp_path,
+                        &target_branch,
+                        &expected,
+                        &snapshot,
+                    )?;
+                    Ok(snapshot)
                 })();
                 send_finish(
                     &msg_tx,
@@ -606,6 +629,10 @@ pub(super) fn schedule(
                             "Temporary worktree kept at {} because its identity or checkout changed.", temp_path.display()
                         )));
                     }
+                    let receipt = match Receipt::completed(&expected_common_dir, &temp_path, &expected_branch, &expected_head, require_orca) {
+                        Ok(receipt) => receipt,
+                        Err(e) => return (false, Some(format!("Temporary worktree kept at {}: {e}", temp_path.display()))),
+                    };
                     // Nobody opted in to deleting ignored files in the temporary target.
                     if snap.ignored_count != 0 || !matches!(snap.ignored_fingerprint,
                         Some(IgnoredFilesFingerprint::Verified { entry_count: 0, .. }))
@@ -629,7 +656,7 @@ pub(super) fn schedule(
                     if let Err(err) = ensure_cleanup_site_unoccupied(&temp_path, &live_terminals, dispatcher.as_ref(), require_orca) {
                         return (false, Some(format!("Temporary worktree kept at {}: {err}", temp_path.display())));
                     }
-                    match origin_repo.remove_worktree_checked(&temp_path, &expected_head, &expected_branch, &IgnoredFilesFingerprint::empty_verified()) {
+                    match receipt.remove(origin_repo.as_ref(), &|| Ok(())) {
                         Ok(_) => (true, None),
                         Err(err) => (
                             false,
@@ -667,7 +694,7 @@ fn cleanup_sessions(
     }
 }
 
-fn ensure_cleanup_site_unoccupied(
+pub(in crate::store) fn ensure_cleanup_site_unoccupied(
     path: &Path,
     live_terminals: &RwLock<Vec<PathBuf>>,
     dispatcher: &dyn AgentDispatcher,
@@ -1216,7 +1243,7 @@ fn check_step_site_guard(before: &FinishSnapshot, guard: &StepSiteGuard) -> Opti
     if before.is_bare {
         return Some("Execution worktree is bare.".to_string());
     }
-    if let Some(stop) = &guard.expected_conflict_stop
+    if let Some(stop) = guard.expected_conflict_stop.as_deref()
         && before.conflict_stop.as_ref() != Some(stop)
     {
         return Some("The reviewed Git conflict stop has changed.".into());
@@ -1488,9 +1515,6 @@ fn resolve_target_host(
 }
 
 fn temporary_worktree_path(run_id: WorktreeFinishRunId, branch: &str) -> PathBuf {
-    let base = gitcomet_base::platform::dirs::state_dir().unwrap_or_else(|| {
-        std::env::temp_dir().join(gitcomet_core::identity::current().directory_name())
-    });
     let sanitized: String = branch
         .chars()
         .map(|c| {
@@ -1502,8 +1526,8 @@ fn temporary_worktree_path(run_id: WorktreeFinishRunId, branch: &str) -> PathBuf
         })
         .take(40)
         .collect();
-    base.join("worktree-finish-temp")
-        .join(format!("run-{}-{}", run_id.0, sanitized))
+    let nonce = uuid::Uuid::new_v4().simple();
+    finish_temporary::root().join(format!("run-{}-{sanitized}-{nonce}", run_id.0))
 }
 
 fn snapshot_open_tabs(
@@ -1594,4 +1618,21 @@ fn send_finish(msg_tx: &StoreWorkerSender, msg: WorktreeFinishInternalMsg) {
         msg_tx,
         Msg::Internal(InternalMsg::WorktreeFinish(Box::new(msg))),
     );
+}
+
+#[cfg(test)]
+mod temporary_target_tests {
+    use super::*;
+    #[test]
+    fn finish_temp_unique_even_when_run_and_sanitized_names_match() {
+        let run = WorktreeFinishRunId(1);
+        let first = temporary_worktree_path(run, "feat/a");
+        assert_ne!(first, temporary_worktree_path(run, "feat/a"));
+        assert_ne!(first, temporary_worktree_path(run, "feat_a"));
+        assert_ne!(
+            temporary_worktree_path(run, &"a".repeat(100)),
+            temporary_worktree_path(run, &"a".repeat(120))
+        );
+        assert!(!first.exists());
+    }
 }

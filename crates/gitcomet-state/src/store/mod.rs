@@ -19,6 +19,7 @@ mod bare_conversion;
 mod effects;
 mod executor;
 mod fetch_guard;
+pub mod finish_temporary;
 pub(crate) mod finish_windows;
 mod mutation_gate;
 pub mod orca_commit_message;
@@ -871,7 +872,6 @@ impl AppStore {
         let store_id = StoreInstanceId::next();
         initial.finish_window_id = store_id.get();
         let state = Arc::new(RwLock::new(Arc::new(initial)));
-        finish_windows::register(store_id.get(), &state);
         let (command_tx, command_rx) = mpsc::channel::<StoreWorkerCommand>();
         let store_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let msg_tx = StoreWorkerSender::with_agent_dispatcher(
@@ -883,6 +883,7 @@ impl AppStore {
             scope.engine(),
             agent_dispatcher,
         );
+        finish_windows::register(store_id.get(), &state, &msg_tx.running_terminal_paths);
         // Coalesced "state changed" notifications: at most one pending.
         let (event_tx, event_rx) = smol::channel::bounded::<StoreEvent>(1);
 

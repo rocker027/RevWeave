@@ -19,7 +19,7 @@ mod repo_load;
 mod status;
 mod unavailable;
 mod util;
-mod worktree_finish;
+pub(super) mod worktree_finish;
 pub(super) mod worktree_list;
 
 /// Releases one runtime's ownership without disturbing other stores or tabs.

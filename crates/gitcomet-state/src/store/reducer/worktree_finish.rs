@@ -732,6 +732,8 @@ fn confirm(
                 run_id,
                 origin_repo_id,
                 target_branch,
+                expected_head: run.target.locked_head.clone(),
+                expected_common_dir: run.common_dir.clone(),
                 temp_path,
             },
         )];
@@ -3294,7 +3296,8 @@ fn build_step_guard(run: &WorktreeFinishRun, item: usize, step: &FinishStep) -> 
                 | FinishStep::SquashCommit
         )
         .then(|| run.sources[item].conflict_stop.clone())
-        .flatten(),
+        .flatten()
+        .map(Box::new),
         allow_detached_rebase,
         require_clean_tracked,
         require_no_operation,

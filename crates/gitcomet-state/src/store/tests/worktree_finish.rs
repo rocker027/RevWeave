@@ -1,4 +1,5 @@
 mod resolve_with_ai;
+mod temporary;
 
 use super::*;
 use crate::model::{
@@ -3390,7 +3391,18 @@ fn cleanup_keeps_a_temporary_target_with_an_open_terminal() {
             .is_some_and(|note| note.contains("terminal"))
     );
     assert!(path.is_dir());
-    run_git(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    let saved = temporary::read(&store, &path);
+    assert!(
+        store
+            .remove_retained_finish_target(&saved, &CancellationToken::new())
+            .is_err()
+    );
+    store.set_running_terminal_paths(Vec::new());
+    store
+        .remove_retained_finish_target(&saved, &CancellationToken::new())
+        .unwrap();
+    assert!(!path.exists());
+    assert_eq!(git_stdout(&main, &["rev-parse", &target]), saved.head());
 }
 
 #[test]
@@ -4480,8 +4492,17 @@ fn refreshed_temporary_target_keeps_ownership_and_new_ignored_files() {
         std::fs::read_to_string(temp.join("scratch.ignored")).unwrap(),
         "keep me"
     );
+    let saved = temporary::read(&store, &temp);
+    assert!(
+        store
+            .remove_retained_finish_target(&saved, &CancellationToken::new())
+            .is_err()
+    );
+    assert!(temp.join("scratch.ignored").exists());
     std::fs::remove_file(temp.join("scratch.ignored")).unwrap();
-    run_git(&main, &["worktree", "remove", temp.to_str().unwrap()]);
+    store
+        .remove_retained_finish_target(&saved, &CancellationToken::new())
+        .unwrap();
 }
 
 #[test]
@@ -4824,4 +4845,45 @@ fn cross_window_finish_unrelated_busy() {
     let snapshot = owner.snapshot();
     let run = snapshot.worktree_finish_runs.last().unwrap();
     assert!(!run.is_initial_draft(), "{:?}", run.preview_blockers);
+}
+
+#[test]
+fn finish_temp_confirm_never_reuses_an_existing_empty_directory() {
+    let (_dir, main, src) = setup_real_finish_fixture(false);
+    let target = format!("temp-existing-{}", uuid::Uuid::new_v4());
+    run_git(&main, &["branch", &target]);
+    let (store, _rx, run) = open_real_store_and_preview_onto(
+        &main,
+        &src,
+        &target,
+        FinishMode::MergeInto,
+        false,
+        false,
+        Arc::new(FakeAgentDispatcher::unavailable()),
+    );
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    let TargetHost::Temporary { path, .. } = run.target.host else {
+        unreachable!()
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let before = git_stdout(&main, &["rev-parse", &target]);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: Vec::new(),
+    }));
+    let done = wait_real_run(&store, |r| {
+        matches!(r.phase, RunPhase::Paused { .. }) || !r.is_active()
+    });
+    assert!(
+        matches!(done.sources[0].phase, ItemPhase::Failed { .. }),
+        "claimed an existing directory"
+    );
+    assert!(path.is_dir());
+    assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+    assert_eq!(git_stdout(&main, &["rev-parse", &target]), before);
+    std::fs::remove_dir(&path).unwrap();
 }

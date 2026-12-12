@@ -849,3 +849,96 @@ fn sequencer_ai_preview_can_be_cancelled_without_changing_git(cx: &mut gpui::Tes
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn worktree_overview_temp_cleanup_cancels_then_removes_only_the_confirmed_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::model::{FinishMode, FinishSourceRequest, RunPhase};
+    use gitcomet_state::msg::WorktreeFinishMsg;
+    use gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher;
+    let (_dir, root, primary) = primary_repo();
+    git(&primary, &["branch", "release"]);
+    git(&primary, &["worktree", "add", "-qb", "source", "../source"]);
+    let source = root.join("source");
+    commit_sync_file(&source, b"source\n");
+    // Inject a missing executable; no real Orca session is contacted.
+    let (store, events) = AppStore::new_test_with_agent_dispatcher(
+        Arc::new(gitcomet_git_gix::GixBackend),
+        Arc::new(OrcaCliDispatcher::with_executable(root.join("no-agent"))),
+    );
+    store.disable_repo_monitors_for_test();
+    store.dispatch(Msg::SetGitRuntimeState(available_git_runtime_state()));
+    store.dispatch(Msg::OpenRepo(primary.clone()));
+    wait_until("Git available", || {
+        store
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.open.ready().is_some() && r.common_dir.is_some())
+    });
+    let repo_id = store.snapshot().repos[0].id;
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Preview {
+        repo_id,
+        target_branch: "release".into(),
+        mode: FinishMode::MergeInto,
+        sources: vec![FinishSourceRequest::new(source.clone(), "source".into())],
+        running_terminal_paths: Vec::new(),
+    }));
+    wait_until("temporary target preview", || {
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .first()
+            .is_some_and(|r| r.can_confirm())
+    });
+    let run = store.snapshot().worktree_finish_runs[0].clone();
+    let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
+        unreachable!()
+    };
+    let path = run.target.host.path().unwrap().to_owned();
+    store.set_running_terminal_paths(vec![path.clone()]);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Confirm {
+        run_id: run.id,
+        fingerprint,
+        running_terminal_paths: vec![],
+    }));
+    wait_until("temporary target retained for a terminal", || {
+        !store.snapshot().worktree_finish_runs[0].is_active()
+    });
+    assert!(path.is_dir());
+    store.set_running_terminal_paths(vec![]);
+    let before = git(&primary, &["rev-parse", "release"]);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    wait_for_sync_control("repository_view_worktrees", cx, &view);
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_overview_temporary", cx, &view);
+    click(cx, "worktree_overview_temporary");
+    wait_for_sync_control("worktree_temp_cleanup_0", cx, &view);
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_temp_cleanup_0");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    test_support::redraw(cx);
+    assert!(path.is_dir());
+    click(cx, "worktree_temp_cleanup_0");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Remove worktree");
+    pump_until(
+        cx,
+        "confirmed checkout removed and overview refreshed",
+        |cx| {
+            sync_view_snapshot(cx, &view);
+            !path.exists() && !shows(cx, "worktree_temp_cleanup_0")
+        },
+    );
+    assert!(source.join("shared.txt").is_file());
+    assert_eq!(git(&primary, &["rev-parse", "release"]), before);
+}

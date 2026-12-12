@@ -95,7 +95,8 @@ pub struct StepSiteGuard {
     pub expected_common_dir: PathBuf,
     pub expected_branch: String,
     pub expected_head: Option<CommitId>,
-    pub expected_conflict_stop: Option<gitcomet_core::worktree_finish::FinishConflictStop>,
+    // Keep the full stop off the common path for steps that need no conflict check.
+    pub expected_conflict_stop: Option<Box<gitcomet_core::worktree_finish::FinishConflictStop>>,
     /// True during `RebaseContinue` / `AbortRebase`, where Git detaches HEAD while rebasing.
     pub allow_detached_rebase: bool,
     pub require_clean_tracked: bool,
@@ -287,6 +288,8 @@ pub enum WorktreeFinishEffect {
         run_id: WorktreeFinishRunId,
         origin_repo_id: RepoId,
         target_branch: String,
+        expected_head: Option<CommitId>,
+        expected_common_dir: PathBuf,
         temp_path: PathBuf,
     },
     PreflightItem {

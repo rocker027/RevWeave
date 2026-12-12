@@ -7,6 +7,7 @@ use crate::kit::interaction::ControlInteractionExt as _;
 use gitcomet_core::services::CancellationToken;
 use gitcomet_core::worktree_finish::AgentSessionState;
 use gitcomet_state::model::ItemPhase;
+use gitcomet_state::store::finish_temporary::RetainedTarget;
 
 #[derive(Clone)]
 struct Source {
@@ -48,6 +49,7 @@ struct Row {
     primary: PathBuf,
     tree: Worktree,
     status: WorktreeStatus,
+    retained: Option<RetainedTarget>,
 }
 #[derive(Default)]
 struct Snapshot {
@@ -93,6 +95,7 @@ fn scan(store: &AppStore, sources: Vec<Source>, cancel: &CancellationToken) -> S
                 snapshot.rows.push(Row {
                     source: source.clone(),
                     primary: primary.clone(),
+                    retained: store.retained_finish_target(source.id, source.lifetime, &tree),
                     tree,
                     status,
                 });
@@ -246,6 +249,79 @@ impl SidebarPaneView {
         .detach();
     }
 
+    fn confirm_retained_cleanup(
+        &mut self,
+        target: RetainedTarget,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(page) = self.worktree_overview.as_mut() else {
+            return;
+        };
+        if page.navigating || target.changed() {
+            return;
+        }
+        let token = page.token.clone();
+        page.navigating = true;
+        let lang = Language::current(cx);
+        let detail = format!("{}\n{}\n{:?}\n\n{}", target.branch(), target.head(), target.path(),
+            lang.text("Only this checkout will be removed. The branch and its commits will be kept. If any safety check fails, the directory will remain in place.",
+                "只移除這個工作樹，保留分支及提交。任何檢查未通過，都會保留目錄。"));
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            lang.text(
+                "Remove this temporary worktree?",
+                "要移除這個暫存工作樹嗎？",
+            ),
+            Some(&detail),
+            &[
+                gpui::PromptButton::cancel(lang.text("Cancel", "取消")),
+                gpui::PromptButton::new(lang.text("Remove worktree", "移除工作樹")),
+            ],
+            cx,
+        );
+        let store = self.store.clone();
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let confirmed = answer.await.ok() == Some(1);
+            if token.is_cancelled() {
+                return;
+            }
+            let result = if confirmed {
+                let cancel = token.clone();
+                Some(
+                    cx.background_spawn(async move {
+                        store.remove_retained_finish_target(&target, &cancel)
+                    })
+                    .await,
+                )
+            } else {
+                None
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                if token.is_cancelled() {
+                    return;
+                }
+                if let Some(reply) = result {
+                    this.load_overview(cx);
+                    if let Err(reason) = reply {
+                        let _answer = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            lang.text("Temporary worktree kept", "已保留暫存工作樹"),
+                            Some(&reason),
+                            &[gpui::PromptButton::ok(lang.text("OK", "確定"))],
+                            cx,
+                        );
+                    }
+                } else if let Some(page) = this.worktree_overview.as_mut() {
+                    page.navigating = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn overview_page(
         &mut self,
         mut previous: BTreeMap<PathBuf, FocusHandle>,
@@ -294,6 +370,11 @@ impl SidebarPaneView {
                 4,
                 "worktree_overview_agent",
                 lang.text("AI reports", "AI 回報"),
+            ),
+            (
+                5,
+                "worktree_overview_temporary",
+                lang.text("Retained targets", "保留的暫存工作樹"),
             ),
         ] {
             toolbar = toolbar.child(
@@ -350,6 +431,7 @@ impl SidebarPaneView {
                 2 => status.divergence.is_some_and(|d| d.behind > 0),
                 3 => status.conflicts.is_some_and(|n| n > 0),
                 4 => agent.is_some(),
+                5 => row.retained.is_some(),
                 _ => true,
             };
             if !matches
@@ -438,7 +520,35 @@ impl SidebarPaneView {
                         this.visit_overview_row(index, window, cx)
                     }),
                 );
-            list = list.child(control);
+            if let Some(target) = row.retained.clone() {
+                let changed = target.changed();
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pr_2()
+                        .child(div().flex_1().min_w_0().child(control))
+                        .child(
+                            components::Button::new(
+                                format!("worktree_temp_cleanup_{index}"),
+                                if changed {
+                                    lang.text("Changed · kept", "已變更，保留")
+                                } else {
+                                    lang.text("Clean up temporary tree…", "清理暫存工作樹…")
+                                },
+                            )
+                            .style(components::ButtonStyle::Outlined)
+                            .disabled(disabled || changed)
+                            .on_click(theme, cx, move |this, _, window, cx| {
+                                this.confirm_retained_cleanup(target.clone(), window, cx);
+                            })
+                            .debug_selector(move || format!("worktree_temp_cleanup_{selector}")),
+                        ),
+                );
+            } else {
+                list = list.child(control);
+            }
             visible += 1;
         }
         if visible == 0 {

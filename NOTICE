@@ -23,5 +23,8 @@ application identifiers and profile, and its own release and source links.
 links to https://github.com/rocker027/RevWeave, removed the upstream CI and
 package-repository deployment, and replaced the contributor license agreement
 with the Developer Certificate of Origin.
+2026-12-12: The fork added incremental review, commit split suggestions,
+checkpoint and recovery views, branch filters, worktree overview and cleanup,
+cross-window Finish protection and AI assistance for paused Git operations.
 
 Source and release downloads: https://github.com/rocker027/RevWeave/releases

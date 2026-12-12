@@ -2266,6 +2266,23 @@ impl GitRepository for GixRepo {
         self.remove_worktree_checked_impl(path, expected_head, expected_branch, expected_ignored)
     }
 
+    fn remove_finish_target_checked(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
+        let _operation = self.operation_lease()?;
+        self.remove_worktree_guarded(
+            path,
+            expected_head,
+            expected_branch,
+            Some(&gitcomet_core::worktree_finish::IgnoredFilesFingerprint::empty_verified()),
+            check,
+        )
+    }
+
     fn resolve_ref_commit(&self, reference: &str) -> Result<Option<CommitId>> {
         let _operation = self.operation_lease()?;
         self.resolve_ref_commit_impl(reference)

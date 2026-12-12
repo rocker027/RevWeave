@@ -2521,6 +2521,20 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    /// The same non-forced removal, with no ignored files permitted. Run the
+    /// occupancy and registration check after the last potentially slow Git read.
+    fn remove_finish_target_checked(
+        &self,
+        _path: &Path,
+        _expected_head: &CommitId,
+        _expected_branch: &str,
+        _check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "guarded Finish target removal is not implemented for this backend",
+        )))
+    }
+
     /// Resolves a local ref (such as `refs/heads/<branch>` or `<branch>`) to its commit ID, if present.
     fn resolve_ref_commit(&self, _reference: &str) -> Result<Option<CommitId>> {
         Err(Error::new(ErrorKind::Unsupported(

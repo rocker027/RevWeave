@@ -19,6 +19,7 @@ pub(crate) struct Claim {
 
 struct Peer {
     state: Weak<RwLock<Arc<AppState>>>,
+    terminals: Weak<RwLock<Vec<PathBuf>>>,
     roots: Vec<(Option<Arc<Path>>, PathBuf)>,
 }
 struct Entry {
@@ -35,7 +36,11 @@ struct Registry {
 static WINDOWS: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) fn register(id: u64, state: &Arc<RwLock<Arc<AppState>>>) {
+pub(super) fn register(
+    id: u64,
+    state: &Arc<RwLock<Arc<AppState>>>,
+    terminals: &Arc<RwLock<Vec<PathBuf>>>,
+) {
     WINDOWS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -44,9 +49,46 @@ pub(super) fn register(id: u64, state: &Arc<RwLock<Arc<AppState>>>) {
             id,
             Peer {
                 state: Arc::downgrade(state),
+                terminals: Arc::downgrade(terminals),
                 roots: Vec::new(),
             },
         );
+}
+
+/// Copy the live handles under the registry mutex. File-system reads and
+/// acquiring a snapshot must never block a reducer holding its state lock.
+pub(super) fn check_temporary_occupancy(path: &Path) -> Result<(), gitcomet_core::error::Error> {
+    use gitcomet_core::error::{Error, ErrorKind};
+    let blocked = |reason: &str| Error::new(ErrorKind::Backend(reason.to_owned()));
+    let peers: Vec<_> = WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .states
+        .values()
+        .filter_map(|p| Some((p.state.upgrade()?, p.terminals.upgrade()?)))
+        .collect();
+    for (state, terminals) in peers {
+        let repos = state.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if repos
+            .repos
+            .iter()
+            .any(|r| canonical(r.spec.workdir.clone()).starts_with(path))
+        {
+            return Err(blocked(
+                "The temporary checkout is open in a repository tab.",
+            ));
+        }
+        let paths = terminals.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if paths
+            .into_iter()
+            .any(|root| canonical(root).starts_with(path))
+        {
+            return Err(blocked(
+                "A built-in terminal is still running in the temporary checkout.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn active() -> bool {

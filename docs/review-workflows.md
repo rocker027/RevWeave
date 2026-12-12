@@ -38,3 +38,7 @@ branches exclude protected and checked-out branches.
 | In base | The base contains every commit. A possible squash merge does not qualify. |
 | Tip ≥30 days | The latest commit is at least 30 days old. The branch may still be in use. |
 | Missing tracking ref | An upstream is configured but the local tracking ref is missing. Fetch and check the remote before drawing conclusions. |
+
+See [Worktree Finish](worktree-finish.md) for reviewing shared paths, resolving
+conflicts and removing retained targets. See [Reflog](reflog.md) for comparing
+checkpoints, undoing eligible operations or creating a rescue branch.

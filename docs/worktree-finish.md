@@ -94,6 +94,23 @@ This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
 with unknown status may still have changes. Selecting a row verifies its Git
 registration again and opens the checkout, reusing an existing tab when possible.
 
+### Retained targets
+
+When a merge target is not checked out, Finish proposes a unique temporary
+path. Only confirmation reserves that path. An existing directory, even an
+empty one, requires a new preview.
+
+After a run, open **All repositories → Retained targets**. RevWeave recognizes
+a target only if its private record matches the checkout and its Git
+registration. Older folders without a record need manual inspection. A changed
+branch or tip disables the cleanup action. Close tabs and terminals using the
+target, stop agents there, and review any local files first.
+
+Select **Clean up temporary tree…** and check the path, branch and commit.
+Cancel is the default. Removal rechecks ownership, occupancy and local state.
+It keeps dirty, ignored, locked or unverifiable checkouts. It never forces
+removal or deletes the branch. Refresh the list after fixing a blocker.
+
 ## AI help outside Finish
 
 During a rebase, cherry-pick or revert with unresolved files, select

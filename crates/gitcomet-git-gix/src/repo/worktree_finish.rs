@@ -571,6 +571,23 @@ impl GixRepo {
         expected_branch: &str,
         expected_ignored: Option<&IgnoredFilesFingerprint>,
     ) -> Result<CommandOutput> {
+        self.remove_worktree_guarded(
+            path,
+            expected_head,
+            expected_branch,
+            expected_ignored,
+            &|| Ok(()),
+        )
+    }
+
+    pub(super) fn remove_worktree_guarded(
+        &self,
+        path: &Path,
+        expected_head: &CommitId,
+        expected_branch: &str,
+        expected_ignored: Option<&IgnoredFilesFingerprint>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<CommandOutput> {
         validate_hex_commit_id(expected_head)?;
         let target_repo = crate::GixBackend.open(path)?;
         if target_repo.common_dir().map(canonicalize_or_original)
@@ -650,6 +667,7 @@ impl GixRepo {
                 child.path.display()
             ))));
         }
+        check()?;
         // Never passes `--force` and never deletes the branch ref.
         self.remove_worktree_with_output_impl(path)
     }
