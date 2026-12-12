@@ -166,6 +166,7 @@ pub(in super::super) struct DetailsPaneView {
     applied_commit_suggestions: rustc_hash::FxHashMap<RepoId, (u64, Option<String>)>,
     pub(in super::super) extension_commit_items: Vec<AnyView>,
 
+    pub(in super::super) commit_split_page: Option<((RepoId, u64), usize)>,
     pub(in super::super) status_multi_selection: FxHashMap<RepoId, StatusMultiSelection>,
     pub(in super::super) status_multi_selection_last_status: FxHashMap<RepoId, (u64, u64)>,
     /// Row selection of the commit and comparison file lists.
@@ -685,6 +686,7 @@ impl DetailsPaneView {
             pending_amend_prefill: None,
             applied_commit_suggestions: rustc_hash::FxHashMap::default(),
             extension_commit_items: Vec::new(),
+            commit_split_page: None,
             status_multi_selection: FxHashMap::default(),
             status_multi_selection_last_status: FxHashMap::default(),
             file_list_selection: FxHashMap::default(),
@@ -897,6 +899,7 @@ impl DetailsPaneView {
         }
 
         self.change_tracking_view = next;
+        self.commit_split_page = None;
         self.status_section_resize = None;
         self.status_multi_selection.clear();
         cx.notify();

@@ -15,3 +15,15 @@ old and new object IDs, file modes and rename source where applicable. A new
 path or a different merge base can appear as a new item. Local preferences
 keep up to 4,096 marks per repository. A working directory comparison or a
 file without a reliable version cannot reuse a mark.
+
+## Split a mixed change
+
+Select **Suggest a commit split…** in the changes pane to review groups of
+unstaged files. The local rules pair source and test names, group package
+manifests with lockfiles, and use repeated edits or shared folders as clues.
+Select a group, review its diff, then use the usual staging and commit controls.
+Selecting a group leaves the index and HEAD unchanged.
+
+Review partly staged files by hunk. For a single changed file, load a diff
+with multiple hunks to see the suggestion. While Git is busy, conflicts are
+unresolved or either list has more than 512 entries, use the regular controls.
