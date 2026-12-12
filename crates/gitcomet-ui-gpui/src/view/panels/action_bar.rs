@@ -402,6 +402,7 @@ fn has_operation_banner(state: &AppState) -> bool {
                 || active_sequencer_state(repo) != gitcomet_core::services::SequencerState::None
                 || matches!(repo.bisect, Loadable::Ready(Some(_)))
                 || state.worktree_finish_run_for_repo(repo.id).is_some()
+                || state.finish_in_other_window(repo.id).is_some()
         })
 }
 
@@ -469,6 +470,7 @@ impl ActionBarView {
             repo.navigation.main_history.entries.len().hash(&mut hasher);
         }
 
+        state.finish_window_revision.hash(&mut hasher);
         state.worktree_finish_runs.len().hash(&mut hasher);
         for run in &state.worktree_finish_runs {
             run.id.hash(&mut hasher);
@@ -1940,62 +1942,131 @@ impl BarItemOwner for ActionBarView {
                     .map(|run| (repo_id, run))
             });
 
-            let has_active_finish_run = active_finish_run.is_some();
+            let other_finish = self
+                .active_repo_id()
+                .and_then(|id| self.state.finish_in_other_window(id));
+            let has_active_finish_run = active_finish_run.is_some() || other_finish.is_some();
             let operation_controls = div()
                 .flex()
                 .items_center()
                 .gap(action_group_gap)
-                .when_some(active_finish_run, |d, (repo_id, run)| {
-                    let run_id = run.id;
-                    let total = run.sources.len();
-                    let banner_label = match run.phase {
-                        gitcomet_state::model::RunPhase::Previewing => language
-                            .text("Finish · Re-previewing", "收尾 · 重新預覽中")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::AwaitingConfirm { .. } => language
-                            .text("Finish · Confirm preview", "收尾 · 待重新確認")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::Running { current } => match language {
-                            Language::English => format!("Finish {}/{total}", current + 1),
-                            Language::TraditionalChinese => format!("收尾 {}/{total}", current + 1),
-                        },
-                        gitcomet_state::model::RunPhase::Paused { current } => match language {
-                            Language::English => {
-                                format!("Finish {}/{total} · Paused", current + 1)
-                            }
-                            Language::TraditionalChinese => {
-                                format!("收尾 {}/{total} · 已暫停", current + 1)
-                            }
-                        },
-                        gitcomet_state::model::RunPhase::CleanupCheck
-                        | gitcomet_state::model::RunPhase::CleaningUp => language
-                            .text("Finish · Cleaning up", "收尾 · 清理中")
-                            .to_string(),
-                        gitcomet_state::model::RunPhase::Finished
-                        | gitcomet_state::model::RunPhase::Aborted => {
-                            crate::view::panes::worktree_finish::result_summary(&run, language)
-                        }
-                    };
+                .when_some(other_finish, |d, (owner, origin, run_id)| {
                     d.child(
-                        components::Button::new("worktree_finish_banner", banner_label.clone())
-                            .truncate_label()
-                            .style(components::ButtonStyle::Outlined)
-                            .on_click(theme, cx, move |this, e: &ClickEvent, window, cx| {
-                                this.open_popover_at(
-                                    PopoverKind::worktree(
-                                        repo_id,
-                                        WorktreePopoverKind::FinishQueue { run_id },
-                                    ),
-                                    e.position(),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .max_w(scaled_px(340.0))
-                            .gitcomet_tooltip(theme, banner_label.into())
-                            .debug_selector(|| "worktree_finish_banner".to_string()),
+                        components::Button::new(
+                            "finish_owner",
+                            format!(
+                                "{} {owner} ↗",
+                                language.text("Finish in window", "前往收尾視窗")
+                            ),
+                        )
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, move |_, _, window, cx| {
+                            let current = window.window_handle().window_id();
+                            cx.defer(move |app| {
+                                for handle in app
+                                    .windows()
+                                    .into_iter()
+                                    .filter(|h| h.window_id() != current)
+                                {
+                                    let found = handle.update(app, |root, window, app| {
+                                        let Ok(root) = root.downcast::<GitCometView>() else {
+                                            return false;
+                                        };
+                                        root.update(app, |view, cx| {
+                                            if view.state.finish_window_id != owner
+                                                || !view.state.worktree_finish_runs.iter().any(
+                                                    |run| {
+                                                        run.id == run_id
+                                                            && run.is_active()
+                                                            && run.origin_repo_id == origin
+                                                    },
+                                                )
+                                            {
+                                                return false;
+                                            }
+                                            window.activate();
+                                            if view.active_repo_id() == Some(origin) {
+                                                view.open_popover_centered(
+                                                    PopoverKind::worktree(
+                                                        origin,
+                                                        WorktreePopoverKind::FinishQueue { run_id },
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                view.activate_repo(origin, cx);
+                                            }
+                                            true
+                                        })
+                                    });
+                                    if found.unwrap_or(false) {
+                                        break;
+                                    }
+                                }
+                            });
+                        })
+                        .debug_selector(|| "finish_owner".to_owned()),
                     )
                 })
+                .when_some(
+                    active_finish_run.filter(|_| other_finish.is_none()),
+                    |d, (repo_id, run)| {
+                        let run_id = run.id;
+                        let total = run.sources.len();
+                        let banner_label = match run.phase {
+                            gitcomet_state::model::RunPhase::Previewing => language
+                                .text("Finish · Re-previewing", "收尾 · 重新預覽中")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::AwaitingConfirm { .. } => language
+                                .text("Finish · Confirm preview", "收尾 · 待重新確認")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::Running { current } => {
+                                match language {
+                                    Language::English => format!("Finish {}/{total}", current + 1),
+                                    Language::TraditionalChinese => {
+                                        format!("收尾 {}/{total}", current + 1)
+                                    }
+                                }
+                            }
+                            gitcomet_state::model::RunPhase::Paused { current } => match language {
+                                Language::English => {
+                                    format!("Finish {}/{total} · Paused", current + 1)
+                                }
+                                Language::TraditionalChinese => {
+                                    format!("收尾 {}/{total} · 已暫停", current + 1)
+                                }
+                            },
+                            gitcomet_state::model::RunPhase::CleanupCheck
+                            | gitcomet_state::model::RunPhase::CleaningUp => language
+                                .text("Finish · Cleaning up", "收尾 · 清理中")
+                                .to_string(),
+                            gitcomet_state::model::RunPhase::Finished
+                            | gitcomet_state::model::RunPhase::Aborted => {
+                                crate::view::panes::worktree_finish::result_summary(&run, language)
+                            }
+                        };
+                        d.child(
+                            components::Button::new("worktree_finish_banner", banner_label.clone())
+                                .truncate_label()
+                                .style(components::ButtonStyle::Outlined)
+                                .on_click(theme, cx, move |this, e: &ClickEvent, window, cx| {
+                                    this.open_popover_at(
+                                        PopoverKind::worktree(
+                                            repo_id,
+                                            WorktreePopoverKind::FinishQueue { run_id },
+                                        ),
+                                        e.position(),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .max_w(scaled_px(340.0))
+                                .gitcomet_tooltip(theme, banner_label.into())
+                                .debug_selector(|| "worktree_finish_banner".to_string()),
+                        )
+                    },
+                )
                 .when(is_merging, |d| {
                     d.child(
                         div()

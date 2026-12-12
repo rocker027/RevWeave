@@ -137,6 +137,9 @@ impl Default for FileBrowserSettings {
 
 #[derive(Clone, Debug, Default)]
 pub struct AppState {
+    /// Process-local store identity and invalidation of other windows' controls.
+    pub finish_window_id: u64,
+    pub finish_window_revision: u64,
     pub filesystem: FilesystemState,
     /// Recent failed opens remain observable after their provisional tab is removed.
     pub repository_open_failures:
@@ -265,14 +268,40 @@ impl AppState {
             .any(|p| gitcomet_core::path_utils::canonicalize_or_original(p) == repo_workdir)
     }
 
+    fn other_finish(&self, id: RepoId) -> Option<Arc<crate::store::finish_windows::Claim>> {
+        if self.finish_window_id == 0 || !crate::store::finish_windows::active() {
+            return None;
+        }
+        let repo = self.repos.iter().find(|r| r.id == id)?;
+        let claim = crate::store::finish_windows::lookup(
+            repo.common_dir.as_deref().unwrap_or(&repo.spec.workdir),
+        )?;
+        (claim.window != self.finish_window_id).then_some(claim)
+    }
+
+    /// Window and origin tab to focus. Revalidate before routing.
+    pub fn finish_in_other_window(
+        &self,
+        id: RepoId,
+    ) -> Option<(u64, RepoId, super::WorktreeFinishRunId)> {
+        self.other_finish(id).map(|c| (c.window, c.origin, c.run))
+    }
+
+    pub(crate) fn any_finish(&self) -> bool {
+        !self.worktree_finish_runs.is_empty()
+            || (self.finish_window_id != 0 && crate::store::finish_windows::active())
+    }
+
     /// Whether an active Worktree Finish run currently owns `workdir`.
     pub fn worktree_finish_owns_workdir(&self, workdir: &std::path::Path) -> bool {
         let target = gitcomet_core::path_utils::canonicalize_or_original(workdir.to_path_buf());
-        self.worktree_finish_runs.iter().any(|run| {
-            run.affected_worktree_paths()
-                .into_iter()
-                .any(|path| gitcomet_core::path_utils::canonicalize_or_original(path) == target)
-        })
+        (self.finish_window_id != 0
+            && crate::store::finish_windows::owns_elsewhere(self.finish_window_id, &target))
+            || self.worktree_finish_runs.iter().any(|run| {
+                run.affected_worktree_paths()
+                    .into_iter()
+                    .any(|path| gitcomet_core::path_utils::canonicalize_or_original(path) == target)
+            })
     }
 
     /// Whether `repo_id` is currently blocked from history-rewriting or conflicting
@@ -293,7 +322,7 @@ impl AppState {
         workdir: &std::path::Path,
         branch: Option<&str>,
     ) -> bool {
-        let finish = !self.worktree_finish_runs.is_empty();
+        let finish = self.any_finish();
         let target = std::cell::OnceCell::new();
         self.repos.iter().any(|repo| {
             (repo.local_actions_in_flight > 0
@@ -326,22 +355,33 @@ impl AppState {
         if normalized.is_empty() {
             return false;
         }
-        self.worktree_finish_runs.iter().any(|run| {
-            if !run.is_active() || run.is_initial_draft() {
-                return false;
-            }
-            self.repo_matches_worktree_finish_run(repo_id, run)
-                && (run.target.branch == normalized
-                    || run.sources.iter().any(|src| src.branch == normalized))
-        })
+        self.other_finish(repo_id)
+            .is_some_and(|claim| claim.branches.iter().any(|name| name == normalized))
+            || self.worktree_finish_runs.iter().any(|run| {
+                if !run.is_active() || run.is_initial_draft() {
+                    return false;
+                }
+                self.repo_matches_worktree_finish_run(repo_id, run)
+                    && (run.target.branch == normalized
+                        || run.sources.iter().any(|src| src.branch == normalized))
+            })
     }
 
     /// Local branches that active (non-draft) Worktree Finish runs protect in `repo_id`'s
     /// repository: every name [`Self::worktree_finish_protects_branch`] accepts, without
     /// duplicates. Empty when no run is active there.
     pub fn worktree_finish_protected_branches(&self, repo_id: RepoId) -> Vec<String> {
-        let mut branches: Vec<String> = self
-            .worktree_finish_runs
+        let mut branches = self.local_finish_branches(repo_id);
+        if let Some(claim) = self.other_finish(repo_id) {
+            branches.extend(claim.branches.iter().cloned());
+        }
+        branches.sort();
+        branches.dedup();
+        branches
+    }
+
+    pub(crate) fn local_finish_branches(&self, repo_id: RepoId) -> Vec<String> {
+        self.worktree_finish_runs
             .iter()
             .filter(|run| {
                 run.is_active()
@@ -353,10 +393,7 @@ impl AppState {
                     .chain(run.sources.iter().map(|src| src.branch.clone()))
             })
             .filter(|branch| !branch.is_empty())
-            .collect();
-        branches.sort();
-        branches.dedup();
-        branches
+            .collect()
     }
 
     /// Whether `workdir` is protected from mutation or removal for `repo_id`, including
@@ -386,13 +423,19 @@ impl AppState {
                     && self.repo_matches_worktree_finish_run(repo_id, run)
             })
             .collect();
-        if matching_runs.is_empty() {
+        let other = self.other_finish(repo_id);
+        if matching_runs.is_empty() && other.is_none() {
             return false;
         }
         self.repos.iter().any(|repo| {
-            if !matching_runs
-                .iter()
-                .any(|run| self.repo_matches_worktree_finish_run(repo.id, run))
+            let same_owner = other.as_ref().is_some_and(|held| {
+                self.other_finish(repo.id)
+                    .is_some_and(|claim| Arc::ptr_eq(held, &claim))
+            });
+            if !same_owner
+                && !matching_runs
+                    .iter()
+                    .any(|run| self.repo_matches_worktree_finish_run(repo.id, run))
             {
                 return false;
             }
@@ -442,7 +485,7 @@ impl AppState {
         repo_id: RepoId,
         cleanup: &BranchWorktreeCleanup,
     ) -> bool {
-        if self.worktree_finish_runs.is_empty() {
+        if !self.any_finish() {
             return false;
         }
         let protects_remote = match &cleanup.branches {
@@ -462,11 +505,12 @@ impl AppState {
     /// Whether `repo_id` belongs to a repository (`common_dir`) with an active (non-draft)
     /// Worktree Finish run.
     pub fn has_active_worktree_finish_run(&self, repo_id: RepoId) -> bool {
-        self.worktree_finish_runs.iter().any(|run| {
-            run.is_active()
-                && !run.is_initial_draft()
-                && self.repo_matches_worktree_finish_run(repo_id, run)
-        })
+        self.other_finish(repo_id).is_some()
+            || self.worktree_finish_runs.iter().any(|run| {
+                run.is_active()
+                    && !run.is_initial_draft()
+                    && self.repo_matches_worktree_finish_run(repo_id, run)
+            })
     }
 
     /// Most recent non-draft Worktree Finish run belonging to `repo_id`'s repository (`common_dir`).

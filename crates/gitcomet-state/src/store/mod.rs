@@ -19,6 +19,7 @@ mod bare_conversion;
 mod effects;
 mod executor;
 mod fetch_guard;
+pub(crate) mod finish_windows;
 mod mutation_gate;
 pub mod orca_commit_message;
 pub mod orca_dispatcher;
@@ -190,7 +191,7 @@ fn is_control_command(command: &StoreWorkerCommand) -> bool {
     match command {
         StoreWorkerCommand::Msg(msg) | StoreWorkerCommand::Traced(msg, _) => is_control_msg(msg),
         StoreWorkerCommand::Shutdown => true,
-        StoreWorkerCommand::SetAutoFetchAllowed(_) => true,
+        StoreWorkerCommand::SetAutoFetchAllowed(_) | StoreWorkerCommand::FinishChanged => true,
         StoreWorkerCommand::Repository { .. } => true,
         StoreWorkerCommand::ActivationRefresh(_) => false,
         #[cfg(any(test, feature = "test-support"))]
@@ -341,9 +342,7 @@ impl WorkerLoopContext<'_> {
                     .hash(&mut inputs);
                 (state.active_repo == Some(repo.id)).hash(&mut inputs);
                 repo.needs_auto_fetch_refresh().hash(&mut inputs);
-                state
-                    .worktree_finish_protected_branches(repo.id)
-                    .hash(&mut inputs);
+                state.local_finish_branches(repo.id).hash(&mut inputs);
             }
             let inputs = inputs.finish();
             if *self.auto_fetch_inputs == Some(inputs) && self.thread_msg_tx.is_alive() {
@@ -359,7 +358,7 @@ impl WorkerLoopContext<'_> {
                     repository: repos.repository(&repo.id).cloned(),
                     active: state.active_repo == Some(repo.id),
                     needs_refresh: repo.needs_auto_fetch_refresh(),
-                    protected_branches: state.worktree_finish_protected_branches(repo.id),
+                    protected_branches: state.local_finish_branches(repo.id),
                 })
                 .collect();
             (registrations, settings, sign_in_open)
@@ -391,6 +390,7 @@ impl WorkerLoopContext<'_> {
                 reduce_prepared(&inputs, repos, id_alloc, mutable, acknowledgement);
             }
             let effects = reduce_with(mutable, repos, id_alloc);
+            finish_windows::reconcile(self.thread_msg_tx.store_id().get(), Some(mutable));
             repository_registry::update_repositories(
                 self.thread_msg_tx.store_id().get(),
                 mutable,
@@ -867,9 +867,12 @@ impl AppStore {
         agent_dispatcher: Arc<dyn gitcomet_core::worktree_finish::AgentDispatcher>,
     ) -> (Self, smol::channel::Receiver<StoreEvent>) {
         let discovery_backend = Arc::clone(&backend);
-        let state = Arc::new(RwLock::new(Arc::new(initial)));
-        let (command_tx, command_rx) = mpsc::channel::<StoreWorkerCommand>();
+        let mut initial = initial;
         let store_id = StoreInstanceId::next();
+        initial.finish_window_id = store_id.get();
+        let state = Arc::new(RwLock::new(Arc::new(initial)));
+        finish_windows::register(store_id.get(), &state);
+        let (command_tx, command_rx) = mpsc::channel::<StoreWorkerCommand>();
         let store_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let msg_tx = StoreWorkerSender::with_agent_dispatcher(
             command_tx,
@@ -939,6 +942,13 @@ impl AppStore {
             while let Ok(command) = recv_next_worker_command(&command_rx, &mut deferred_commands) {
                 let (mut msg, stamp) = match command {
                     StoreWorkerCommand::Msg(msg) => (*msg, None),
+                    StoreWorkerCommand::FinishChanged => {
+                        let mut state=thread_state.write().unwrap_or_else(|e|e.into_inner());
+                        Arc::make_mut(&mut state).finish_window_revision=thread_publication.fetch_add(1,Ordering::Relaxed)+1;
+                        drop(state);
+                        try_send_state_changed_or_log(&event_tx,"finish changed",&thread_msg_tx);
+                        continue;
+                    }
                     StoreWorkerCommand::SetAutoFetchAllowed(allowed) => {
                         thread_msg_tx.auto_fetch_allowed.store(allowed, Ordering::Release);
                         let settings = thread_state.read().unwrap_or_else(|error| error.into_inner()).remote_settings;

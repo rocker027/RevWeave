@@ -168,7 +168,14 @@ fn selecting_another_queue_item_during_conflict_file_open_preserves_the_selectio
         target: primary.clone(),
         next_open: Mutex::new(None),
     });
-    let (store, events) = AppStore::new_test(backend.clone());
+    let (store, events) = AppStore::new_test_with_agent_dispatcher(
+        backend.clone(),
+        Arc::new(
+            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(
+                primary.join("no-test-agent"),
+            ),
+        ),
+    );
     store.disable_repo_monitors_for_test();
     store.dispatch(Msg::SetGitRuntimeState(available_git_runtime_state()));
     store.dispatch(Msg::OpenRepo(linked.clone()));

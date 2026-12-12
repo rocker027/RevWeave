@@ -656,6 +656,7 @@ fn confirm(
     fingerprint: u64,
     running_terminal_paths: Vec<PathBuf>,
 ) -> Vec<Effect> {
+    let window = state.finish_window_id;
     let Some(run) = find_run_mut(state, run_id) else {
         return Vec::new();
     };
@@ -700,6 +701,12 @@ fn confirm(
         return Vec::new();
     }
 
+    if run.is_initial_draft()
+        && let Err(reason) = crate::store::finish_windows::reserve(window, run)
+    {
+        run.preview_blockers.push(reason);
+        return Vec::new();
+    }
     if !running_terminal_paths.is_empty() || run.running_terminal_paths.is_empty() {
         run.running_terminal_paths = running_terminal_paths;
     }

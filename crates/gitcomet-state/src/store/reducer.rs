@@ -931,10 +931,20 @@ fn git_undo_touches_protected_branch(
 }
 
 fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId> {
-    if state.worktree_finish_runs.is_empty() {
+    if !state.any_finish() {
         return None;
     }
     match msg {
+        Msg::MergeAbort { repo_id }
+        | Msg::RebaseContinue { repo_id }
+        | Msg::RebaseAbort { repo_id }
+        | Msg::Commit { repo_id, .. }
+            if state.finish_in_other_window(*repo_id).is_some() =>
+        {
+            state
+                .worktree_finish_blocks_workdir_mutation(*repo_id)
+                .then_some(*repo_id)
+        }
         Msg::AddWorktree {
             repo_id,
             path,
@@ -1208,7 +1218,15 @@ fn reduce_inner(
             inputs,
             state,
             Some(repo_id),
-            "This worktree is currently protected by an active Worktree Finish run.".to_string(),
+            state.finish_in_other_window(repo_id).map_or_else(
+                || {
+                    "This worktree is currently protected by an active Worktree Finish run."
+                        .to_string()
+                },
+                |(window, _, _)| {
+                    format!("This worktree is protected by Finish in window {window}.")
+                },
+            ),
         );
         return Vec::new();
     }

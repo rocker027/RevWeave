@@ -101,6 +101,12 @@ pub(super) fn schedule(
             };
             let backend = Arc::clone(backend);
             executor.spawn(move || {
+                let Some(_finish_lease) =
+                    super::super::finish_windows::enter(msg_tx.store_id().get(), run_id)
+                else {
+                    return;
+                };
+
                 let result = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
@@ -213,6 +219,12 @@ pub(super) fn schedule(
             let open_tabs = snapshot_open_tabs(thread_state, repos);
             let backend = Arc::clone(backend);
             executor.spawn(move || {
+                let Some(_finish_lease) =
+                    super::super::finish_windows::enter(msg_tx.store_id().get(), run_id)
+                else {
+                    return;
+                };
+
                 let msg = run_step(
                     run_id,
                     origin_repo,
@@ -338,6 +350,12 @@ pub(super) fn schedule(
             let dispatcher = Arc::clone(agent_dispatcher);
             let backend = Arc::clone(backend);
             executor.spawn(move || {
+                let Some(_finish_lease) =
+                    super::super::finish_windows::enter(msg_tx.store_id().get(), run_id)
+                else {
+                    return;
+                };
+
                 let mut attempted = false;
                 let result = if let Some(guard) = chat_guard {
                     with_checked_ai_conflict_site(backend.as_ref(), &site, &guard, || {
@@ -459,6 +477,12 @@ pub(super) fn schedule(
             let backend = Arc::clone(backend);
             let live_terminals = Arc::clone(&msg_tx.running_terminal_paths);
             executor.spawn(move || {
+                let Some(_finish_lease) =
+                    super::super::finish_windows::enter(msg_tx.store_id().get(), run_id)
+                else {
+                    return;
+                };
+
                 let result = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());
@@ -534,6 +558,8 @@ pub(super) fn schedule(
             let live_terminals = Arc::clone(&msg_tx.running_terminal_paths);
             let backend = Arc::clone(backend);
             executor.spawn(move || {
+                let Some(_finish_lease)=super::super::finish_windows::enter(msg_tx.store_id().get(),run_id) else { return; };
+
                 let (removed, note) = (|| {
                     let gate = super::super::mutation_gate::for_repo(origin_repo.as_ref());
                     let _write = gate.write().unwrap_or_else(|e| e.into_inner());

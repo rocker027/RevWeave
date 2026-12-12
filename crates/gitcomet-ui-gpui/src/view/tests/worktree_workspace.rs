@@ -185,7 +185,15 @@ pub(super) fn open_repository_window<'a>(
     gpui::Entity<GitCometView>,
     &'a mut gpui::VisualTestContext,
 ) {
-    let (store, events) = AppStore::new_test(Arc::new(gitcomet_git_gix::GixBackend));
+    // Independent of any Orca installation on the machine running the tests.
+    let (store, events) = AppStore::new_test_with_agent_dispatcher(
+        Arc::new(gitcomet_git_gix::GixBackend),
+        Arc::new(
+            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(
+                primary.join("no-test-agent"),
+            ),
+        ),
+    );
     store.disable_repo_monitors_for_test();
     store.dispatch(Msg::SetGitRuntimeState(available_git_runtime_state()));
     store.dispatch(Msg::OpenRepo(primary.to_owned()));
