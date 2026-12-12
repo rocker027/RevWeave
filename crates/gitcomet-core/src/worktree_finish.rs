@@ -122,6 +122,12 @@ pub struct FinishConflictStop {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConflictOperation {
+    CherryPick {
+        source: CommitId,
+    },
+    Revert {
+        source: CommitId,
+    },
     Merge {
         source: CommitId,
     },
@@ -158,6 +164,9 @@ pub struct FinishSnapshot {
     pub unstaged_count: usize,
     pub untracked_count: usize,
     pub untracked_paths: Vec<PathBuf>,
+    /// Captured at sequencer stops for external repair, using the same bounded
+    /// file-tree digest as ignored entries. Other previews do not read these files.
+    pub untracked_fingerprint: Option<IgnoredFilesFingerprint>,
     pub ignored_count: usize,
     pub ignored_sample: Vec<PathBuf>,
     pub ignored_fingerprint: Option<IgnoredFilesFingerprint>,

@@ -93,3 +93,15 @@ report gives no information about agents running elsewhere.
 This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
 with unknown status may still have changes. Selecting a row verifies its Git
 registration again and opens the checkout, reusing an existing tab when possible.
+
+## AI help outside Finish
+
+During a rebase, cherry-pick or revert with unresolved files, select
+**Resolve with AI…**. Check the current step and paths before sending. The
+local Orca agent has access to this checkout without isolation. RevWeave asks
+it to resolve and stage those files only. If the step or local files change
+before dispatch, or their contents cannot be verified, inspect the checkout
+again. Large ignored directories may exceed the verification budget.
+
+After the agent responds, review the actual staged diff and Git status before
+continuing. RevWeave does not automatically continue, skip or abort the step.

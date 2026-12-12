@@ -819,3 +819,33 @@ fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
     assert_eq!(store.snapshot().repos.len(), 3);
     assert_eq!(std::fs::read(linked.join("draft")).unwrap(), b"keep");
 }
+
+#[gpui::test]
+fn sequencer_ai_preview_can_be_cancelled_without_changing_git(cx: &mut gpui::TestAppContext) {
+    let (_temp, _primary, linked) = divergent_sync_fixture();
+    let output = gitcomet_core::test_support::git_fixture::git_command()
+        .current_dir(&linked)
+        .args(["cherry-pick", "main"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let before = git(&linked, &["ls-files", "-u"]);
+    assert!(!before.is_empty());
+    let head = git(&linked, &["rev-parse", "HEAD"]);
+    let (_store, view, cx) = open_repository_window(cx, &linked);
+    wait_for_sync_control("sequencer_ai", cx, &view);
+    assert!(shows(cx, "continue_cherry_pick"));
+    click(cx, "sequencer_ai");
+    pump_until(cx, "show current conflict confirmation", |cx| {
+        cx.has_pending_prompt()
+    });
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(git(&linked, &["ls-files", "-u"]), before);
+    assert_eq!(git(&linked, &["rev-parse", "HEAD"]), head);
+    // A cancelled request must release its busy state.
+    click(cx, "sequencer_ai");
+    pump_until(cx, "show confirmation again", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}

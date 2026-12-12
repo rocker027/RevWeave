@@ -10,6 +10,8 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod sequencer_ai;
+
 const ACTION_BAR_HEIGHT_PX: f32 = components::CONTROL_HEIGHT_PX + 12.0;
 const TOOLBAR_TILE_MIN_WIDTH_PX: f32 = 850.0;
 const PICKER_BADGE_MAX_WIDTH_PX: f32 = 360.0;
@@ -429,6 +431,7 @@ pub(in super::super) struct ActionBarView {
     root_view: WeakEntity<GitCometView>,
     notify_fingerprint: u64,
     active_context_menu_invoker: Option<SharedString>,
+    sequencer_ai_running: FxHashSet<(RepoId, u64)>,
     open_terminal_repo_ids: FxHashSet<RepoId>,
     terminal_button_target: TerminalButtonTarget,
 }
@@ -529,6 +532,7 @@ impl ActionBarView {
             root_view,
             notify_fingerprint,
             active_context_menu_invoker: None,
+            sequencer_ai_running: FxHashSet::default(),
             open_terminal_repo_ids: FxHashSet::default(),
             terminal_button_target: TerminalButtonTarget::default(),
         }
@@ -1035,9 +1039,14 @@ impl BarItemOwner for ActionBarView {
         // A revert shows REVERT_HEAD while its commit step still runs; the
         // reducer also refuses Continue/Abort until it finishes. A merge tool
         // or submodule clone does not count.
-        let sequencer_step_busy = self
+        let ai_running = self
             .active_repo()
-            .is_some_and(|r| r.sequencer_actions_in_flight > 0);
+            .is_some_and(|r| self.sequencer_ai_running.contains(&(r.id, r.lifetime())));
+        let sequencer_step_busy = ai_running
+            || self
+                .active_repo()
+                .is_some_and(|r| r.sequencer_actions_in_flight > 0);
+        let show_sequencer_ai = ai_running || self.can_request_sequencer_ai();
         let sequencer_busy_tooltip = language.text(
             "Wait for the running Git operation to finish",
             "請等待目前的 Git 操作完成",
@@ -2163,6 +2172,27 @@ impl BarItemOwner for ActionBarView {
                                     .font_weight(FontWeight::BOLD)
                                     .child(banner.label),
                             )
+                            .when(show_sequencer_ai, |bar| {
+                                bar.child(
+                                    components::Button::new(
+                                        "sequencer_ai",
+                                        if ai_running {
+                                            language.text("Waiting for AI…", "等待 AI…")
+                                        } else {
+                                            language.text("Resolve with AI…", "讓 AI 解決衝突…")
+                                        },
+                                    )
+                                    .style(components::ButtonStyle::Outlined)
+                                    .disabled(sequencer_step_busy)
+                                    .on_click(
+                                        theme,
+                                        cx,
+                                        |this, _, window, cx| {
+                                            this.request_sequencer_ai(window, cx);
+                                        },
+                                    ),
+                                )
+                            })
                             .child(
                                 components::Button::new(
                                     banner.abort_id,

@@ -172,6 +172,23 @@ impl GixRepo {
         )?);
         cancellation.check_cancelled()?;
 
+        let untracked_fingerprint = if matches!(
+            conflict_stop.as_ref().map(|stop| &stop.operation),
+            Some(
+                ConflictOperation::Rebase { .. }
+                    | ConflictOperation::CherryPick { .. }
+                    | ConflictOperation::Revert { .. }
+            )
+        ) {
+            Some(compute_ignored_fingerprint(
+                workdir,
+                &status_summary.untracked_paths,
+                status_summary.untracked_paths.len() != status_summary.untracked_count,
+                cancellation,
+            )?)
+        } else {
+            None
+        };
         let dirty_entries = build_dirty_entries(
             workdir,
             &status_summary.raw_dirty_entries,
@@ -202,6 +219,7 @@ impl GixRepo {
             unstaged_count: status_summary.unstaged_count,
             untracked_count: status_summary.untracked_count,
             untracked_paths: status_summary.untracked_paths,
+            untracked_fingerprint,
             ignored_count: status_summary.ignored_count,
             ignored_sample: status_summary.ignored_sample,
             ignored_fingerprint,
@@ -1219,6 +1237,12 @@ fn finish_conflict_stop(
         Some(CommitId(oid.to_string().into()))
     }
     let operation = match operation {
+        FinishOperation::Other(SequencerState::CherryPick) => ConflictOperation::CherryPick {
+            source: read_oid(&git_dir.join("CHERRY_PICK_HEAD"))?,
+        },
+        FinishOperation::Other(SequencerState::Revert) => ConflictOperation::Revert {
+            source: read_oid(&git_dir.join("REVERT_HEAD"))?,
+        },
         FinishOperation::Merge => ConflictOperation::Merge {
             source: read_oid(&git_dir.join("MERGE_HEAD"))?,
         },

@@ -47,6 +47,7 @@ fn clean_snap(branch: &str, head: &str) -> FinishSnapshot {
         unstaged_count: 0,
         untracked_count: 0,
         untracked_paths: Vec::new(),
+        untracked_fingerprint: None,
         ignored_count: 0,
         ignored_sample: Vec::new(),
         ignored_fingerprint: Some(IgnoredFilesFingerprint::empty_verified()),
