@@ -1604,3 +1604,87 @@ fn batch_finish_preserves_preselected_execution_order(cx: &mut gpui::TestAppCont
         );
     });
 }
+
+#[gpui::test]
+fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpui::TestAppContext) {
+    let repo_id = RepoId(1);
+    let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    let (view, cx) = open_view(cx, state);
+    let setup = |preselected| {
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected,
+                target: None,
+                mode: None,
+            },
+        )
+    };
+    open_popover(&view, cx, setup(vec![FEAT_A_WT.into(), FEAT_B_WT.into()]));
+    let mut run = sample_run(
+        repo_id,
+        WorktreeFinishRunId(922),
+        RunPhase::AwaitingConfirm { fingerprint: 42 },
+        ItemPhase::Queued,
+    );
+    let mut second = run.sources[0].clone();
+    second.path = FEAT_B_WT.into();
+    second.branch = "feat/b".into();
+    second.locked_head = Some(CommitId("3".repeat(40).into()));
+    run.sources.push(second);
+    let show = |run: &WorktreeFinishRun, cx: &mut gpui::VisualTestContext| {
+        let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+        Arc::make_mut(&mut state)
+            .worktree_finish_runs
+            .push(run.clone());
+        cx.update(|window, app| {
+            view.update(app, |this, cx| push_test_state(this, state, cx));
+            let _ = window.draw(app);
+        });
+        redraw(cx);
+    };
+    let Loadable::Ready(a) = &mut run.sources[0].preview else {
+        unreachable!()
+    };
+    a.touched_paths = vec!["a".into(), "a".into(), "src/main.rs".into()];
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    let Loadable::Ready(b) = &mut run.sources[1].preview else {
+        unreachable!()
+    };
+    b.touched_paths = vec!["b".into(), "src/main.rs".into()];
+    run.mode = FinishMode::RebaseOnto;
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    run.mode = FinishMode::MergeInto;
+    run.sources.swap(0, 1);
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_toggle").is_none());
+    run.sources.swap(0, 1);
+    show(&run, cx);
+    assert!(cx.debug_bounds("finish_shared_path_0").is_none());
+    click_control(cx, "finish_shared_toggle");
+    assert!(cx.debug_bounds("finish_shared_path_1").is_none());
+    click_control(cx, "finish_shared_path_0");
+    assert!(cx.debug_bounds("finish_shared_source_0").is_some());
+    assert!(cx.debug_bounds("finish_shared_source_1").is_some());
+    click_control(cx, "finish_compare_0_1");
+    cx.update(|_, app| {
+        assert!(
+            view.read(app)
+                .main_pane
+                .read(app)
+                .worktree_finish
+                .read(app)
+                .route
+                .is_none()
+        )
+    });
+    open_popover(&view, cx, setup(vec![]));
+    cx.update(|_, app| {
+        let finish = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = finish.worktree_finish_setup.as_ref().unwrap();
+        assert_eq!(draft.selected_requests().len(), 2);
+        assert!(!draft.matches_run(&run));
+    });
+}

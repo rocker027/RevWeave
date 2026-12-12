@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub(in crate::view) mod branch_status;
 pub(in crate::view) mod conflict_file;
 mod keyboard;
+mod overlap;
 mod preview;
 mod queue;
 pub(in crate::view) use queue::result_summary;
@@ -15,6 +16,7 @@ pub(in crate::view) mod setup;
 pub(in crate::view) struct VisibilityChanged;
 
 pub(in crate::view) struct WorktreeFinishView {
+    root_view: WeakEntity<GitCometView>,
     state: Arc<AppState>,
     store: crate::view::pane_store::PaneStore,
     pub(super) theme: AppTheme,
@@ -40,6 +42,7 @@ impl gpui::EventEmitter<VisibilityChanged> for WorktreeFinishView {}
 
 impl WorktreeFinishView {
     pub(super) fn new(
+        root_view: WeakEntity<GitCometView>,
         store: Arc<AppStore>,
         model: Entity<AppUiModel>,
         theme: AppTheme,
@@ -80,6 +83,14 @@ impl WorktreeFinishView {
             cx.observe(&model, |this, model, cx| {
                 this.state = model.read(cx).state.clone();
                 let Some((repo_id, _)) = this.route.as_ref() else {
+                    if this
+                        .worktree_finish_setup
+                        .as_ref()
+                        .is_some_and(|draft| Some(draft.repo_id) != this.state.active_repo)
+                    {
+                        this.worktree_finish_setup = None;
+                        this.selected_path = None;
+                    }
                     return;
                 };
                 if Some(*repo_id) != this.state.active_repo
@@ -109,6 +120,7 @@ impl WorktreeFinishView {
             }),
         ];
         Self {
+            root_view,
             state,
             store: store.into(),
             theme,
@@ -167,7 +179,20 @@ impl WorktreeFinishView {
         if !was_open {
             self.focus_return = focus_return;
         }
-        self.show(repo_id, kind, cx);
+        // A source comparison hides the workspace without discarding its draft.
+        if !was_open
+            && matches!(&kind, WorktreePopoverKind::FinishSetup { preselected, target: None, mode: None } if preselected.is_empty())
+            && let Some(draft) = self
+                .worktree_finish_setup
+                .as_mut()
+                .filter(|d| d.repo_id == repo_id)
+        {
+            draft.refresh_after_comparison();
+            self.route = Some((repo_id, kind));
+            setup::trigger_preview_if_needed(self);
+        } else {
+            self.show(repo_id, kind, cx);
+        }
         window.focus(&self.focus, cx);
         if !was_open {
             cx.emit(VisibilityChanged);

@@ -34,12 +34,20 @@ pub(in crate::view) struct SetupDraft {
     pub(in crate::view) mode: FinishMode,
     pub(in crate::view) rows: Vec<SetupSourceRow>,
     pub(in crate::view) editing_squash_row: Option<usize>,
+    pub(super) shared_path: Option<PathBuf>,
+    pub(super) show_shared: bool,
     last_preview_key: Option<u64>,
     superseded_preview: Option<WorktreeFinishRunId>,
     pub(in crate::view) expanded_conflict_paths: Vec<PathBuf>,
 }
 
 impl SetupDraft {
+    pub(super) fn refresh_after_comparison(&mut self) {
+        self.last_preview_key = None;
+        self.editing_squash_row = None;
+        self.target_picker_anchor = None;
+    }
+
     // The list, keyboard navigation and scroll targets must agree on order.
     pub(super) fn display_rows(&self) -> Vec<(usize, &SetupSourceRow)> {
         let mut rows: Vec<_> = self.rows.iter().enumerate().collect();
@@ -242,6 +250,8 @@ pub(in crate::view) fn prepare_setup_draft(
         mode: mode.unwrap_or(FinishMode::MergeInto),
         rows,
         editing_squash_row: None,
+        shared_path: None,
+        show_shared: false,
         last_preview_key: None,
         superseded_preview: None,
         expanded_conflict_paths: Vec::new(),
@@ -412,6 +422,8 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     };
     let sources = draft.selected_requests();
     if sources.is_empty() || draft.target_branch.is_empty() {
+        draft.show_shared = false;
+        draft.shared_path = None;
         draft.expanded_conflict_paths.clear();
         draft.last_preview_key = None;
         return;
@@ -420,6 +432,8 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     if draft.last_preview_key == Some(key) {
         return;
     }
+    draft.show_shared = false;
+    draft.shared_path = None;
     draft.expanded_conflict_paths.clear();
     draft.last_preview_key = Some(key);
     // A previously confirmed preview can still be on screen while this request
@@ -971,6 +985,11 @@ pub(in crate::view) fn panel(
         .flex()
         .flex_col()
         .gap_2();
+    if let Some(run) = matching_run.as_ref()
+        && let Some(section) = super::overlap::section(run, &draft, theme, language, cx)
+    {
+        detail = detail.child(section);
+    }
     let mut rows_container = div()
         .id("worktree_finish_sources_list")
         .track_scroll(&this.sources_scroll)

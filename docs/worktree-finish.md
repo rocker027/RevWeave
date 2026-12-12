@@ -25,6 +25,8 @@ With focus in the worktree list, type `/` to search. Use `↓` from the search f
 3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
 4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
 
+When several sources in a **Merge** preview change the same path, expand **Paths changed by multiple sources**. Choose a path to see the source branches and compare their previewed commits directly. The comparison covers the two tips. Identical paths can still merge cleanly. Reopen Finish from the toolbar to return to the setup and refresh the preview before confirming.
+
 ## Previewing a sync
 
 Check **From** and **Update** before syncing. **Tracking branch** uses the locally stored upstream of the primary branch without fetching. The preview lists up to eight of the newest incoming commits. A fast-forward is recommended when there are no local commits to replay and tracked files are clean. When histories diverge, a merge keeps both histories. With tracked edits, an eligible rebase uses `--autostash`. Restoring those edits can cause conflicts.
