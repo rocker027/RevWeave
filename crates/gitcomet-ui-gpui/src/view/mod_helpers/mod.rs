@@ -1113,6 +1113,7 @@ pub struct GitCometView {
     /// Scopes the active extension view, so the diff keys can find the
     /// hosted pane inside it (see `diff_shortcut_target`).
     pub(super) repository_view_focus: FocusHandle,
+    pub(super) worktree_page_repo: Option<RepoId>,
     /// Scopes the shown canvas overlay, likewise.
     pub(super) canvas_overlay_focus: FocusHandle,
     /// Present only when an extension registers a repository view.
@@ -1144,6 +1145,8 @@ pub struct GitCometView {
     pub(super) startup_repo_runtime_adoption: Option<gitcomet_core::process::GitRuntimeState>,
     pub(super) pending_repo_open_reservations: FxHashMap<std::path::PathBuf, PendingRepoOpen>,
     pub(super) worktree_switch_task: Option<gpui::Task<()>>,
+    pub(super) pending_finish_file:
+        Option<super::panes::worktree_finish::conflict_file::PendingFile>,
     pub(super) worktree_sync_handoff: Option<super::worktree_sync::PendingHandoff>,
     pub(super) pending_repo_open_active: Option<std::path::PathBuf>,
     pub(super) startup_repo_bootstrap_pending: bool,

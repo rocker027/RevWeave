@@ -31,27 +31,34 @@ impl SidebarPaneView {
     }
 
     pub(in crate::view) fn workspace_visible(&self, cx: &App) -> bool {
-        self.worktree_workspace_mounted
-            && self.state.sidebar_mode == SidebarMode::Worktrees
-            && !self.file_history_shown(cx)
-            && self
-                .extension_tabs
-                .as_ref()
-                .and_then(SidebarExtensionTabs::showing)
-                .is_none()
+        let visible = match self.worktree_workspace_mount {
+            WorktreeWorkspaceMount::Hidden => false,
+            WorktreeWorkspaceMount::Main => true,
+            WorktreeWorkspaceMount::Sidebar => {
+                self.state.sidebar_mode == SidebarMode::Worktrees
+                    && !self.file_history_shown(cx)
+                    && self
+                        .extension_tabs
+                        .as_ref()
+                        .and_then(SidebarExtensionTabs::showing)
+                        .is_none()
+            }
+        };
+        visible
             && self
                 .active_repo()
                 .is_some_and(|repo| matches!(repo.open, Loadable::Ready(())))
     }
 
-    pub(in crate::view) fn set_worktree_workspace_mounted(
+    pub(in crate::view) fn set_worktree_workspace_mount(
         &mut self,
-        mounted: bool,
+        mount: WorktreeWorkspaceMount,
         cx: &mut gpui::Context<Self>,
     ) {
-        if self.worktree_workspace_mounted != mounted {
-            self.worktree_workspace_mounted = mounted;
+        if self.worktree_workspace_mount != mount {
+            self.worktree_workspace_mount = mount;
             self.sync_worktree_workspace(cx);
+            cx.notify();
         }
     }
 

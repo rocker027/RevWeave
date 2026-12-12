@@ -1,7 +1,7 @@
 use super::bar_items::{self, BarItemOwner, BarItems, ExtensionBarItem, RelocatedBarItems};
 use super::*;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
-use crate::localization::Language;
+use crate::localization::{Language, text};
 use crate::view::repository_views::{MORE_VIEWS_INVOKER, RoutedArea, ViewTabs};
 use gitcomet_extension_api::{BarItemLocation, BuiltinBarItem};
 use rustc_hash::FxHasher;
@@ -396,7 +396,7 @@ fn push_tooltip_text(
 pub(in super::super) struct ActionBarView {
     pub(super) relocated_items: RelocatedBarItems,
     extension_items: Vec<ExtensionBarItem>,
-    active_view: gitcomet_extension_api::ViewTarget,
+    active_view: Option<gitcomet_extension_api::ViewTarget>,
     /// Set while an extension's repository view is selected.
     extension_navigation: Option<(
         gitcomet_extension_api::RepositoryViewContext,
@@ -495,7 +495,7 @@ impl ActionBarView {
         Self {
             relocated_items: Vec::new(),
             extension_items: Vec::new(),
-            active_view: gitcomet_extension_api::ViewTarget::History,
+            active_view: Some(gitcomet_extension_api::ViewTarget::History),
             extension_navigation: None,
             extension_slot: None,
             view_tabs: None,
@@ -528,7 +528,7 @@ impl ActionBarView {
 
     pub(in crate::view) fn set_active_view(
         &mut self,
-        view: gitcomet_extension_api::ViewTarget,
+        view: Option<gitcomet_extension_api::ViewTarget>,
         cx: &mut gpui::Context<Self>,
     ) {
         if self.active_view != view {
@@ -606,6 +606,7 @@ impl ActionBarView {
         let root = self.root_view.clone();
         window.defer(cx, move |window, cx| {
             let _ = root.update(cx, |root, cx| {
+                root.show_repository_canvas(cx);
                 root.select_routed_view(RoutedArea::Main, index, window, cx)
             });
         });
@@ -632,7 +633,7 @@ impl ActionBarView {
             .h_full();
         let history = (
             None,
-            SharedString::from("History"),
+            SharedString::from(text(cx, "History", "歷史")),
             Some(SharedString::from("icons/history.svg")),
         );
         let entries = std::iter::once(history).chain(
@@ -646,7 +647,8 @@ impl ActionBarView {
                 || "repository_view_history".to_string(),
                 |index| format!("repository_view_{index}"),
             );
-            let mut tab = components::BarTab::new(id).selected(tabs.selected == index);
+            let mut tab = components::BarTab::new(id)
+                .selected(index.map_or(tabs.history_selected, |i| tabs.selected == Some(i)));
             if let Some(icon) = icon {
                 tab = tab.icon(icon);
             }
@@ -664,6 +666,25 @@ impl ActionBarView {
             } else {
                 tab.gitcomet_tooltip(theme, title)
             });
+            if index.is_none() {
+                let worktrees = components::BarTab::new("repository_view_worktrees")
+                    .label(text(cx, "Worktrees", "工作樹"))
+                    .icon("icons/git_worktree.svg")
+                    .selected(tabs.worktrees_selected)
+                    .render(theme, ui_scale)
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::ManagedFocus,
+                        cx.listener(|this, _, window, cx| {
+                            let root = this.root_view.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ =
+                                    root.update(cx, |root, cx| root.open_worktree_page(window, cx));
+                            });
+                        }),
+                    );
+                group = group.child(worktrees);
+            }
         }
         let mut more = tabs.views.iter().filter(|view| view.under_more).peekable();
         if more.peek().is_none() {
@@ -740,7 +761,7 @@ impl ActionBarView {
     }
 
     fn selected_stash_worktree(&self) -> Option<&std::path::Path> {
-        if self.active_view != gitcomet_extension_api::ViewTarget::History {
+        if self.active_view != Some(gitcomet_extension_api::ViewTarget::History) {
             return None;
         }
         let repo = self.active_repo()?;
@@ -2142,7 +2163,7 @@ impl BarItemOwner for ActionBarView {
             ),
         );
         items.push(BuiltinBarItem::Terminal, terminal);
-        items.extensions(&self.extension_items, &self.active_view);
+        items.extensions(&self.extension_items, self.active_view.as_ref());
         items
     }
 }

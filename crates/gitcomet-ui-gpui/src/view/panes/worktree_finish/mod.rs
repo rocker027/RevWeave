@@ -5,6 +5,7 @@ use gitcomet_state::model::WorktreeFinishRunId;
 use std::path::PathBuf;
 
 pub(in crate::view) mod branch_status;
+pub(in crate::view) mod conflict_file;
 mod queue;
 pub(in crate::view) mod setup;
 

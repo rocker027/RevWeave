@@ -55,6 +55,9 @@ impl SidebarPaneView {
     }
 
     fn has_sidebar_search(&self, cx: &App) -> bool {
+        if self.worktree_workspace_mount == WorktreeWorkspaceMount::Main {
+            return false;
+        }
         self.collapsed_popover_section.is_some()
             || (matches!(
                 self.state.sidebar_mode,

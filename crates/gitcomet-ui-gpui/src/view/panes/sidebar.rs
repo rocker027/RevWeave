@@ -332,6 +332,13 @@ impl SidebarExtensionTabs {
 /// A visible-row list and the indices of its rows the file search matches.
 type FileSearchMatchRows = (Rc<[FileBrowserVisibleRow]>, Rc<[usize]>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::view) enum WorktreeWorkspaceMount {
+    Hidden,
+    Sidebar,
+    Main,
+}
+
 pub(in super::super) struct SidebarPaneView {
     /// Tabs contributed after Branches and Files; `None` without any.
     extension_tabs: Option<SidebarExtensionTabs>,
@@ -413,7 +420,7 @@ pub(in super::super) struct SidebarPaneView {
     worktree_workspace_status:
         std::collections::HashMap<PathBuf, worktree_workspace_status::WorktreeStatus>,
     worktree_workspace_loading: bool,
-    worktree_workspace_mounted: bool,
+    worktree_workspace_mount: WorktreeWorkspaceMount,
     worktree_sync: Option<worktree_workspace_sync::Draft>,
     pub(in super::super) active_context_menu_invoker: Option<SharedString>,
     selected_branch: Option<SelectedBranch>,
@@ -462,6 +469,7 @@ struct SidebarNotifyFingerprint {
     history_focus_hash: u64,
     status_revs: (u64, u64),
     worktree_sync_busy: bool,
+    active_worktree_finish: Option<gitcomet_state::model::WorktreeFinishRunId>,
     selected_commit: Option<CommitId>,
 }
 
@@ -504,8 +512,9 @@ impl SidebarNotifyFingerprint {
             diff_target_rev,
             history_focus_hash,
             status_revs,
-            worktree_sync_busy: state.sidebar_mode == SidebarMode::Worktrees
-                && repo.is_some_and(RepoState::git_operation_in_flight),
+            worktree_sync_busy: repo.is_some_and(RepoState::git_operation_in_flight),
+            active_worktree_finish: active_repo_id
+                .and_then(|id| worktree_workspace::active_finish_run(state, id)),
             selected_commit: repo.and_then(|repo| repo.history_state.selected_commit.clone()),
         }
     }
@@ -732,7 +741,7 @@ impl SidebarPaneView {
             worktree_workspace_tick: None,
             worktree_workspace_status: Default::default(),
             worktree_workspace_loading: false,
-            worktree_workspace_mounted: false,
+            worktree_workspace_mount: WorktreeWorkspaceMount::Hidden,
             worktree_sync: None,
             active_context_menu_invoker: None,
             selected_branch: None,
@@ -2320,6 +2329,44 @@ impl Render for SidebarPaneView {
         {
             self.render_count += 1;
             self.rendered_rows = 0;
+        }
+        if self.worktree_workspace_mount == WorktreeWorkspaceMount::Main {
+            let theme = self.theme;
+            let scale = ui_scale::UiScale::current(cx);
+            return div()
+                .id("worktree_workspace_page")
+                .debug_selector(|| "worktree_workspace_page".to_owned())
+                .size_full()
+                .min_h_0()
+                .flex()
+                .justify_center()
+                .track_focus(&self.sidebar_focus)
+                .capture_any_mouse_down(cx.listener(Self::focus_sidebar_on_press))
+                .on_key_down(cx.listener(Self::on_sidebar_key_down))
+                .child(
+                    div()
+                        .size_full()
+                        .min_h_0()
+                        .max_w(scale.px(840.0))
+                        .p(scale.px(16.0))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(theme.ui_text(22.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(text(cx, "Worktrees", "工作樹")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(self.render_worktree_workspace(theme, cx)),
+                        ),
+                )
+                .into_any_element();
         }
         match self.collapsed_popover_section {
             Some(section) => self.render_collapsed_popover(section, window, cx),

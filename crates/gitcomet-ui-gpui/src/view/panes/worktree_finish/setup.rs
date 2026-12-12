@@ -480,6 +480,80 @@ fn confirm_label(
     }
 }
 
+fn finish_impact(
+    language: Language,
+    mode: FinishMode,
+    sources: &[FinishSourceRequest],
+    target: &str,
+) -> Vec<String> {
+    if sources.is_empty() || target.is_empty() {
+        return Vec::new();
+    }
+    let separator = language.text(", ", "、");
+    let branches = sources
+        .iter()
+        .map(|source| source.branch.as_str())
+        .collect::<Vec<_>>()
+        .join(separator);
+    let mut lines = vec![match (language, mode) {
+        (Language::English, FinishMode::MergeInto) => {
+            format!("{target} receives commits from {branches}, in the listed order.")
+        }
+        (Language::TraditionalChinese, FinishMode::MergeInto) => {
+            format!("目標分支「{target}」會依序整合 {branches} 的提交。")
+        }
+        (Language::English, FinishMode::RebaseOnto) => format!(
+            "Replay {branches} in their worktrees on top of {target}. The target branch stays at its current commit."
+        ),
+        (Language::TraditionalChinese, FinishMode::RebaseOnto) => format!(
+            "各來源工作樹會把 {branches} 的提交重放到「{target}」上。「{target}」維持原有提交。"
+        ),
+    }];
+    if mode == FinishMode::RebaseOnto {
+        lines.push(language.text(
+            "Commit IDs can change. The preview checks the final tree. Individual commits may still conflict during replay.",
+            "變基可能改寫提交識別碼。預覽檢查最終檔案狀態，逐筆重放時仍可能衝突。",
+        ).to_owned());
+    } else if sources.iter().any(|source| source.squash) {
+        lines.push(
+            language
+                .text(
+                    "A squash merge does not record the source branch as merged in Git.",
+                    "壓成單筆合併後，Git 不會將該來源分支標記為已合併。",
+                )
+                .to_owned(),
+        );
+    }
+    let remove_paths: Vec<_> = sources
+        .iter()
+        .filter(|source| source.remove_after)
+        .map(|source| source.path.display().to_string())
+        .collect();
+    if remove_paths.is_empty() {
+        lines.push(
+            language
+                .text(
+                    "Keep all source worktree folders.",
+                    "保留所有來源工作樹的資料夾。",
+                )
+                .to_owned(),
+        );
+    } else {
+        let paths = remove_paths.join(separator);
+        lines.push(match language {
+            Language::English => format!("Remove after batch verification: {paths}"),
+            Language::TraditionalChinese => {
+                format!("整批完成並通過清理檢查後才會移除以下資料夾：{paths}")
+            }
+        });
+        lines.push(language.text(
+            "Other source folders and all local branches are kept. Removing a folder also deletes its Git-ignored files.",
+            "保留其他來源資料夾及所有本機分支。移除資料夾也會刪除其中被 Git 忽略的檔案。",
+        ).to_owned());
+    }
+    lines
+}
+
 fn title(theme: AppTheme, label: &'static str) -> gpui::Div {
     div()
         .px_2()
@@ -691,16 +765,10 @@ pub(in crate::view) fn panel(
         .cloned();
 
     let selected_requests = draft.selected_requests();
-    let selected_count = selected_requests.len();
-    let squash_count = selected_requests.iter().filter(|r| r.squash).count();
-    let remove_count = selected_requests.iter().filter(|r| r.remove_after).count();
-
-    let host_summary = execution_location_summary(
-        language,
-        draft.mode,
-        selected_count > 0,
-        matching_run.as_ref(),
-    );
+    let host_summary = matching_run
+        .as_ref()
+        .filter(|run| draft.mode == FinishMode::MergeInto && run.phase != RunPhase::Previewing)
+        .map(|run| execution_location_summary(language, draft.mode, true, Some(run)));
 
     let mode_row = div().px_2().py_1().flex().items_center().gap_2().child(
         div()
@@ -1275,62 +1343,6 @@ pub(in crate::view) fn panel(
         detail = detail.child(row_el);
     }
 
-    let mut disclosure_lines: Vec<String> = Vec::new();
-    match draft.mode {
-        FinishMode::MergeInto => {
-            disclosure_lines.push(match language {
-                Language::English => format!(
-                    "Will sequentially run {selected_count} Merge into '{}'.",
-                    draft.target_branch
-                ),
-                Language::TraditionalChinese => format!(
-                    "將依序執行 {selected_count} 筆 Merge into「{}」。",
-                    draft.target_branch
-                ),
-            });
-        }
-        FinishMode::RebaseOnto => {
-            disclosure_lines.push(match language {
-                Language::English => format!(
-                    "Will rebase {selected_count} branch(es) onto '{}'. Target branch will NOT move and changes are NOT merged into target yet.",
-                    draft.target_branch
-                ),
-                Language::TraditionalChinese => format!(
-                    "將變基 {selected_count} 個分支至「{}」，目標分支不會移動，尚未因此併入。",
-                    draft.target_branch
-                ),
-            });
-            disclosure_lines.push(
-                language
-                    .text(
-                        "This rewrites each source branch's commit history. Preview via merge-tree checks the final state; intermediate commits may still conflict.",
-                        "這會改寫來源分支的提交歷史。merge-tree 僅預判最終狀態，逐筆重放時可能在中途另有衝突。",
-                    )
-                    .to_string(),
-            );
-        }
-    }
-    if remove_count > 0 {
-        disclosure_lines.push(match language {
-            Language::English => format!(
-                "After the batch finishes, {remove_count} verified worktree folder(s) will be removed. Local branches are preserved. Git-ignored files inside removed folders will also be deleted."
-            ),
-            Language::TraditionalChinese => format!(
-                "整批完成後將移除 {remove_count} 個工作樹資料夾，本機分支會保留。資料夾內被 Git 忽略的檔案會一併刪除。"
-            ),
-        });
-    }
-    if squash_count > 0 {
-        disclosure_lines.push(
-            language
-                .text(
-                    "After Squash, Git will not treat the source branch as merged.",
-                    "Squash 後 Git 不會把來源分支視為已合併。",
-                )
-                .to_string(),
-        );
-    }
-
     let mut summary_box = div()
         .debug_selector(|| "worktree_finish_confirm_summary".to_string())
         .px_2()
@@ -1339,7 +1351,12 @@ pub(in crate::view) fn panel(
         .flex_col()
         .gap_1();
 
-    for line in disclosure_lines {
+    for line in finish_impact(
+        language,
+        draft.mode,
+        &selected_requests,
+        &draft.target_branch,
+    ) {
         summary_box = summary_box.child(
             div()
                 .text_size(theme.ui_text(12.0))
@@ -1383,6 +1400,55 @@ pub(in crate::view) fn panel(
         };
         Some((run.id, fingerprint))
     });
+
+    let blocked_preview = matching_run
+        .as_ref()
+        .filter(|run| matches!(run.phase, RunPhase::AwaitingConfirm { .. }) && !run.can_confirm());
+    let confirmation_hint = if confirm_ready.is_some() {
+        None
+    } else if this.state.has_active_worktree_finish_run(repo_id) {
+        Some(
+            language
+                .text(
+                    "A finish run is already in progress. Open its queue to continue.",
+                    "收尾作業進行中，可開啟佇列繼續。",
+                )
+                .to_owned(),
+        )
+    } else if draft.target_branch.is_empty() {
+        Some(
+            language
+                .text("Choose a local target branch.", "請先選擇本機目標分支。")
+                .to_owned(),
+        )
+    } else if selected_requests.is_empty() {
+        Some(
+            language
+                .text(
+                    "Select a source worktree to preview the operation.",
+                    "勾選來源工作樹即可預覽收尾。",
+                )
+                .to_owned(),
+        )
+    } else if let Some(run) = blocked_preview {
+        Some(run.preview_blockers.first().cloned().unwrap_or_else(|| {
+            language
+                .text(
+                    "The target commit or a source preview could not be verified.",
+                    "無法確認目標提交或來源工作樹的預覽。",
+                )
+                .to_owned()
+        }))
+    } else {
+        Some(
+            language
+                .text(
+                    "Checking the selected branches and worktrees…",
+                    "正在檢查所選分支與工作樹…",
+                )
+                .to_owned(),
+        )
+    };
 
     div()
         .size_full()
@@ -1453,7 +1519,7 @@ pub(in crate::view) fn panel(
                 .id("worktree_finish_batch_summary")
                 .max_h(scaled_px(140.0))
                 .overflow_y_scroll()
-                .child(description(theme, host_summary))
+                .children(host_summary.map(|summary| description(theme, summary)))
                 .child(summary_box),
         )
         .child(
@@ -1464,6 +1530,45 @@ pub(in crate::view) fn panel(
                 .items_center()
                 .justify_end()
                 .gap_2()
+                .when_some(confirmation_hint, |footer, hint| {
+                    footer.child(
+                        div()
+                            .id("worktree_finish_confirm_hint")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme.ui_text(12.0))
+                            .text_color(if blocked_preview.is_some() {
+                                theme.colors.status.danger.foreground
+                            } else {
+                                theme.colors.foreground.secondary
+                            })
+                            .debug_selector(|| "worktree_finish_confirm_hint".to_string())
+                            .child(hint.clone())
+                            .gitcomet_tooltip(theme, hint.into()),
+                    )
+                })
+                .when(
+                    blocked_preview.is_some()
+                        && !this.state.has_active_worktree_finish_run(repo_id),
+                    |footer| {
+                        footer.child(
+                            components::Button::new(
+                                "worktree_finish_preview_again",
+                                language.text("Refresh preview", "重新預覽"),
+                            )
+                            .style(components::ButtonStyle::Outlined)
+                            .on_click(theme, cx, |this, _, _, cx| {
+                                if let Some(draft) = &mut this.worktree_finish_setup {
+                                    draft.last_preview_key = None;
+                                }
+                                trigger_preview_if_needed(this);
+                                cx.notify();
+                            })
+                            .debug_selector(|| "worktree_finish_preview_again".to_string()),
+                        )
+                    },
+                )
                 .child(
                     components::Button::new(
                         "worktree_finish_setup_cancel",
@@ -1500,6 +1605,51 @@ pub(in crate::view) fn panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_finish_impact_tracks_source_order_target_and_cleanup_opt_ins() {
+        let mut sources = [
+            FinishSourceRequest::new(
+                PathBuf::from("/work/first checkout"),
+                "feature/first".into(),
+            ),
+            FinishSourceRequest::new(PathBuf::from("/work/second"), "feature/second".into()),
+        ];
+        let merge = finish_impact(
+            Language::English,
+            FinishMode::MergeInto,
+            &sources,
+            "release/v2",
+        );
+        assert_eq!(
+            merge[0],
+            "release/v2 receives commits from feature/first, feature/second, in the listed order."
+        );
+        assert_eq!(merge[1], "Keep all source worktree folders.");
+        sources[0].remove_after = true;
+        sources[0].squash = true;
+        sources.reverse();
+        let rebase = finish_impact(
+            Language::TraditionalChinese,
+            FinishMode::RebaseOnto,
+            &sources,
+            "trunk",
+        );
+        assert!(rebase[0].contains("feature/second、feature/first"));
+        assert!(rebase[0].contains("「trunk」維持原有提交"));
+        let cleanup = rebase
+            .iter()
+            .find(|line| line.contains("/work/first checkout"))
+            .unwrap();
+        assert!(!cleanup.contains("/work/second"));
+        assert!(
+            rebase
+                .iter()
+                .any(|line| line.contains("其他來源資料夾及所有本機分支"))
+        );
+        assert!(!rebase.iter().any(|line| line.contains("標記為已合併")));
+        assert!(finish_impact(Language::English, FinishMode::MergeInto, &[], "trunk").is_empty());
+    }
 
     #[test]
     fn githalo_gui_finish_label_names_the_operation_sources_and_target() {

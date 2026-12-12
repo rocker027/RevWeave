@@ -1543,6 +1543,7 @@ impl GitCometView {
 
     /// Drops any queued foreground open so a late reply cannot steal focus.
     pub(super) fn supersede_document_routing(&mut self) {
+        self.pending_finish_file = None;
         self.worktree_sync_handoff = None;
         self.worktree_switch_task = None;
         for (_, _, display) in &mut self.document_routing.pending {
@@ -1551,15 +1552,28 @@ impl GitCometView {
         self.document_routing.generation = self.document_routing.generation.wrapping_add(1);
     }
 
+    fn set_documents_active(&mut self, active: bool, cx: &mut gpui::Context<Self>) {
+        if self.documents_active != active {
+            self.documents_active = active;
+            if self.active_repo_id().is_some() {
+                // A bar can request this transition from inside its own update.
+                let root = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = root.update(cx, |root, cx| root.sync_extension_navigation(cx));
+                });
+            }
+        }
+    }
+
     pub(in crate::view) fn show_repository_canvas(&mut self, cx: &mut gpui::Context<Self>) {
-        self.documents_active = false;
+        self.set_documents_active(false, cx);
         self.supersede_document_routing();
         self.notify_bottom_status_bar(cx);
         cx.notify();
     }
 
     fn show_documents_canvas(&mut self, cx: &mut gpui::Context<Self>) {
-        self.documents_active = true;
+        self.set_documents_active(true, cx);
         // A document takes the main slot from an overlay too.
         self.hide_active_canvas_overlay(cx);
         self.notify_bottom_status_bar(cx);

@@ -1266,3 +1266,60 @@ fn worktree_finish_conflict_paths_expand_and_clear_when_the_draft_changes(
         assert_eq!(draft.mode, FinishMode::RebaseOnto);
     });
 }
+
+#[gpui::test]
+fn worktree_finish_blocked_preview_can_be_refreshed_without_confirming(
+    cx: &mut gpui::TestAppContext,
+) {
+    let repo_id = RepoId(1);
+    let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    let (view, cx) = open_view(cx, state);
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(
+            repo_id,
+            WorktreePopoverKind::FinishSetup {
+                preselected: vec![PathBuf::from(FEAT_A_WT)],
+                target: Some("main".to_owned()),
+                mode: Some(FinishMode::MergeInto),
+            },
+        ),
+    );
+    let mut run = sample_run(
+        repo_id,
+        WorktreeFinishRunId(401),
+        RunPhase::AwaitingConfirm { fingerprint: 85 },
+        ItemPhase::Queued,
+    );
+    run.preview_blockers
+        .push("Commit local changes in the target worktree first.".to_owned());
+    let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+    Arc::make_mut(&mut state)
+        .worktree_finish_runs
+        .push(run.clone());
+    cx.update(|window, app| {
+        view.update(app, |this, cx| push_test_state(this, state, cx));
+        let _ = window.draw(app);
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("worktree_finish_confirm_hint").is_some());
+    click_control(cx, "worktree_finish_preview_again");
+    cx.update(|_, app| {
+        let host = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = host
+            .worktree_finish_setup
+            .as_ref()
+            .expect("refresh stays in setup");
+        assert!(
+            !draft.matches_run(&run),
+            "the blocked preview is superseded"
+        );
+        assert_eq!(draft.target_branch, "main");
+        let requests = draft.selected_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, Path::new(FEAT_A_WT));
+        assert!(!requests[0].squash && !requests[0].remove_after);
+    });
+    assert!(cx.debug_bounds("worktree_finish_preview_again").is_none());
+}

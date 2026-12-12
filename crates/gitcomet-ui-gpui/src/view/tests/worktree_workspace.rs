@@ -1,6 +1,8 @@
 use super::extension_view_panels::{click, shows};
 use super::*;
 use crate::test_support::git;
+use crate::view::repository_views::MainSlot;
+use gitcomet_state::model::SidebarMode;
 
 fn commit_sync_file(workdir: &Path, text: &[u8]) {
     std::fs::write(workdir.join("shared.txt"), text).unwrap();
@@ -8,7 +10,7 @@ fn commit_sync_file(workdir: &Path, text: &[u8]) {
     git(workdir, &["commit", "-qm", "Edit shared file"]);
 }
 
-fn divergent_sync_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(super) fn divergent_sync_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (temp, root, primary) = primary_repo();
     commit_sync_file(&primary, b"base\n");
     git(&primary, &["worktree", "add", "-qb", "topic", "../topic"]);
@@ -86,7 +88,8 @@ fn worktree_sync_conflict_opens_the_linked_checkout_three_way_resolver(
 ) {
     let (_temp, primary, linked) = divergent_sync_fixture();
 
-    let (store, view, cx) = open_workspace(cx, &linked);
+    let (store, view, cx) = open_repository_window(cx, &linked);
+    click(cx, "repository_view_worktrees");
     wait_for_sync_control("worktree_sync_open", cx, &view);
     click(cx, "worktree_sync_open");
     wait_for_sync_control("worktree_sync_strategy_merge", cx, &view);
@@ -95,18 +98,19 @@ fn worktree_sync_conflict_opens_the_linked_checkout_three_way_resolver(
     pump_until(cx, "three-way view for shared.txt in topic", |cx| {
         sync_view_snapshot(cx, &view);
         let state = store.snapshot();
-        active_merge_view_target(&state).is_some_and(|(id, target)| {
-            target.file_path() == Some(Path::new("shared.txt"))
-                && state.repos.iter().any(|repo| {
-                    repo.id == id
-                        && repo.spec.workdir == linked
-                        && repo
-                            .conflict_state
-                            .conflict_file
-                            .ready()
-                            .is_some_and(Option::is_some)
-                })
-        })
+        cx.update(|_, app| view.read(app).main_slot() == MainSlot::History)
+            && active_merge_view_target(&state).is_some_and(|(id, target)| {
+                target.file_path() == Some(Path::new("shared.txt"))
+                    && state.repos.iter().any(|repo| {
+                        repo.id == id
+                            && repo.spec.workdir == linked
+                            && repo
+                                .conflict_state
+                                .conflict_file
+                                .ready()
+                                .is_some_and(Option::is_some)
+                    })
+            })
     });
     assert_eq!(git(&linked, &["show", ":1:shared.txt"]), b"base\n");
     assert_eq!(git(&linked, &["show", ":2:shared.txt"]), b"topic\n");
@@ -166,7 +170,7 @@ fn primary_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, root, primary)
 }
 
-fn open_workspace<'a>(
+pub(super) fn open_repository_window<'a>(
     cx: &'a mut gpui::TestAppContext,
     primary: &Path,
 ) -> (
@@ -182,10 +186,264 @@ fn open_workspace<'a>(
         cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
     pump_until(cx, "worktree tab for the primary checkout", |cx| {
         sync_view_snapshot(cx, &view);
-        cx.debug_bounds("sidebar_tab_worktrees").is_some()
+        shows(cx, "repository_view_worktrees") && shows(cx, "sidebar_tab_worktrees")
     });
+    (store, view, cx)
+}
+
+fn open_workspace<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    path: &Path,
+) -> (
+    AppStore,
+    gpui::Entity<GitCometView>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (store, view, cx) = open_repository_window(cx, path);
     click_debug_selector(cx, "sidebar_tab_worktrees");
     (store, view, cx)
+}
+
+#[gpui::test]
+fn worktree_workspace_top_tabs_open_with_sidebar_collapsed_and_return_to_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, root, primary) = primary_repo();
+    let linked = root.join("topic");
+    git(&primary, &["worktree", "add", "-qb", "topic", "../topic"]);
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    click(cx, "sidebar_tab_files");
+    pump_until(cx, "Files sidebar", |cx| {
+        sync_view_snapshot(cx, &view);
+        store.snapshot().sidebar_mode == SidebarMode::Files
+    });
+    cx.update(|_, app| view.update(app, |root, cx| root.set_sidebar_collapsed(true, cx)));
+    finish_pane_transitions(cx, &view);
+    assert!(cx.update(|_, app| extension_host::registry(app).is_none()));
+    click(cx, "repository_view_worktrees");
+    pump_until(cx, "linked checkout in the Worktrees main view", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| view.read(app).main_slot() == MainSlot::Worktrees)
+            && shows(cx, "worktree_workspace_row_1")
+    });
+    assert!(shows(cx, "repository_view_worktrees_underline"));
+    click(cx, "worktree_workspace_row_1");
+    pump_until(cx, "sync action on the selected linked checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            let root = view.read(app);
+            root.main_slot() == MainSlot::Worktrees
+                && root
+                    .active_repo()
+                    .is_some_and(|repo| repo.spec.workdir == linked)
+        }) && shows(cx, "worktree_sync_open")
+    });
+
+    let primary_id = store
+        .snapshot()
+        .repos
+        .iter()
+        .find(|repo| repo.spec.workdir == primary)
+        .expect("primary checkout is still open in its own tab")
+        .id;
+    cx.update(|_, app| {
+        view.update(app, |root, cx| {
+            root.request_close_repos(vec![primary_id], None, cx)
+        })
+    });
+    pump_until(cx, "background primary tab closed", |cx| {
+        sync_view_snapshot(cx, &view);
+        matches!(store.snapshot().repos.as_slice(), [repo] if repo.spec.workdir == linked)
+    });
+    assert_eq!(
+        cx.update(|_, app| view.read(app).main_slot()),
+        MainSlot::Worktrees
+    );
+    assert!(shows(cx, "repository_view_worktrees_underline"));
+    assert!(shows(cx, "worktree_sync_open"));
+
+    click(cx, "repository_view_history");
+    assert!(cx.update(|_, app| {
+        let root = view.read(app);
+        root.main_slot() == MainSlot::History && root.sidebar_collapsed
+    }));
+    assert_eq!(store.snapshot().sidebar_mode, SidebarMode::Files);
+    assert!(shows(cx, "repository_view_history_underline"));
+    assert!(!shows(cx, "worktree_workspace_list"));
+}
+
+#[gpui::test]
+fn worktree_workspace_finish_previews_the_clicked_source_into_the_primary_branch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, root, primary) = primary_repo();
+    git(&primary, &["switch", "-qc", "release/next"]);
+    git(
+        &primary,
+        &["worktree", "add", "-qb", "feature", "../feature"],
+    );
+    git(&primary, &["worktree", "add", "-qb", "other", "../other"]);
+    let feature = root.join("feature");
+    let other = root.join("other");
+    commit_sync_file(&feature, b"feature work");
+    let refs = git(&primary, &["show-ref", "--heads"]);
+
+    let (store, view, cx) = open_repository_window(cx, &other);
+    click(cx, "repository_view_worktrees");
+    pump_until(cx, "feature checkout is available", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            view.read(app)
+                .sidebar_pane
+                .read(app)
+                .worktree_workspace_counts_for_test(&feature)
+                .is_some()
+        })
+    });
+    assert!(!shows(cx, "worktree_workspace_finish_0"));
+    click(cx, "worktree_workspace_finish_1");
+    pump_until(cx, "ready to confirm the selected worktree", |cx| {
+        sync_view_snapshot(cx, &view);
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .iter()
+            .any(|run| run.can_confirm())
+    });
+    cx.update(|_, app| {
+        let root = view.read(app);
+        assert_eq!(root.active_repo().unwrap().spec.workdir, other);
+        let finish = root.main_pane.read(app).worktree_finish.read(app);
+        let draft = finish.worktree_finish_setup.as_ref().unwrap();
+        assert_eq!(draft.target_branch, "release/next");
+        let sources = draft.selected_requests();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].path, feature);
+        assert!(!sources[0].remove_after && !sources[0].squash);
+    });
+    assert_eq!(git(&primary, &["show-ref", "--heads"]), refs);
+    assert!(feature.is_dir());
+    cx.simulate_keystrokes("escape");
+    pump_until(cx, "returned to the worktrees page", |cx| {
+        shows(cx, "worktree_workspace_page")
+    });
+    assert_eq!(git(&primary, &["show-ref", "--heads"]), refs);
+}
+
+#[gpui::test]
+fn worktree_workspace_reopens_the_active_finish_queue_from_another_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, primary, linked) = divergent_sync_fixture();
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    click(cx, "repository_view_worktrees");
+    pump_until(cx, "finish source is available", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            view.read(app)
+                .sidebar_pane
+                .read(app)
+                .worktree_workspace_counts_for_test(&linked)
+                .is_some()
+        })
+    });
+    click(cx, "worktree_workspace_finish_1");
+    pump_until(cx, "matching preview", |cx| {
+        sync_view_snapshot(cx, &view);
+        shows(cx, "worktree_finish_confirm_go")
+            && !shows(cx, "worktree_finish_confirm_hint")
+            && store
+                .snapshot()
+                .worktree_finish_runs
+                .iter()
+                .any(|run| run.can_confirm())
+    });
+    click(cx, "worktree_finish_confirm_go");
+    pump_until(cx, "paused finish queue", |cx| {
+        sync_view_snapshot(cx, &view);
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .iter()
+            .any(|run| matches!(run.phase, gitcomet_state::model::RunPhase::Paused { .. }))
+            && shows(cx, "worktree_finish_queue_close")
+    });
+    let run_id = store.snapshot().worktree_finish_runs[0].id;
+    click(cx, "worktree_finish_queue_close");
+    pump_until(cx, "queue shortcut in source window", |cx| {
+        shows(cx, "worktree_workspace_finish_queue")
+    });
+    click(cx, "worktree_workspace_row_1");
+    pump_until(cx, "queue shortcut for linked checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            view.read(app)
+                .active_repo()
+                .is_some_and(|r| r.spec.workdir == linked)
+        }) && shows(cx, "worktree_workspace_finish_queue")
+    });
+    assert!(!shows(cx, "worktree_workspace_finish_1"));
+    click(cx, "worktree_workspace_finish_queue");
+    cx.update(|_, app| {
+        let root = view.read(app);
+        let finish = root.main_pane.read(app).worktree_finish.read(app);
+        let linked_id = root.active_repo_id().unwrap();
+        assert_eq!(
+            finish.route,
+            Some((linked_id, WorktreePopoverKind::FinishQueue { run_id }))
+        );
+        assert!(finish.worktree_finish_setup.is_none());
+    });
+    assert_eq!(store.snapshot().worktree_finish_runs.len(), 1);
+}
+
+#[gpui::test]
+fn worktree_workspace_single_checkout_opens_the_add_worktree_prompt(cx: &mut gpui::TestAppContext) {
+    let (_dir, _root, primary) = primary_repo();
+    let (_store, view, cx) = open_repository_window(cx, &primary);
+    click(cx, "repository_view_worktrees");
+    pump_until(cx, "first linked worktree action", |cx| {
+        sync_view_snapshot(cx, &view);
+        shows(cx, "worktree_workspace_add")
+    });
+    assert!(!shows(cx, "worktree_workspace_finish_0"));
+    assert!(!shows(cx, "worktree_workspace_finish_queue"));
+    click(cx, "worktree_workspace_add");
+    assert!(shows(cx, "worktree_add_create_branch"));
+    assert!(shows(cx, "worktree_add_new_branch"));
+}
+
+#[gpui::test]
+fn worktree_workspace_top_tabs_track_the_standalone_document_canvas(cx: &mut gpui::TestAppContext) {
+    let (_dir, root, primary) = primary_repo();
+    let note = root.join("standalone.md");
+    std::fs::write(&note, "Notes outside the repository").unwrap();
+    let (_store, view, cx) = open_repository_window(cx, &primary);
+
+    click(cx, "repository_view_worktrees");
+    assert!(shows(cx, "repository_view_worktrees_underline"));
+    cx.update(|_, app| view.update(app, |root, cx| root.open_document_paths(vec![note], cx)));
+    pump_until(cx, "standalone document canvas", |cx| {
+        cx.update(|_, app| view.read(app).main_slot() == MainSlot::Document)
+    });
+    test_support::redraw(cx);
+    assert!(!shows(cx, "repository_view_worktrees_underline"));
+    assert!(!shows(cx, "repository_view_history_underline"));
+
+    click(cx, "repository_view_worktrees");
+    assert_eq!(
+        cx.update(|_, app| view.read(app).main_slot()),
+        MainSlot::Worktrees
+    );
+    assert!(shows(cx, "repository_view_worktrees_underline"));
+    assert!(!shows(cx, "repository_view_history_underline"));
+    click(cx, "repository_view_history");
+    assert_eq!(
+        cx.update(|_, app| view.read(app).main_slot()),
+        MainSlot::History
+    );
+    assert!(!shows(cx, "repository_view_worktrees_underline"));
+    assert!(shows(cx, "repository_view_history_underline"));
 }
 
 #[gpui::test]
@@ -304,6 +562,7 @@ fn worktree_workspace_refresh_picks_up_external_members_commits_and_edits(
     git(&linked, &["commit", "--allow-empty", "-qm", "topic"]);
     click(cx, "worktree_workspace_refresh");
     wait_counts(cx, &linked, (0, 0, 1));
+    assert!(!shows(cx, "worktree_workspace_add"));
 
     // The list and every HEAD stay the same when only untracked files change.
     std::fs::write(linked.join("untracked"), b"changed").unwrap();

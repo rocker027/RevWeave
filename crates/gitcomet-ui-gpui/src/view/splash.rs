@@ -698,13 +698,20 @@ impl GitCometView {
             && !self.is_startup_repository_loading_screen_active()
             && !home_active;
         let finish_workspace = self.finish_workspace_is_open(cx);
-        let sidebar_visible = repository_chrome
-            && self.focused_diff_pane.is_none()
-            && !finish_workspace
-            && !self.sidebar_collapsed;
+        let workspace_mount =
+            if !repository_chrome || self.focused_diff_pane.is_some() || finish_workspace {
+                panes::WorktreeWorkspaceMount::Hidden
+            } else if self.main_slot() == repository_views::MainSlot::Worktrees {
+                panes::WorktreeWorkspaceMount::Main
+            } else if self.sidebar_collapsed {
+                panes::WorktreeWorkspaceMount::Hidden
+            } else {
+                panes::WorktreeWorkspaceMount::Sidebar
+            };
         self.sidebar_pane.update(cx, |pane, cx| {
-            pane.set_worktree_workspace_mounted(sidebar_visible, cx);
+            pane.set_worktree_workspace_mount(workspace_mount, cx);
         });
+        let worktree_page = workspace_mount == panes::WorktreeWorkspaceMount::Main;
         if let Some(pane) = &self.focused_diff_pane {
             let language = Language::current(cx);
             return div()
@@ -824,27 +831,28 @@ impl GitCometView {
                         .is_some()
                         .then(|| self.terminal_panel_resize_handle(theme, cx));
                     let main_content = self.repository_main_content();
-                    let details_tabs = self.details_tab_content(cx);
-                    let details_auto_hidden = self.details_auto_hidden(cx);
+                    let details_tabs = (!worktree_page)
+                        .then(|| self.details_tab_content(cx))
+                        .flatten();
+                    let details_auto_hidden = worktree_page || self.details_auto_hidden(cx);
                     if details_auto_hidden
                         && self.details_pane.read(cx).contains_focus(window, cx)
                         && let Some(focus) = self.mounted_main_focus(cx)
                     {
                         window.focus(&focus, cx);
                     }
-                    let sidebar_sections = (!self.sidebar_collapsed)
+                    let sidebar_sections = (!worktree_page && !self.sidebar_collapsed)
                         .then(|| self.sidebar_section_content(window, cx))
                         .flatten();
                     // While collapsed, the pane renders one section as a floating
                     // popover panel; otherwise it renders the full sidebar in place.
                     // `open` drives the scrim + fade direction; `render` also covers
                     // a section that is currently fading out.
-                    let popover_open = self
-                        .sidebar_collapsed
+                    let sidebar_rail = !worktree_page && self.sidebar_collapsed;
+                    let popover_open = sidebar_rail
                         .then_some(self.sidebar_collapsed_popover)
                         .flatten();
-                    let popover_render = self
-                        .sidebar_collapsed
+                    let popover_render = sidebar_rail
                         .then(|| {
                             self.sidebar_collapsed_popover
                                 .or(self.sidebar_collapsed_popover_closing)
@@ -865,7 +873,7 @@ impl GitCometView {
                         .flex_1()
                         .min_h(px(0.0))
                         .bg(theme.colors.surface.chrome)
-                        .child(
+                        .children((!worktree_page).then(|| {
                             div()
                                 .id("sidebar_pane")
                                 .debug_selector(|| "sidebar_pane".to_string())
@@ -893,8 +901,8 @@ impl GitCometView {
                                 })
                                 .when(self.sidebar_collapsed, |d| {
                                     d.child(self.collapsed_sidebar_rail(theme, cx))
-                                }),
-                        )
+                                })
+                        }))
                         .child(
                             // Main + details share one card silhouette; the panes stay
                             // independently resizable inside it. The card sits flush
@@ -985,7 +993,7 @@ impl GitCometView {
                                     theme.colors.surface.chrome,
                                 )),
                         )
-                        .child(
+                        .children((!worktree_page).then(|| {
                             // Sidebar resize grab strip, straddling the card's left
                             // edge the way the details strip straddles its boundary,
                             // so the grip centers on the rule instead of sitting
@@ -1008,8 +1016,8 @@ impl GitCometView {
                                     "pane_resize_sidebar",
                                     SidePane::Sidebar,
                                     cx,
-                                )),
-                        )
+                                ))
+                        }))
                         // Scrim only while open (not during fade-out).
                         .when(popover_open.is_some(), |d| {
                             d.child(self.collapsed_sidebar_popover_scrim(cx))

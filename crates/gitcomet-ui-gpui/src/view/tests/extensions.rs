@@ -154,10 +154,18 @@ fn without_extensions_the_host_adds_nothing(cx: &mut gpui::TestAppContext) {
         });
         cx.run_until_parked();
         test_support::redraw(cx);
-        assert!(
-            cx.debug_bounds("repository_view_tabs").is_none(),
-            "{mode:?}"
-        );
+        for tab in [
+            "repository_view_tabs",
+            "repository_view_history",
+            "repository_view_worktrees",
+        ] {
+            assert_eq!(
+                cx.debug_bounds(tab).is_some(),
+                mode == GitCometViewMode::Normal,
+                "{mode:?}: {tab}"
+            );
+        }
+        assert!(cx.debug_bounds("repository_view_0").is_none(), "{mode:?}");
         cx.update(|_window, app| {
             let view = view.read(app);
             assert_eq!(

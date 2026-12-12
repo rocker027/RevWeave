@@ -140,7 +140,10 @@ fn sync_agent_poll(
     });
 }
 
-fn selected_source(run: &WorktreeFinishRun, selected_path: Option<&Path>) -> Option<usize> {
+pub(super) fn selected_source(
+    run: &WorktreeFinishRun,
+    selected_path: Option<&Path>,
+) -> Option<usize> {
     selected_path
         .and_then(|path| run.sources.iter().position(|source| source.path == path))
         .or_else(|| match run.phase {
@@ -719,12 +722,35 @@ pub(super) fn panel(
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(language.text("Conflicted files", "衝突檔案")),
                     );
-                for path in paths {
-                    files = files.child(
-                        div()
-                            .text_size(theme.ui_text(12.0))
-                            .child(path.display().to_string()),
-                    );
+                for (file_index, path) in paths.into_iter().enumerate() {
+                    let label = path.display().to_string();
+                    if run.phase == (RunPhase::Paused { current: ix })
+                        && let ItemPhase::PausedConflict { stops, .. } = &src.phase
+                    {
+                        let file = super::conflict_file::ConflictFile {
+                            run: run.id,
+                            item: ix,
+                            stop: *stops,
+                            path: path.clone(),
+                        };
+                        let id = format!("worktree_finish_conflict_file_{file_index}");
+                        let tooltip = if snapshot.unmerged.contains(path) {
+                            language.text("Open three-way conflict view", "開啟三方衝突檢視")
+                        } else {
+                            language
+                                .text("Open file with conflict markers", "開啟仍含衝突標記的檔案")
+                        };
+                        files = files.child(
+                            components::Button::new(id.clone(), label)
+                                .style(components::ButtonStyle::Outlined)
+                                .truncate_label()
+                                .on_click(theme, cx, move |_, _, _, cx| cx.emit(file.clone()))
+                                .debug_selector(|| id)
+                                .gitcomet_tooltip(theme, tooltip.into()),
+                        );
+                    } else {
+                        files = files.child(div().text_size(theme.ui_text(12.0)).child(label));
+                    }
                 }
                 card = card.child(files);
             }
@@ -1025,7 +1051,7 @@ fn render_paused_item_actions(
                 .child(
                     components::Button::new(
                         "worktree_finish_open_site",
-                        language.text("Open in tab", "在分頁開啟"),
+                        language.text("Open conflict worktree", "開啟衝突工作樹"),
                     )
                     .style(components::ButtonStyle::Outlined)
                     .on_click(theme, cx, move |this, _e, _w, cx| {

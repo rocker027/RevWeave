@@ -4,6 +4,7 @@ Worktree Finish lets you integrate one or more feature/issue worktrees into a si
 
 ## Entry points
 
+- **Worktrees tab**: click **Finish…** (`收尾…`) on a feature worktree's row. RevWeave selects that source and uses the primary worktree's current local branch as the default target. During an active run, **View finish queue** (`查看收尾佇列`) reopens the queue from another checkout of the same repository in the same window.
 - **Worktree row context menu**: **Finish into…** (`收尾到…`) pre-selects that worktree.
 - **Worktrees section menu**: **Finish worktrees…** (`收尾工作樹…`) opens the workspace with all worktrees listed.
 - **Command palette**: `Finish Worktrees…` (`finish-worktrees` / `收尾工作樹…`).
@@ -20,6 +21,8 @@ The toolbar also opens the workspace. Click the target branch name in the header
 
 Both per-source checkboxes (**Squash** and **Remove folder after finish**) default to unchecked.
 
+Before confirming, the summary shows the source order, which branches will change, and the full path of each folder selected for removal. If the preview is blocked, fix the reported issue and click **Refresh preview**.
+
 For a merge, the preview identifies ignored files in the target checkout that incoming changes would overwrite. RevWeave checks again before merging. Move the reported local file aside before retrying.
 
 ## Target host & temporary worktrees
@@ -31,6 +34,7 @@ For a merge, the preview identifies ignored files in the target checkout that in
 ## Conflicts, Orca dispatch, and Git verification
 
 - The queue pauses at the first conflict while preserving earlier completed items.
+- Click a conflicted filename to open it in the checkout where Git paused. An unmerged file opens in the three-way resolver. A file with leftover conflict markers opens in the working-file viewer. After editing and staging, reopen the queue and click **Recheck** to inspect Git's current state.
 - **Squash merge conflicts** have no `MERGE_HEAD`; RevWeave captures the conflict baseline, restores only squash-owned paths plus `SQUASH_MSG` cleanup on Skip/Abort so post-conflict staged or working-tree user files are preserved (refusing destructive abort if owned files were edited or cannot be verified), and guides continuation from the queue panel.
 - **Merge and Rebase conflicts** (Squash unchecked) run `git merge --abort` / `git rebase --abort` on Skip/Abort only after the same proof: when the restore would turn a directory back into a file, or write through a path a file now occupies, everything in the way (including Git-ignored and untracked files, and empty directories) must be tracked by Git. Otherwise RevWeave does not run the abort: the index, working files, conflict state and your data stay as they are, and the item is marked **Failed** with the blocking path instead of **Skipped**.
 - **Resolve with AI** (讓 AI 解決衝突) uses the same Orca agent preference as commit message generation. It selects the default agent installed for that local conflict worktree, falling back to the first installed agent. The agent receives the conflict paths and instructions to resolve and stage them. The queue checks the agent’s progress while open. Review the resulting Git changes and choose **Continue** when ready. If the Git operation or conflict files changed since the last inspection, recheck the worktree before dispatching.
