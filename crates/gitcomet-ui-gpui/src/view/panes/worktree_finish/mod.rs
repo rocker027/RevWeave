@@ -22,6 +22,7 @@ pub(in crate::view) struct WorktreeFinishView {
     pub(super) theme: AppTheme,
     pub(in crate::view) route: Option<(RepoId, WorktreePopoverKind)>,
     pub(in crate::view) worktree_finish_setup: Option<setup::SetupDraft>,
+    inspection: Option<overlap::Inspection>,
     pub(in crate::view) branch_status: Option<branch_status::BranchStatusDraft>,
     worktree_finish_squash_input: Entity<components::TextInput>,
     pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
@@ -89,7 +90,7 @@ impl WorktreeFinishView {
                     if this
                         .worktree_finish_setup
                         .as_ref()
-                        .is_some_and(|draft| Some(draft.repo_id) != this.state.active_repo)
+                        .is_some_and(|draft| !draft.belongs_to(&this.state))
                     {
                         this.worktree_finish_setup = None;
                         this.selected_path = None;
@@ -129,6 +130,7 @@ impl WorktreeFinishView {
             theme,
             route: None,
             worktree_finish_setup: None,
+            inspection: None,
             branch_status: None,
             worktree_finish_squash_input: squash_input,
             worktree_finish_target_filter_input: filter_input,
@@ -226,6 +228,7 @@ impl WorktreeFinishView {
     fn show(&mut self, repo_id: RepoId, kind: WorktreePopoverKind, cx: &mut gpui::Context<Self>) {
         self.route = Some((repo_id, kind.clone()));
         self.worktree_finish_setup = None;
+        self.inspection = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();
@@ -256,6 +259,7 @@ impl WorktreeFinishView {
     ) {
         self.route = Some((repo_id, WorktreePopoverKind::FinishQueue { run_id }));
         self.worktree_finish_setup = None;
+        self.inspection = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();
@@ -263,11 +267,20 @@ impl WorktreeFinishView {
         cx.notify();
     }
 
+    pub(in crate::view) fn back(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.inspection.take().is_some() {
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
+    }
+
     pub(in crate::view) fn close(&mut self, cx: &mut gpui::Context<Self>) {
         if self.route.take().is_none() {
             return;
         }
         self.worktree_finish_setup = None;
+        self.inspection = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();
@@ -286,7 +299,21 @@ impl WorktreeFinishView {
 impl Render for WorktreeFinishView {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let panel = match self.route.as_ref() {
-            Some((id, WorktreePopoverKind::FinishSetup { .. })) => setup::panel(self, *id, cx),
+            Some((id, WorktreePopoverKind::FinishSetup { .. })) => {
+                let id = *id;
+                if self
+                    .inspection
+                    .as_ref()
+                    .is_some_and(|inspection| !inspection.current(self))
+                {
+                    self.inspection = None;
+                }
+                if let Some(inspection) = self.inspection.as_ref() {
+                    inspection.panel(self.theme, cx)
+                } else {
+                    setup::panel(self, id, cx)
+                }
+            }
             Some((id, WorktreePopoverKind::BranchStatus)) => branch_status::panel(self, *id, cx),
             Some((id, WorktreePopoverKind::FinishQueue { run_id })) => {
                 queue::panel(self, *id, *run_id, cx)
@@ -299,6 +326,15 @@ impl Render for WorktreeFinishView {
             .key_context("WorktreeFinish")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.inspection.is_some() {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers == gpui::Modifiers::default()
+                    {
+                        this.back(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if setup::handle_source_key(this, event, window, cx)
                     || keyboard::navigate(this, event, window, cx)
                 {

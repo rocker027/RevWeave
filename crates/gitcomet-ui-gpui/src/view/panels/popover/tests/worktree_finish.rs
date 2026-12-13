@@ -1609,7 +1609,7 @@ fn batch_finish_preserves_preselected_execution_order(cx: &mut gpui::TestAppCont
 fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpui::TestAppContext) {
     let repo_id = RepoId(1);
     let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
-    let (view, cx) = open_view(cx, state);
+    let (view, cx) = open_view(cx, state.clone());
     let setup = |preselected| {
         PopoverKind::worktree(
             repo_id,
@@ -1633,7 +1633,7 @@ fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpu
     second.locked_head = Some(CommitId("3".repeat(40).into()));
     run.sources.push(second);
     let show = |run: &WorktreeFinishRun, cx: &mut gpui::VisualTestContext| {
-        let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+        let mut state = state.clone();
         Arc::make_mut(&mut state)
             .worktree_finish_runs
             .push(run.clone());
@@ -1668,23 +1668,21 @@ fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpu
     click_control(cx, "finish_shared_path_0");
     assert!(cx.debug_bounds("finish_shared_source_0").is_some());
     assert!(cx.debug_bounds("finish_shared_source_1").is_some());
-    click_control(cx, "finish_compare_0_1");
-    cx.update(|_, app| {
-        assert!(
-            view.read(app)
-                .main_pane
-                .read(app)
-                .worktree_finish
-                .read(app)
-                .route
-                .is_none()
-        )
-    });
-    open_popover(&view, cx, setup(vec![]));
+    click_control(cx, "finish_shared_side_0_1");
+    assert!(cx.debug_bounds("finish_compare_1_0").is_some());
+    assert!(cx.debug_bounds("finish_compare_0_1").is_none());
+    // The synthetic view has no registered repository to verify. Full
+    // navigation and return are exercised against real worktrees in batch.rs.
+    click_control(cx, "finish_compare_1_0");
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds("finish_shared_stale").is_some());
+    click_control(cx, "finish_shared_back");
     cx.update(|_, app| {
         let finish = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        assert!(finish.route.is_some());
         let draft = finish.worktree_finish_setup.as_ref().unwrap();
         assert_eq!(draft.selected_requests().len(), 2);
-        assert!(!draft.matches_run(&run));
+        assert!(draft.matches_run(&run));
     });
 }

@@ -1253,6 +1253,16 @@ impl GitRepository for GixRepo {
         self.squash_commits_with_output_impl(oldest, expected_head, message)
     }
 
+    fn review_file_at_commit(
+        &self,
+        commit: &CommitId,
+        path: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(gitcomet_core::domain::FileMode, String)>> {
+        let _operation = self.operation_lease()?;
+        self.review_file_at_commit_impl(commit, path, cancellation)
+    }
+
     fn review_blob_text(
         &self,
         id: &str,

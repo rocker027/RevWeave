@@ -2833,7 +2833,7 @@ impl GitCometView {
                     .read(cx)
                     .worktree_finish
                     .clone()
-                    .update(cx, |view, cx| view.close(cx));
+                    .update(cx, |view, cx| view.back(cx));
             }
             return;
         }

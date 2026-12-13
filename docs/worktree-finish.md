@@ -25,7 +25,17 @@ With focus in the worktree list, type `/` to search. Use `↓` from the search f
 3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
 4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
 
-When several sources in a **Merge** preview change the same path, expand **Paths changed by multiple sources**. Choose a path to see the source branches and compare their previewed commits directly. The comparison covers the two tips. Identical paths can still merge cleanly. Reopen Finish from the toolbar to return to the setup and refresh the preview before confirming.
+When several sources in a **Merge** preview change the same path, expand
+**Paths changed by multiple sources**. Choose a path, then pick a **Left**
+and **Right** source. Selecting the opposite side swaps them. This leaves the
+merge order unchanged.
+
+**Compare file** reads that literal path at both pinned commits. It shows
+UTF-8 text files up to 2 MiB per side and reports identical or missing
+files separately. **Full comparison** opens the usual comparison of both
+tips. **Back to Finish** returns to the original order and refreshes the
+preview after a full comparison. If a checkout or target has moved, refresh
+the preview first. Sharing a path alone does not predict a conflict.
 
 ## Previewing a sync
 

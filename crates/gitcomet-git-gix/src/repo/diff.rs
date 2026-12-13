@@ -33,6 +33,50 @@ const MAX_IMAGE_DIFF_SIDE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_DIFF_SIDE_BYTES: u64 = 1024;
 
 impl GixRepo {
+    pub(super) fn review_file_at_commit_impl(
+        &self,
+        commit: &gitcomet_core::domain::CommitId,
+        path: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(gitcomet_core::domain::FileMode, String)>> {
+        use gitcomet_core::domain::FileMode;
+        use gix::object::tree::EntryKind;
+        cancellation.check_cancelled()?;
+        let invalid = || {
+            Error::new(ErrorKind::Unsupported(
+                "cannot read the pinned file snapshot",
+            ))
+        };
+        if path.as_os_str().is_empty()
+            || path.as_os_str().as_encoded_bytes().contains(&0)
+            || !path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(invalid());
+        }
+        let mut repo = self.repo();
+        repo.objects.ignore_replacements = true;
+        let id = gix::ObjectId::from_hex(commit.as_ref().as_bytes())
+            .ok()
+            .filter(|id| id.kind() == repo.object_hash() && !id.is_null())
+            .ok_or_else(invalid)?;
+        let commit = repo.find_commit(id).map_err(|_| invalid())?;
+        let tree = commit.tree().map_err(|_| invalid())?;
+        let Some(entry) = tree.lookup_entry_by_path(path).map_err(|_| invalid())? else {
+            return Ok(None);
+        };
+        let mode = match entry.mode().kind() {
+            EntryKind::Blob => FileMode::Regular,
+            EntryKind::BlobExecutable => FileMode::Executable,
+            _ => return Err(invalid()),
+        };
+        let text = self
+            .review_blob_text_impl(&entry.object_id().to_string(), cancellation)?
+            .ok_or_else(invalid)?;
+        Ok(Some((mode, text)))
+    }
+
     pub(super) fn review_blob_text_impl(
         &self,
         id: &str,

@@ -1300,6 +1300,19 @@ pub trait GitRepository: Send + Sync {
         Ok(result)
     }
 
+    /// Read a literal path at a pinned commit. Missing files are distinct
+    /// from unreadable, binary or non-regular tree entries.
+    fn review_file_at_commit(
+        &self,
+        _commit: &CommitId,
+        _path: &Path,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<(crate::domain::FileMode, String)>> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "file snapshot unavailable",
+        )))
+    }
+
     /// Read bounded UTF-8 text for an exact reviewed blob, without evaluating
     /// revision expressions, attributes, pathspecs or working tree filters.
     fn review_blob_text(

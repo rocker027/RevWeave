@@ -5,6 +5,10 @@ use crate::view::*;
 use gitcomet_state::model::{FinishMode, RunPhase, WorktreeFinishRun};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::path::PathBuf;
+mod inspection;
+pub(super) use inspection::Inspection;
+use inspection::Selection;
 
 fn shared_paths(run: &WorktreeFinishRun) -> BTreeMap<&Path, Vec<usize>> {
     let mut paths = BTreeMap::<&Path, Vec<usize>>::new();
@@ -65,14 +69,21 @@ pub(super) fn section(
     if !draft.show_shared {
         return Some(section);
     }
-    section = section.child(div().text_size(theme.ui_text(12.0)).text_color(theme.colors.foreground.secondary)
-        .child(language.text("Shared paths may merge cleanly. Compare source tips, then reopen Finish to return.","共同改檔不一定衝突。比較分支後可從「收尾」返回。")));
+    section = section.child(
+        div()
+            .text_size(theme.ui_text(12.0))
+            .text_color(theme.colors.foreground.secondary)
+            .child(language.text(
+                "Shared paths may merge cleanly. Pick the two source tips to inspect.",
+                "共同改檔不一定衝突。請選擇要比較的左右兩個來源。",
+            )),
+    );
     let mut list = div()
         .id("finish_shared_paths")
         .flex()
         .flex_col()
         .gap_1()
-        .max_h(ui_scale::scaler(ui_scale::UiScale::current(cx))(180.))
+        .max_h(ui_scale::scaler(ui_scale::UiScale::current(cx))(246.))
         .overflow_y_scroll();
     for (i, (path, owners)) in paths.into_iter().enumerate() {
         let selected = draft.shared_path.as_deref() == Some(path);
@@ -97,6 +108,7 @@ pub(super) fn section(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(draft) = this.worktree_finish_setup.as_mut() {
                         draft.shared_path = (!selected).then(|| key.clone());
+                        draft.shared_pair = None;
                         cx.notify();
                     }
                 }))
@@ -105,77 +117,118 @@ pub(super) fn section(
         if !selected {
             continue;
         }
+        let pair = chosen_pair(draft, &owners);
+        let Some(selection) = Selection::capture(run, draft, path, pair) else {
+            continue;
+        };
+        let [left, right] = pair;
+        let controls = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap_1()
+            .child(compare_button(
+                "finish_shared_file".to_string(),
+                language.text("Compare file", "比較此檔"),
+                selection.clone(),
+                false,
+                theme,
+                cx,
+            ))
+            .child(compare_button(
+                format!("finish_compare_{left}_{right}"),
+                language.text("Full comparison", "完整比較"),
+                selection.clone(),
+                true,
+                theme,
+                cx,
+            ));
+        list = list.child(controls);
         for &index in &owners {
-            list = list.child(
-                div()
-                    .flex_none()
-                    .text_size(theme.ui_text(12.))
-                    .child(run.sources[index].branch.clone())
-                    .debug_selector(move || format!("finish_shared_source_{index}")),
-            );
-        }
-        for (offset, &left) in owners.iter().enumerate() {
-            for &right in &owners[offset + 1..] {
-                let (a, b) = (&run.sources[left], &run.sources[right]);
-                let run_id = run.id;
-                let id = format!("finish_compare_{left}_{right}");
-                list = list.child(
-                    components::Button::new(
-                        id.clone(),
-                        format!(
-                            "{} {} → {}",
-                            language.text("Compare", "比較"),
-                            a.branch,
-                            b.branch
-                        ),
-                    )
-                    .style(components::ButtonStyle::Outlined)
-                    .on_click(theme, cx, move |this, _, window, cx| {
-                        let Some(draft) = this.worktree_finish_setup.as_ref() else {
-                            return;
-                        };
-                        let Some(current) = this.state.worktree_finish_runs.iter().find(|r| {
-                            r.id == run_id
-                                && draft.matches_run(r)
-                                && matches!(r.phase, RunPhase::AwaitingConfirm { .. })
-                        }) else {
-                            return;
-                        };
-                        let (a, b) = (&current.sources[left], &current.sources[right]);
-                        let (Some(from), Some(to)) = (a.locked_head.clone(), b.locked_head.clone())
-                        else {
-                            return;
-                        };
-                        let repo_id = current.origin_repo_id;
-                        let message = Msg::CompareWithOptions {
-                            repo_id,
-                            from,
-                            to: Some(to),
-                            options: gitcomet_core::services::ComparisonOptions::direct(),
-                            from_label: a.branch.clone(),
-                            to_label: b.branch.clone(),
-                        };
-                        let Some(root) = this.root_view.upgrade() else {
-                            return;
-                        };
-                        this.route = None;
-                        this.focus_return = None;
-                        cx.emit(VisibilityChanged);
-                        cx.notify();
-                        window.defer(cx, move |window, cx| {
-                            root.update(cx, |root, cx| {
-                                if root.state.active_repo == Some(repo_id) {
-                                    root.leave_worktree_page(window, cx);
-                                    root.review_local_changes(repo_id, window, cx);
-                                    root.store.dispatch(message);
+            let mut row = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .debug_selector(move || format!("finish_shared_source_{index}"));
+            for (side, label) in [language.text("Left", "左"), language.text("Right", "右")]
+                .into_iter()
+                .enumerate()
+            {
+                let id = format!("finish_shared_side_{side}_{index}");
+                let previous = selection.clone();
+                row = row.child(
+                    components::Button::new(id.clone(), label)
+                        .style(components::ButtonStyle::Subtle)
+                        .selected(pair[side] == index)
+                        .on_click(theme, cx, move |this, _, _, cx| {
+                            if previous.current(this)
+                                && let Some(draft) = this.worktree_finish_setup.as_mut()
+                            {
+                                let mut next = pair;
+                                if pair[1 - side] == index {
+                                    next.swap(0, 1);
+                                } else {
+                                    next[side] = index;
                                 }
-                            })
-                        });
-                    })
-                    .debug_selector(move || id.clone()),
+                                draft.shared_pair = Some(next);
+                                cx.notify();
+                            }
+                        })
+                        .debug_selector(move || id.clone()),
                 );
             }
+            let source = &run.sources[index];
+            let text = format!(
+                "{}  {}",
+                source.branch,
+                source.locked_head.as_ref().expect("pinned").short()
+            );
+            list = list.child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.ui_text(12.))
+                        .id(("finish_shared_name", index))
+                        .child(text.clone())
+                        .gitcomet_tooltip(theme, text.into()),
+                ),
+            );
         }
     }
     Some(section.child(list))
+}
+
+fn chosen_pair(draft: &SetupDraft, owners: &[usize]) -> [usize; 2] {
+    draft
+        .shared_pair
+        .filter(|[a, b]| a != b && owners.contains(a) && owners.contains(b))
+        .unwrap_or([owners[0], owners[1]])
+}
+
+fn compare_button(
+    id: String,
+    label: impl Into<SharedString>,
+    selection: Selection,
+    full: bool,
+    theme: AppTheme,
+    cx: &mut gpui::Context<WorktreeFinishView>,
+) -> AnyElement {
+    components::Button::new(id.clone(), label)
+        .style(if full {
+            components::ButtonStyle::Outlined
+        } else {
+            components::ButtonStyle::Filled
+        })
+        .on_click(theme, cx, move |this, _, window, cx| {
+            if selection.current(this) {
+                // The clicked control unmounts as soon as the preview opens.
+                window.focus(&this.focus, cx);
+                inspection::open(this, selection.clone(), full, cx);
+            }
+        })
+        .debug_selector(move || id.clone())
+        .into_any_element()
 }

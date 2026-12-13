@@ -33,6 +33,8 @@ enum PreviewRequest {
 
 #[derive(Clone, Debug)]
 pub(in crate::view) struct SetupDraft {
+    pub(in crate::view) lifetime: u64,
+    pub(super) shared_pair: Option<[usize; 2]>,
     pub(in crate::view) repo_id: RepoId,
     pub(in crate::view) target_branch: String,
     pub(in crate::view) batch_mode: bool,
@@ -49,6 +51,14 @@ pub(in crate::view) struct SetupDraft {
 }
 
 impl SetupDraft {
+    pub(in crate::view) fn belongs_to(&self, state: &AppState) -> bool {
+        Some(self.repo_id) == state.active_repo
+            && state
+                .repos
+                .iter()
+                .any(|r| r.id == self.repo_id && r.lifetime() == self.lifetime)
+    }
+
     pub(super) fn refresh_after_comparison(&mut self) {
         self.preview_request = PreviewRequest::Idle;
         self.editing_squash_row = None;
@@ -103,7 +113,10 @@ impl SetupDraft {
         hasher.finish()
     }
 
-    fn matching_preview<'a>(&self, state: &'a AppState) -> Option<&'a WorktreeFinishRun> {
+    pub(super) fn matching_preview<'a>(
+        &self,
+        state: &'a AppState,
+    ) -> Option<&'a WorktreeFinishRun> {
         state
             .worktree_finish_runs
             .iter()
@@ -271,6 +284,8 @@ pub(in crate::view) fn prepare_setup_draft(
     }
     let single = rows.iter().filter(|row| row.selected).count() == 1;
     let draft = SetupDraft {
+        lifetime: repo.lifetime(),
+        shared_pair: None,
         repo_id,
         batch_mode: !single,
         expanded_changes: Vec::new(),
@@ -453,6 +468,7 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     if sources.is_empty() || draft.target_branch.is_empty() {
         draft.show_shared = false;
         draft.shared_path = None;
+        draft.shared_pair = None;
         draft.expanded_conflict_paths.clear();
         draft.preview_request = PreviewRequest::Idle;
         return;
@@ -463,6 +479,7 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     }
     draft.show_shared = false;
     draft.shared_path = None;
+    draft.shared_pair = None;
     draft.expanded_conflict_paths.clear();
     if this.state.has_active_worktree_finish_run(draft.repo_id) {
         draft.preview_request = PreviewRequest::WaitingForFinish;

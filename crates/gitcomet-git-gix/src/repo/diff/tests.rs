@@ -771,6 +771,50 @@ fn unmerged_staged_side_prefers_stage_two_without_reading_stage_three() {
 }
 
 #[test]
+fn review_file_at_commit_uses_a_literal_pinned_path_and_distinguishes_deletion() {
+    use crate::test_support::git_stdout;
+    use gitcomet_core::domain::{CommitId, FileMode};
+    use gitcomet_core::services::GitRepository;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    init_test_repo(root);
+    let name = if cfg!(unix) {
+        ":(glob)*\nfile"
+    } else {
+        "--file name"
+    };
+    std::fs::write(root.join(name), "base\n").unwrap();
+    std::fs::write(root.join("binary"), b"\x00\x01").unwrap();
+    git_success(root, &["add", "."]);
+    git_success(root, &["commit", "-m", "initial"]);
+    let head = || CommitId(git_stdout(root, &["rev-parse", "HEAD"]).trim().into());
+    let initial = head();
+    std::fs::remove_file(root.join(name)).unwrap();
+    git_success(root, &["commit", "-a", "-m", "delete"]);
+    let repo = open_repo(root);
+    let cancel = CancellationToken::new();
+    let read = |commit: &CommitId, path: &str| {
+        repo.review_file_at_commit(commit, Path::new(path), &cancel)
+    };
+    assert_eq!(
+        read(&initial, name).unwrap(),
+        Some((FileMode::Regular, "base\n".into()))
+    );
+    assert!(read(&head(), name).unwrap().is_none());
+    assert!(read(&initial, "binary").is_err());
+    assert!(read(&CommitId("HEAD".into()), name).is_err());
+    for invalid in ["../outside", "/binary", "a/../binary", "x\0y", ""] {
+        assert!(read(&initial, invalid).is_err(), "{invalid:?}");
+    }
+    cancel.cancel();
+    assert!(matches!(
+        read(&initial, name).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    ));
+    assert!(git_stdout(root, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
 fn review_blob_text_accepts_only_exact_local_text_blobs() {
     use crate::test_support::git_stdout;
     use gitcomet_core::services::GitRepository;

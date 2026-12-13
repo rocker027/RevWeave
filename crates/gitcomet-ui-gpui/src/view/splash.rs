@@ -678,6 +678,63 @@ impl GitCometView {
             .into_any_element()
     }
 
+    fn with_finish_return(&self, content: AnyElement, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let Some(repo) = self.active_repo() else {
+            return content;
+        };
+        let finish = self.main_pane.read(cx).worktree_finish.read(cx);
+        if finish.route.is_some()
+            || self.main_slot() != repository_views::MainSlot::History
+            || !finish
+                .worktree_finish_setup
+                .as_ref()
+                .is_some_and(|draft| draft.repo_id == repo.id && draft.lifetime == repo.lifetime())
+        {
+            return content;
+        }
+        let (id, lifetime) = (repo.id, repo.lifetime());
+        let back = components::Button::new(
+            "finish_comparison_return",
+            Language::current(cx).text("‹ Back to Finish", "‹ 返回收尾"),
+        )
+        .on_click(self.theme, cx, move |this, _, window, cx| {
+            if this
+                .active_repo()
+                .is_some_and(|r| r.id == id && r.lifetime() == lifetime)
+                && this
+                    .main_pane
+                    .read(cx)
+                    .worktree_finish
+                    .read(cx)
+                    .worktree_finish_setup
+                    .as_ref()
+                    .is_some_and(|draft| draft.repo_id == id && draft.lifetime == lifetime)
+            {
+                this.open_popover_centered(
+                    PopoverKind::worktree(
+                        id,
+                        WorktreePopoverKind::FinishSetup {
+                            preselected: Vec::new(),
+                            target: None,
+                            mode: None,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .debug_selector(|| "finish_comparison_return".into());
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_none().p_1().child(back))
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
     pub(super) fn finish_workspace_is_open(&self, cx: &App) -> bool {
         self.main_pane
             .read(cx)
@@ -837,6 +894,7 @@ impl GitCometView {
                     let main_content = self.repository_main_content();
                     let main_content = self.with_review_preview(main_content, cx);
                     let main_content = self.with_review_notes(main_content, cx);
+                    let main_content = self.with_finish_return(main_content, cx);
                     let details_tabs = (!worktree_page)
                         .then(|| self.details_tab_content(cx))
                         .flatten();
