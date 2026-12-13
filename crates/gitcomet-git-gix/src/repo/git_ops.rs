@@ -116,6 +116,29 @@ pub(super) fn head_tracking(
     })
 }
 
+// Inspect local commit headers once per distinct checkpoint. A missing parent
+// (for example in a shallow clone) cannot establish an unchanged snapshot.
+fn checkpoint_snapshot(
+    repo: &gix::Repository,
+    hex: &str,
+) -> Option<(Option<gitcomet_core::worktree_finish::TreeId>, bool)> {
+    let id = gix::ObjectId::from_hex(hex.as_bytes()).ok()?;
+    if id.kind() != repo.object_hash() {
+        return None;
+    }
+    let commit = repo.find_commit(id).ok()?;
+    let tree = commit.tree_id().ok()?.detach();
+    let mut parents = commit.parent_ids();
+    let unchanged = match (parents.next(), parents.next()) {
+        (Some(parent), None) => repo
+            .find_commit(parent.detach())
+            .ok()
+            .is_some_and(|p| p.tree_id().is_ok_and(|id| id.detach() == tree)),
+        _ => false,
+    };
+    Some((Some(tree.to_string().into()), unchanged))
+}
+
 impl GixRepo {
     pub(super) fn current_branch_impl(&self) -> Result<String> {
         if crate::refs::backend(&self.repo())? == crate::refs::RefBackend::Reftable {
@@ -341,7 +364,8 @@ impl GixRepo {
             return Ok(Vec::new());
         }
         let mut cmd = self.git_workdir_cmd();
-        cmd.args(["for-each-ref","--sort=refname","--sort=-committerdate",
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .args(["--no-replace-objects", "for-each-ref","--sort=refname","--sort=-committerdate",
             "--format=%(objecttype)%00%(objectname)%00%(refname)%00%(committerdate:unix)%00%(contents:subject)"])
             .arg(format!("--count={limit}")).arg("--").args(PREFIXES);
         let output = crate::util::run_git_capture_cancellable(
@@ -349,6 +373,9 @@ impl GixRepo {
             "git for-each-ref (agent checkpoints)",
             cancellation,
         )?;
+        let mut repo = self.repo();
+        repo.objects.ignore_replacements = true;
+        let mut snapshots = FxHashMap::default();
         let mut rows = Vec::new();
         for row in output.lines() {
             let mut fields = row.splitn(5, '\0');
@@ -371,7 +398,14 @@ impl GixRepo {
                 .parse::<u64>()
                 .ok()
                 .and_then(|s| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(s)));
+            cancellation.check_cancelled()?;
+            let (tree, unchanged_parent) = snapshots
+                .entry(id)
+                .or_insert_with(|| checkpoint_snapshot(&repo, id).unwrap_or_default())
+                .clone();
             rows.push(AgentCheckpoint {
+                tree,
+                unchanged_parent,
                 reference: name.to_owned(),
                 commit: CommitId(id.into()),
                 time,

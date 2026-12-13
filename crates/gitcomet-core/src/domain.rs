@@ -2318,6 +2318,10 @@ pub struct StashEntry {
 /// Use the immutable commit id for actions. The reference is display data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentCheckpoint {
+    /// Unknown trees stay visible as separate entries.
+    pub tree: Option<crate::worktree_finish::TreeId>,
+    /// True only for an exact tree match with a single readable parent.
+    pub unchanged_parent: bool,
     pub reference: String,
     pub commit: CommitId,
     pub time: Option<SystemTime>,

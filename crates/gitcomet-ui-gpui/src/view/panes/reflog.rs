@@ -1285,6 +1285,8 @@ mod view_tests {
                 panel.checkpoints.seed(
                     pane.state.repos[0].lifetime(),
                     vec![gitcomet_core::domain::AgentCheckpoint {
+                        tree: None,
+                        unchanged_parent: false,
                         reference: "refs/orca/checkpoints/demo/long-workspace-name/R2".into(),
                         commit: CommitId("f".repeat(40).into()),
                         subject: "R2 ｜ 再調整運費並補測試".into(),
@@ -1314,10 +1316,73 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn agent_checkpoints_expand_and_keep_the_original_base_after_filtering(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pane, id, cx) = open_pane(cx, reflog_entries(1));
+        let entries = (0..4)
+            .map(|ix| gitcomet_core::domain::AgentCheckpoint {
+                reference: format!("refs/claude/{ix}"),
+                commit: CommitId(format!("{ix:040}").into()),
+                subject: format!("snapshot {ix}"),
+                tree: (ix != 3).then(|| {
+                    if ix == 1 {
+                        "other".into()
+                    } else {
+                        "shared".into()
+                    }
+                }),
+                unchanged_parent: ix == 2,
+                time: None,
+            })
+            .collect();
+        cx.update(|_, app| {
+            pane.update(app, |pane, cx| {
+                let panel = pane.panels.get_mut(&id).unwrap();
+                panel.page = Page::Checkpoints;
+                panel
+                    .checkpoints
+                    .seed(pane.state.repos[0].lifetime(), entries);
+                cx.notify();
+            });
+        });
+        crate::test_support::refresh_and_draw(cx);
+        let click = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let at = cx
+                .debug_bounds(key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            cx.simulate_click(at.center(), gpui::Modifiers::default());
+            crate::test_support::refresh_and_draw(cx);
+        };
+        click(cx, "checkpoint_group");
+        assert!(cx.debug_bounds("checkpoint_row_2").is_none());
+        assert!(cx.debug_bounds("checkpoint_row_3").is_some());
+        click(cx, "checkpoint_members_0");
+        assert!(cx.debug_bounds("checkpoint_pin").is_none());
+        click(cx, "checkpoint_row_2");
+        click(cx, "checkpoint_pin");
+        click(cx, "checkpoint_hide");
+        assert!(cx.debug_bounds("checkpoint_row_2").is_none());
+        assert!(cx.debug_bounds("checkpoint_members_0").is_none());
+        assert!(cx.debug_bounds("checkpoint_rescue").is_none());
+        click(cx, "checkpoint_row_0");
+        assert!(cx.debug_bounds("checkpoint_compare").is_some());
+        assert!(cx.debug_bounds("checkpoint_rescue").is_some());
+        click(cx, "checkpoint_hide");
+        click(cx, "checkpoint_row_2");
+        assert!(cx.debug_bounds("checkpoint_compare").is_none());
+        click(cx, "checkpoint_members_0");
+        assert!(cx.debug_bounds("checkpoint_row_2").is_none());
+        assert!(cx.debug_bounds("checkpoint_pin").is_none());
+    }
+
+    #[gpui::test]
     fn agent_checkpoints_select_pin_compare_and_rescue(cx: &mut gpui::TestAppContext) {
         let (pane, id, cx) = open_pane(cx, reflog_entries(3));
         let entries = (1..=2)
             .map(|i| gitcomet_core::domain::AgentCheckpoint {
+                tree: None,
+                unchanged_parent: false,
                 reference: format!("refs/claude/{i}"),
                 commit: CommitId(format!("{i:040}").into()),
                 subject: format!("work {i}"),
