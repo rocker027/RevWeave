@@ -418,7 +418,7 @@ fn run_script(
 }
 
 #[gpui::test]
-fn narrow_history_find_keeps_the_first_commit_clear_of_both_search_controls(
+fn history_find_keeps_the_first_commit_clear_of_both_search_controls_across_widths(
     cx: &mut gpui::TestAppContext,
 ) {
     let (view, _store, cx) = mount_find_fixture(cx, find_fixture_repo(find_fixture_commits()));
@@ -454,6 +454,17 @@ fn narrow_history_find_keeps_the_first_commit_clear_of_both_search_controls(
     draw_and_park(cx);
     let wide_top = cx.debug_bounds("history_row_0").unwrap().top();
     open_find_with_shortcut(cx, &view);
+    assert_clear(cx);
+    type_query(cx, "fix");
+    for width in [1430.0, 960.0, 1800.0] {
+        cx.simulate_resize(size(px(width), px(900.0)));
+        draw_and_park(cx);
+        assert_clear(cx);
+        assert_eq!(find_text(cx, &view), "fix");
+        assert_eq!(find_matches(cx, &view), [0, 2, 4]);
+    }
+    cx.simulate_keystrokes("escape");
+    draw_and_park(cx);
     assert_eq!(cx.debug_bounds("history_row_0").unwrap().top(), wide_top);
 }
 

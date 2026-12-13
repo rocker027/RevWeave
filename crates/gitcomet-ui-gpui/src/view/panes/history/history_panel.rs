@@ -389,8 +389,8 @@ impl HistoryView {
             )
             .child(
                 div()
-                    // Paint find last so its menus and floating panel stay on top.
-                    // In narrow panes its in-flow row goes above the list.
+                    // Reserve a row above the list for commit search. Paint it
+                    // last so its menus and the floating code search stay on top.
                     .relative()
                     .flex()
                     .flex_col_reverse()
