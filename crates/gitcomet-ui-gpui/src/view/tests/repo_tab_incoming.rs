@@ -122,9 +122,26 @@ fn repo_tab_incoming_takes_the_status_slot_without_narrowing_the_name(
     twin.open = Loadable::NotLoaded;
     state.repos.push(twin);
     store_for_assert.replace_snapshot_for_test(Arc::new(state.clone()));
-    publish(&view, state.clone(), cx);
     cx.simulate_resize(gpui::size(px(620.0), px(460.0)));
-    test_support::redraw(cx);
+    publish(&view, state.clone(), cx);
+    // The title bar shares its width with other controls. GPUI reports
+    // bounds even for the part of an overflowing tab clipped by the strip.
+    let viewport = cx.update(|_, app| test_support::repo_tab_strip_viewport(view.read(app), app));
+    let overflow = cx.debug_bounds("repo_tab_2").unwrap().right() - viewport.right();
+    if overflow > px(0.0) {
+        cx.simulate_mouse_move(viewport.center(), None, Default::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), -overflow)),
+            modifiers: Default::default(),
+            touch_phase: Default::default(),
+        });
+        // The scroll offset updates before the visual slide finishes.
+        pump_until(cx, "the incoming tab to slide fully into view", |cx| {
+            cx.debug_bounds("repo_tab_2")
+                .is_some_and(|tab| tab.right() <= viewport.right())
+        });
+    }
     let tab_before = cx.debug_bounds("repo_tab_2").unwrap();
     let badge_before = cx.debug_bounds("repo_tab_incoming_2").unwrap();
     let label_before = cx.debug_bounds("repo_tab_label_2").unwrap();
@@ -157,7 +174,34 @@ fn repo_tab_incoming_takes_the_status_slot_without_narrowing_the_name(
     assert_eq!(badge, badge_before, "hover must not move the count");
     assert!(badge.right() <= fade.left());
     assert!(close.right() <= tab_before.right());
+    assert!(
+        viewport.contains(&close.center()),
+        "close button {close:?} must be inside {viewport:?}"
+    );
     assert_eq!(label_before, cx.debug_bounds("repo_tab_label_2").unwrap());
+    // Move from the tab body onto the newly painted close control. A
+    // cancelled close must neither dismiss the tab nor activate its parent.
+    cx.simulate_mouse_move(close.center(), None, Default::default());
+    cx.simulate_mouse_down(close.center(), gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        tab_before.center(),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        tab_before.center(),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    store_for_assert
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    let cancelled = store_for_assert.snapshot();
+    assert_eq!(cancelled.active_repo, Some(RepoId(1)));
+    assert!(cancelled.repos.iter().any(|repo| repo.id == RepoId(2)));
+
+    cx.simulate_mouse_move(close.center(), None, Default::default());
     cx.simulate_mouse_down(
         close.center(),
         gpui::MouseButton::Left,
