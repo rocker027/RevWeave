@@ -681,8 +681,18 @@ fn whitespace_only_diff_search_query_recomputes_on_whitespace_mode_change(
     });
 }
 
+fn assert_diff_search_above_content(cx: &mut gpui::VisualTestContext) {
+    let search = cx.debug_bounds("diff_search_row").expect("search row");
+    let body = cx.debug_bounds("diff_body_container").expect("diff body");
+    assert!(search.size.height > px(0.0) && body.size.height > px(0.0));
+    assert!(
+        search.bottom() <= body.top(),
+        "diff search covers the first line: {search:?}, {body:?}"
+    );
+}
+
 #[gpui::test]
-fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::TestAppContext) {
+fn diff_search_keeps_the_header_fixed_and_the_first_line_visible(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {
         super::super::super::GitCometView::new(store, events, None, window, cx)
@@ -691,7 +701,7 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
     let repo_id = RepoId(70545);
     let commit_id = CommitId("1122334455667745".into());
     let workdir = std::env::temp_dir().join(format!(
-        "gitcomet_ui_test_{}_diff_search_overlay_layout",
+        "gitcomet_ui_test_{}_diff_search_row_layout",
         std::process::id()
     ));
     let path = std::path::PathBuf::from("src/lib.rs");
@@ -726,8 +736,8 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
     draw_and_drain_test_window(cx);
 
     assert!(
-        cx.debug_bounds("diff_search_overlay").is_none(),
-        "expected diff search overlay to be absent before search opens"
+        cx.debug_bounds("diff_search_row").is_none(),
+        "expected diff search row to be absent before search opens"
     );
     let close_before = cx
         .debug_bounds("diff_close")
@@ -742,16 +752,10 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
     let close_after = cx
         .debug_bounds("diff_close")
         .expect("expected diff close button after search opens");
-    let content_after = cx
-        .debug_bounds("diff_body_container")
-        .expect("expected diff body after search opens");
-    assert!(
-        cx.debug_bounds("diff_search_overlay").is_some(),
-        "expected diff search overlay after secondary-f"
-    );
-    let overlay_empty_query = cx
-        .debug_bounds("diff_search_overlay")
-        .expect("expected diff search overlay bounds after secondary-f");
+    assert_diff_search_above_content(cx);
+    let row_empty_query = cx
+        .debug_bounds("diff_search_row")
+        .expect("expected diff search row bounds after secondary-f");
     let input_slot_empty_query = cx
         .debug_bounds("diff_search_input_slot")
         .expect("expected diff search input slot bounds after secondary-f");
@@ -762,11 +766,7 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
         close_after, close_before,
         "expected diff close button bounds to remain stable when search opens"
     );
-    assert_eq!(
-        content_after.top(),
-        content_before.top(),
-        "expected diff content top to remain stable when search opens"
-    );
+    assert!(row_empty_query.top() >= content_before.top());
 
     cx.update(|window, app| {
         view.update(app, |this, cx| {
@@ -781,9 +781,9 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
     draw_and_drain_test_window(cx);
     wait_for_diff_search_debounce(cx);
 
-    let overlay_with_matches = cx
-        .debug_bounds("diff_search_overlay")
-        .expect("expected diff search overlay bounds after entering a query");
+    let row_with_matches = cx
+        .debug_bounds("diff_search_row")
+        .expect("expected diff search row bounds after entering a query");
     let input_slot_with_matches = cx
         .debug_bounds("diff_search_input_slot")
         .expect("expected diff search input slot bounds after entering a query");
@@ -799,8 +799,8 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
         );
     });
     assert_eq!(
-        overlay_with_matches.size.width, overlay_empty_query.size.width,
-        "expected diff search overlay width to stay stable when the status text changes"
+        row_with_matches.size.width, row_empty_query.size.width,
+        "expected diff search row width to stay stable when the status text changes"
     );
     assert_eq!(
         input_slot_with_matches.origin.x, input_slot_empty_query.origin.x,
@@ -814,25 +814,40 @@ fn diff_search_overlay_does_not_reflow_action_bar_or_content(cx: &mut gpui::Test
         match_label_with_matches.size.width, match_label_empty_query.size.width,
         "expected diff search status label width to stay stable when the status text changes"
     );
+    assert_diff_search_above_content(cx);
 
     cx.simulate_keystrokes("escape");
     draw_and_drain_test_window(cx);
     assert!(
-        cx.debug_bounds("diff_search_overlay").is_none(),
-        "expected Escape to remove diff search overlay"
+        cx.debug_bounds("diff_search_row").is_none(),
+        "expected Escape to remove diff search row"
     );
+    assert_eq!(cx.debug_bounds("diff_body_container"), Some(content_before));
 
     cx.simulate_keystrokes("secondary-f");
     draw_and_drain_test_window(cx);
+    for width in [960.0, 1430.0, 1600.0] {
+        cx.simulate_resize(gpui::size(px(width), px(640.0)));
+        draw_and_drain_test_window(cx);
+        assert_diff_search_above_content(cx);
+    }
+    // The sidebar can stay narrower after resizing. Closing search should
+    // restore the original vertical space at the current pane width.
+    let resized = cx.debug_bounds("diff_body_container").unwrap();
     let search_close_bounds = cx
         .debug_bounds("diff_search_close")
         .expect("expected diff search close button after reopening search");
     cx.simulate_click(search_close_bounds.center(), Modifiers::default());
     draw_and_drain_test_window(cx);
     assert!(
-        cx.debug_bounds("diff_search_overlay").is_none(),
-        "expected search close button to remove diff search overlay"
+        cx.debug_bounds("diff_search_row").is_none(),
+        "expected search close button to remove diff search row"
     );
+    let restored = cx.debug_bounds("diff_body_container").unwrap();
+    assert_eq!(restored.top(), content_before.top());
+    assert_eq!(restored.bottom(), content_before.bottom());
+    assert_eq!(restored.left(), resized.left());
+    assert_eq!(restored.right(), resized.right());
 }
 
 /// Opens diff search (`secondary-f`) over a two-hunk working tree diff.
@@ -879,8 +894,8 @@ fn open_diff_search_on_two_hunk_diff(
     cx.simulate_keystrokes("secondary-f");
     draw_and_drain_test_window(cx);
     assert!(
-        cx.debug_bounds("diff_search_overlay").is_some(),
-        "expected diff search overlay after secondary-f"
+        cx.debug_bounds("diff_search_row").is_some(),
+        "expected diff search row after secondary-f"
     );
 }
 
@@ -1055,7 +1070,7 @@ fn diff_search_shift_enter_inserts_a_newline(cx: &mut gpui::TestAppContext) {
     });
     assert_eq!(text, "new\nx", "expected Shift+Enter to insert a newline");
     assert!(
-        cx.debug_bounds("diff_search_overlay").is_some(),
+        cx.debug_bounds("diff_search_row").is_some(),
         "expected diff search to stay open"
     );
 }
@@ -1092,11 +1107,7 @@ fn diff_search_input_slot_grows_for_multiline_query(cx: &mut gpui::TestAppContex
     let control_row = cx
         .debug_bounds("diff_search_close")
         .expect("expected the close button");
-    eprintln!(
-        "DBG slot={single_line:?} close={control_row:?} overlay={:?} icon={:?}",
-        cx.debug_bounds("diff_search_overlay"),
-        cx.debug_bounds("diff_search_icon")
-    );
+    assert_diff_search_above_content(cx);
     assert!(
         single_line.size.height <= control_row.size.height,
         "expected a one-line slot no taller than the control row; got {single_line:?}"
@@ -1117,6 +1128,7 @@ fn diff_search_input_slot_grows_for_multiline_query(cx: &mut gpui::TestAppContex
     let multiline = cx
         .debug_bounds("diff_search_input_slot")
         .expect("expected diff search input slot for a multiline query");
+    assert_diff_search_above_content(cx);
     assert_eq!(
         multiline.size.width, single_line.size.width,
         "expected multiline diff search to preserve the input slot width"
@@ -1172,6 +1184,7 @@ fn diff_search_input_slot_caps_tall_multiline_query(cx: &mut gpui::TestAppContex
     let tall_slot = cx
         .debug_bounds("diff_search_input_slot")
         .expect("expected diff search input slot for a tall multiline query");
+    assert_diff_search_above_content(cx);
     let max_height = px(super::super::super::COMMIT_MESSAGE_INPUT_MAX_HEIGHT_PX);
     assert!(
         tall_slot.size.height <= max_height + px(1.0),
