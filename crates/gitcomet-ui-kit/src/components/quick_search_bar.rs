@@ -40,8 +40,7 @@ type OptionsCallback<V> = Rc<dyn Fn(&mut V, SearchToggles, &mut Window, &mut Con
 /// What the bar's match label reports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QuickSearchStatus {
-    /// The query is empty; the in-row label still reads "No matches" so its
-    /// slot is never blank.
+    /// No query yet. Keep the inline label slot blank so navigation stays put.
     Empty,
     /// The query is not a valid regular expression.
     InvalidRegex,
@@ -62,7 +61,8 @@ pub enum QuickSearchStatus {
 impl QuickSearchStatus {
     pub fn label(self) -> SharedString {
         match self {
-            Self::Empty | Self::NoMatches => "No matches".into(),
+            Self::Empty => "".into(),
+            Self::NoMatches => "No matches".into(),
             Self::InvalidRegex => "Invalid regex".into(),
             Self::Searching => "Searching…".into(),
             Self::Failed => "Search failed".into(),
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn quick_search_status_labels() {
         let label = |status: QuickSearchStatus| status.label().to_string();
-        assert_eq!(label(QuickSearchStatus::Empty), "No matches");
+        assert_eq!(label(QuickSearchStatus::Empty), "");
         assert_eq!(label(QuickSearchStatus::InvalidRegex), "Invalid regex");
         assert_eq!(label(QuickSearchStatus::Searching), "Searching…");
         assert_eq!(label(QuickSearchStatus::NoMatches), "No matches");

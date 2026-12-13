@@ -1145,8 +1145,7 @@ impl DiffRenderer {
         cx.notify();
     }
 
-    /// The search bar's match label: "Type to search", "Invalid regex",
-    /// "No matches" or "{current}/{total}".
+    /// An empty query has no match label, even when there are no results.
     fn diff_search_status(&self) -> components::QuickSearchStatus {
         use components::QuickSearchStatus;
         let total = self.diff_search_matches.len();

@@ -9,7 +9,8 @@ pub fn quick_search_label(status: QuickSearchStatus, cx: &App) -> SharedString {
 
     use QuickSearchStatus::*;
     match status {
-        Empty | NoMatches => "查無結果".into(),
+        Empty => status.label(),
+        NoMatches => "查無結果".into(),
         InvalidRegex => "正規式無效".into(),
         Searching => "搜尋中…".into(),
         Failed => "搜尋失敗".into(),
@@ -41,7 +42,7 @@ mod tests {
                 complete,
             };
             for (status, chinese) in [
-                (Empty, "查無結果"),
+                (Empty, ""),
                 (NoMatches, "查無結果"),
                 (InvalidRegex, "正規式無效"),
                 (Searching, "搜尋中…"),
