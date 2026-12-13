@@ -11,6 +11,35 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+/// Search committed changes by literal text. The branch scope is independent
+/// of the currently paged history graph.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ChangeMatch {
+    #[default]
+    ChangedLines,
+    OccurrenceCount,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChangeQuery {
+    pub text: String,
+    pub path: Option<std::path::PathBuf>,
+    pub mode: ChangeMatch,
+    pub all_local_branches: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeMatchRow {
+    pub id: crate::domain::CommitId,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChangeResults {
+    pub commits: Vec<ChangeMatchRow>,
+    pub truncated: bool,
+}
+
 /// A compiled find-bar query. The text matches the summary or the author, each
 /// on its own; a plain-text query that could be an abbreviated SHA also
 /// matches the start of the commit id.

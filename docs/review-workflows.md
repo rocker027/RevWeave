@@ -42,6 +42,20 @@ deletions and unavailable blobs keep the full comparison visible.
    for you. Review the changes yourself. If a report is missing, check the
    existing Orca conversation before retrying.
 
+## Find the commit that changed a line
+
+In History, press **Cmd-F** (macOS) or **Ctrl-F**, then choose **Code…**.
+**Changed lines** finds additions or deletions containing the literal text.
+**Count changed** finds commits where a file gained or lost occurrences.
+For example, editing `limit = 4` to `limit = 8` matches `limit` in the first mode
+only. Choose **HEAD** or **All local branches**. Optionally enter an exact
+repository-relative file or directory. Wildcards are literal.
+
+Press **Enter** or **Search** and click a result to open that commit.
+Search is case-sensitive and local, with up to 200 results. It uses Git's
+`-G` and `-S` searches without rename detection, external diff or text conversion.
+Use **Cancel** to stop a run or **Commits** to return to regular history find.
+
 ## Split a mixed change
 
 Select **Suggest a commit split…** in the changes pane to review groups of

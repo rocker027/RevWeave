@@ -1196,6 +1196,19 @@ pub trait GitRepository: Send + Sync {
             "recent commit messages are not implemented for this backend",
         )))
     }
+    /// Literal pickaxe search over committed changes, independently of the
+    /// pages loaded into the history graph.
+    fn search_changes(
+        &self,
+        _query: &crate::history_find::ChangeQuery,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::history_find::ChangeResults> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "change search unavailable",
+        )))
+    }
+
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>>;
     /// Read checkpoint refs on demand, independently of normal graph visibility.
     fn agent_checkpoints(

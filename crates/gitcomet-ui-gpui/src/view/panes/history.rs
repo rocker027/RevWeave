@@ -968,6 +968,7 @@ impl HistoryView {
             {
                 this.history_first_pointer_click = None;
                 this.pending_graph_branch_lookup = None;
+                this.end_change_search(cx);
             }
             if switched_repo {
                 this.history_find_repo_changed();

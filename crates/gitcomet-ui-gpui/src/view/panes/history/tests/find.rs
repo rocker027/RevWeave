@@ -3130,3 +3130,91 @@ fn indexed_history_find_range_then_toggle_predicts_the_store_focus(cx: &mut gpui
     });
     wait_for_selection(cx, &view, &store, &indexed_find_id(5));
 }
+
+#[gpui::test]
+fn history_find_code_modes_scope_path_and_jump_use_the_selected_commit(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::git;
+    use gitcomet_core::services::GitBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    let put = |text: &str, subject: &str| {
+        std::fs::write(dir.join("file.txt"), text).unwrap();
+        git(dir, &["add", "file.txt"]);
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.org",
+                "commit",
+                "-m",
+                subject,
+            ],
+        );
+        String::from_utf8(git(dir, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let add = put("needle one\n", "add");
+    let edit = put("needle two\n", "edit");
+    let mut repo = find_fixture_repo(vec![
+        authored(&edit, "edit", "Test"),
+        authored(&add, "add", "Test"),
+    ]);
+    repo.spec.workdir = dir.to_path_buf();
+    let (view, store, cx) = mount_find_fixture(cx, repo);
+    store.insert_repo_for_test(
+        FIND_REPO_ID,
+        gitcomet_git_gix::GixBackend.open(dir).unwrap(),
+    );
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap();
+    open_find_with_shortcut(cx, &view);
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("history_change_search").is_some());
+    type_query(cx, "needle");
+    draw_and_park(cx);
+    click(cx, "changes_go");
+    wait_until(cx, "line matches", |cx| {
+        cx.debug_bounds("changes_match_1").is_some()
+    });
+    click(cx, "changes_count");
+    assert!(cx.debug_bounds("changes_match_0").is_none());
+    click(cx, "changes_scope");
+    click(cx, "changes_path");
+    type_query(cx, "../outside");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, "invalid path", |cx| {
+        cx.debug_bounds("changes_error").is_some()
+    });
+    assert!(cx.debug_bounds("changes_match_0").is_none());
+    click(cx, "changes_metadata");
+    assert!(cx.debug_bounds("history_change_search").is_none());
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("changes_error").is_none());
+    click(cx, "changes_count");
+    click(cx, "changes_scope");
+    click(cx, "changes_path");
+    type_query(cx, "file.txt");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, "count matches", |cx| {
+        cx.debug_bounds("changes_total").is_some()
+    });
+    assert!(cx.debug_bounds("changes_match_1").is_none());
+    click(cx, "changes_match_0");
+    assert!(!find_is_open(cx, &view));
+    wait_until(cx, "jump to addition", |_| {
+        store.snapshot().repos[0]
+            .history_state
+            .selected_commit
+            .as_ref()
+            .is_some_and(|id| id.as_ref() == add)
+    });
+}

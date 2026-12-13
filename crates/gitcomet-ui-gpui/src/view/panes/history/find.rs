@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Weak;
 
+mod changes;
+
 /// Quiet time after a keystroke before the query is searched and the first
 /// match selected. Row dimming follows every keystroke immediately; this only
 /// spares the whole-history scan and the selection's detail load.
@@ -25,6 +27,7 @@ const FIND_BAR_RIGHT_GAP_PX: f32 = 8.0;
 
 pub(in crate::view) struct HistoryFind {
     pub(in crate::view) input: Entity<components::TextInput>,
+    changes: Option<changes::Search>,
     /// The bar's own layout: its width tier and overflow menu.
     bar: Rc<components::QuickSearchState>,
     pub(in crate::view) open: bool,
@@ -275,6 +278,7 @@ impl HistoryView {
             });
             HistoryFind {
                 input,
+                changes: None,
                 bar: components::QuickSearchState::new(),
                 open: false,
                 options: TextSearchOptions::default(),
@@ -315,6 +319,7 @@ impl HistoryView {
             return;
         };
         find.open = false;
+        find.changes = None;
         find.jump_to_first = false;
         find.matches = None;
         find.carried = None;
@@ -354,6 +359,14 @@ impl HistoryView {
             return;
         }
         let text = input.read_with(cx, |input, _| input.text().to_owned());
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|find| find.changes.is_some())
+        {
+            self.change_search_input(enter_pressed, cx);
+            return;
+        }
         // TextInput also notifies for caret blinks and selection moves.
         let query_changed = self.find.as_ref().is_some_and(|find| match &find.query {
             Some(query) => query.text() != text,
@@ -897,6 +910,9 @@ impl HistoryView {
     ) -> Option<AnyElement> {
         let find = self.find.as_ref().filter(|find| find.open)?;
         let (input, options, bar) = (find.input.clone(), find.options, find.bar.clone());
+        if let Some(search) = &find.changes {
+            return Some(self.change_search_panel(search, input, right_gutter, cx));
+        }
         let placeholder = text(cx, "Find commits", "搜尋提交");
         input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         let theme = self.theme;
@@ -948,7 +964,17 @@ impl HistoryView {
                 .top(ui_scale.px(FIND_BAR_TOP_GAP_PX))
                 .left(ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
                 .right(right_gutter + ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
-                .child(panel)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(panel))
+                .child(
+                    components::Button::new("history_code", text(cx, "Code…", "程式碼…"))
+                        .on_click(theme, cx, |this, _, window, cx| {
+                            this.open_change_search(window, cx)
+                        })
+                        .debug_selector(|| "history_code".into()),
+                )
                 .into_any_element(),
         )
     }

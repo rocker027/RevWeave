@@ -1,3 +1,4 @@
+mod change_search;
 mod tag_push;
 use crate::util::git_workdir_cmd_for as util_git_workdir_cmd_for;
 use gitcomet_core::conflict_session::ConflictSession;
@@ -1086,6 +1087,15 @@ impl GitRepository for GixRepo {
     fn recent_commit_messages(&self, limit: usize) -> Result<Vec<RecentCommitMessage>> {
         let _operation = self.operation_lease()?;
         self.recent_commit_messages_impl(limit)
+    }
+
+    fn search_changes(
+        &self,
+        query: &gitcomet_core::history_find::ChangeQuery,
+        cancellation: &CancellationToken,
+    ) -> Result<gitcomet_core::history_find::ChangeResults> {
+        let _operation = self.operation_lease()?;
+        self.search_changes_impl(query, cancellation)
     }
 
     fn agent_checkpoints(
