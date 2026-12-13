@@ -8,6 +8,7 @@ use super::{
     runtime_theme_lookups_for_test, runtime_themes_with_dir, test_theme_bundle_value,
     test_theme_json_with_syntax, theme_label, theme_preview_colors, with_alpha,
 };
+use gitcomet_base::identity::ProductIdentity;
 use palette::IntoColor;
 use std::{fs, path::PathBuf};
 use tempfile::tempdir;
@@ -2307,6 +2308,30 @@ fn themes_markdown_lists_current_supported_syntax_keys() {
 /// check passes "Tokyo Night" on "Tokyo Night Storm" or the Source link.
 #[test]
 fn themes_markdown_lists_every_bundled_theme() {
+    // The guide describes the shipped app. Installing its identity is process-wide
+    // and would otherwise change the default GitComet labels in other tests.
+    const CHILD: &str = "REVWEAVE_BUNDLED_THEMES_DOC_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "theme::tests::themes_markdown_lists_every_bundled_theme",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run RevWeave theme documentation test");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(" 1 passed;"),
+            "RevWeave theme list check failed or did not run:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    gitcomet_base::identity::install(ProductIdentity::revweave()).unwrap();
+
     let markdown = fs::read_to_string(themes_markdown_path())
         .expect("THEMES.md should be readable for the built-in theme list");
     let mut listed = [Vec::new(), Vec::new()];
@@ -2339,8 +2364,12 @@ fn themes_markdown_documents_custom_theme_override_rules() {
     let markdown = fs::read_to_string(themes_markdown_path())
         .expect("THEMES.md should be readable for override behavior checks");
 
+    let startup = format!(
+        "{} creates the user themes directory on startup",
+        ProductIdentity::revweave().display_name()
+    );
     for snippet in [
-        "the app creates the user themes directory on startup",
+        startup.as_str(),
         "ignores files whose basename matches a bundled system theme file",
         "cannot override built-in system theme keys",
     ] {
