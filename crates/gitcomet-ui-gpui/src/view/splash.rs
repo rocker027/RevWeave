@@ -836,6 +836,7 @@ impl GitCometView {
                         .then(|| self.terminal_panel_resize_handle(theme, cx));
                     let main_content = self.repository_main_content();
                     let main_content = self.with_review_preview(main_content, cx);
+                    let main_content = self.with_review_notes(main_content, cx);
                     let details_tabs = (!worktree_page)
                         .then(|| self.details_tab_content(cx))
                         .flatten();

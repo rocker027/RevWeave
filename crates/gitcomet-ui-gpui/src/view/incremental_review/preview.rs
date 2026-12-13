@@ -169,6 +169,9 @@ impl GitCometView {
         if self.active_repo().and_then(Selection::current).as_ref() != Some(&selection) {
             return;
         }
+        if self.review_notes.is_open() {
+            return;
+        }
         let request = Arc::new(CancellationToken::new());
         self.review_preview = Some(Preview {
             selection: selection.clone(),

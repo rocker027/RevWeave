@@ -1141,6 +1141,7 @@ pub struct GitCometView {
     pub(super) pre_palette_focus: Option<FocusHandle>,
     pub(super) focused_diff_pane: Option<FocusedDiffPane>,
     pub(super) review_preview: Option<super::incremental_review::Preview>,
+    pub(super) review_notes: super::incremental_review::Notebook,
     pub(super) focused_mergetool_bootstrap: Option<FocusedMergetoolBootstrap>,
     pub(super) submodule_diff_bootstrap: Option<SubmoduleDiffBootstrap>,
     pub(super) deferred_repo_bootstrap: Option<DeferredRepoBootstrap>,

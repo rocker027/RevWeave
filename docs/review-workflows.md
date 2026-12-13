@@ -24,6 +24,24 @@ The preview needs two local UTF-8 text blobs of at most 2 MiB each with
 matching regular or executable modes. Incompatible revisions, renames,
 deletions and unavailable blobs keep the full comparison visible.
 
+## Collect review comments
+
+1. In a two-commit comparison, select a file and open **Review comments…**.
+   Save each comment before changing files. Reopen the panel to edit or remove
+   earlier comments. Drafts belong to this comparison and window and are
+   cleared when the repository closes.
+2. **Preview request** shows the exact base, tip, filenames and feedback.
+   **Copy request** works without Orca. Paths and comments are JSON data.
+   Each comment can contain up to 8 KiB. A request accepts up to 100 comments
+   and 24 KiB of filenames and feedback, subject to the encoded size limit.
+3. **Send to Orca…** shows a separate confirmation. Check the branch and path.
+   This uses the default local Orca agent in the actual checkout. It can edit
+   files and send information to its model. A local receipt retains the request.
+   A clean worktree on a branch at the reviewed tip is required. The app
+   rechecks the target just before dispatch and never stages, commits or pushes
+   for you. Review the changes yourself. If a report is missing, check the
+   existing Orca conversation before retrying.
+
 ## Split a mixed change
 
 Select **Suggest a commit split…** in the changes pane to review groups of

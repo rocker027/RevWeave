@@ -753,6 +753,7 @@ impl GitCometView {
         let commit_selected = newly_selected_commit(&self.state, next.as_ref());
         self.state = next;
         self.discard_stale_review_preview(cx);
+        self.sync_review_notes(cx);
         if self.worktree_page_selected() {
             self.worktree_page_repo = self.active_repo_id();
         } else if repos_closed

@@ -1367,6 +1367,7 @@ impl GitCometView {
             pre_palette_focus: None,
             focused_diff_pane,
             review_preview: None,
+            review_notes: Default::default(),
             focused_mergetool_bootstrap,
             submodule_diff_bootstrap: None,
             deferred_repo_bootstrap,
@@ -2590,6 +2591,7 @@ impl GitCometView {
             return None;
         }
         let scope = match self.main_slot() {
+            MainSlot::History if self.review_notes.is_open() => return None,
             MainSlot::History if self.review_snapshot_visible() => &self.repository_view_focus,
             MainSlot::Document | MainSlot::History => return Some(self.diff_renderer.clone()),
             MainSlot::Worktrees => return None,

@@ -8,7 +8,9 @@ use gitcomet_core::services::ComparisonBase;
 use gitcomet_state::model::{RangeSelection, RepositoryPreferenceUpdate};
 use std::path::Path;
 
+mod notes;
 mod preview;
+pub(super) use notes::Notebook;
 pub(super) use preview::Preview;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
