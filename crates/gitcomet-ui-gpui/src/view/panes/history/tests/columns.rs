@@ -43,6 +43,54 @@ fn inline_refs_release_width_for_columns_and_graph_resizing() {
 }
 
 #[test]
+fn history_fits_lanes_then_refs_and_only_inlines_below_the_scaled_minimum() {
+    for percent in [100, 125, 200] {
+        let scale = history_scale(percent);
+        let message = history_message_min_width(percent);
+        let graph = crate::view::rows::history_node::graph_min_width(scale);
+        let branch = scale.px(HISTORY_COL_BRANCH_PX);
+        let preferred = HistoryColumnDragLayout {
+            branch_w: scale.px(174.0),
+            graph_w: scale.px(HISTORY_COL_GRAPH_PX),
+            ..all_columns_visible_drag_layout()
+        };
+        let mut layout = preferred;
+        layout.fit_leading_columns(message + preferred.branch_w + graph, scale);
+        assert_eq!(
+            (layout.branch_w, layout.graph_w),
+            (preferred.branch_w, graph)
+        );
+
+        layout.fit_leading_columns(message + branch + graph, scale);
+        assert_eq!((layout.branch_w, layout.graph_w), (branch, graph));
+        layout.fit_leading_columns(message + branch + graph - px(1.0), scale);
+        assert_eq!(layout.branch_names(), HistoryBranchNamesMode::Inline);
+        assert_eq!(layout.graph_w, graph);
+
+        let mut hidden = HistoryColumnDragLayout {
+            show_graph: false,
+            branch_w: scale.px(HISTORY_COL_BRANCH_MIN_PX),
+            ..preferred
+        };
+        let manual = hidden.branch_w;
+        hidden.fit_leading_columns(message + manual, scale);
+        assert_eq!((hidden.branch_w, hidden.graph_w), (manual, px(0.0)));
+        hidden.fit_leading_columns(message, scale);
+        assert_eq!(hidden.branch_names(), HistoryBranchNamesMode::Inline);
+
+        let mut inline = HistoryColumnDragLayout {
+            branch_w: px(0.0),
+            ..preferred
+        };
+        inline.fit_leading_columns(message + preferred.graph_w, scale);
+        assert_eq!(
+            (inline.branch_w, inline.graph_w),
+            (px(0.0), preferred.graph_w)
+        );
+    }
+}
+
+#[test]
 fn history_columns_available_width_reserves_scrollbar_gutter() {
     let gutter = history_scrollbar_gutter();
     assert_eq!(

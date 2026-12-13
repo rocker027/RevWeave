@@ -1210,14 +1210,18 @@ impl HistoryView {
             theme.colors.accent.foreground,
             if theme.is_dark { 0.72 } else { 0.82 },
         );
-        let (show_graph, show_author, show_date, show_sha) = self.history_visible_columns();
-        let inline_refs = self.history_branch_names == HistoryBranchNamesMode::Inline;
-        let col_branch = self.history_ref_column_width();
+        let layout = self.history_column_layout();
+        let (show_graph, show_author, show_date, show_sha) = layout.visibility();
+        let inline_refs = layout.branch_names() == HistoryBranchNamesMode::Inline;
+        let auto_inline =
+            inline_refs && self.history_branch_names != HistoryBranchNamesMode::Inline;
+        let col_branch = layout.branch_w;
+        let col_graph = layout.graph_w;
         let compact_scope = inline_refs && show_graph;
-        let scope_label_visible = !compact_scope || self.history_col_graph >= scaled_px(60.0);
-        let col_author = self.history_col_author;
-        let col_date = self.history_col_date;
-        let col_sha = self.history_col_sha;
+        let scope_label_visible = !compact_scope || col_graph >= scaled_px(60.0);
+        let col_author = layout.author_w;
+        let col_date = layout.date_w;
+        let col_sha = layout.sha_w;
         let handle_w = scaled_px(HISTORY_COL_HANDLE_PX);
         let handle_half = scaled_px(HISTORY_COL_HANDLE_PX / 2.0);
         let cell_pad = handle_half;
@@ -1259,11 +1263,11 @@ impl HistoryView {
         let author_filter_active = self
             .active_repo()
             .is_some_and(|r| r.history_state.history_author_filter.is_some());
-        let message_content_width =
-            self.history_message_content_width((show_graph, show_author, show_date, show_sha));
+        let message_content_width = self.history_message_content_width(layout);
         let filter_toolbar = !show_author
             && author_filter_active
-            && message_content_width < super::history_message_min_width(self.ui_scale_percent);
+            && (auto_inline
+                || message_content_width < super::history_message_min_width(self.ui_scale_percent));
         let index_loading = self.loading.status_visible(cx.background_executor().now());
         let compact_author_status =
             !show_author && author_filter_active && (index_error || index_loading);
@@ -1522,17 +1526,7 @@ impl HistoryView {
                             return;
                         }
                         let available_width = this.history_content_width;
-                        let drag_layout = super::HistoryColumnDragLayout {
-                            show_graph: this.history_show_graph,
-                            show_author: this.history_show_author,
-                            show_date: this.history_show_date,
-                            show_sha: this.history_show_sha,
-                            branch_w: this.history_ref_column_width(),
-                            graph_w: this.history_col_graph,
-                            author_w: this.history_col_author,
-                            date_w: this.history_col_date,
-                            sha_w: this.history_col_sha,
-                        };
+                        let drag_layout = this.history_column_layout();
                         this.history_col_resize = Some(super::history_column_resize_state(
                             handle,
                             e.position.x,
@@ -1553,12 +1547,19 @@ impl HistoryView {
                         }
 
                         let available_width = this.history_content_width;
+                        let previous = state.current_width;
                         let next = super::history_column_drag_clamped_width_for_state(
                             &mut state,
                             e.event.position.x,
                             available_width,
                             this.ui_scale_percent,
                         );
+                        this.history_col_resize = Some(state);
+                        // A drag against a limit must not save a temporary
+                        // fitted width over the user's wider preference.
+                        if next == previous {
+                            return;
+                        }
                         // A drag of the branch handle takes the width over from
                         // the fit; the drag started from the fitted width.
                         if state.handle == HistoryColResizeHandle::Branch
@@ -1568,13 +1569,9 @@ impl HistoryView {
                             this.history_col_branch = state.start_width;
                         }
                         let width = this.history_column_width_mut(state.handle);
-                        let changed = *width != next;
-                        if changed {
+                        if *width != next {
                             *width = next;
                             this.sync_history_column_design_widths_from_pixels();
-                        }
-                        this.history_col_resize = Some(state);
-                        if changed {
                             cx.notify();
                         }
                     },
@@ -1614,6 +1611,7 @@ impl HistoryView {
                     .when(compact_scope, |d| d.w_full())
                     .items_center()
                     .when(scope_label_visible, |d| d.gap_1())
+                    .when(!scope_label_visible, |d| d.justify_center())
                     .px_1()
                     .h(ui_scale.row_height(
                         HISTORY_HEADER_CHIP_HEIGHT_PX,
@@ -1630,7 +1628,8 @@ impl HistoryView {
                         d.child(
                             div()
                                 .min_w(px(0.0))
-                                .line_clamp(1)
+                                .overflow_hidden()
+                                .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(scope_label.clone()),
                         )
@@ -1700,7 +1699,7 @@ impl HistoryView {
                 header.child(
                     div()
                         .debug_selector(|| "history_graph_header_cell".to_string())
-                        .w(self.history_col_graph)
+                        .w(col_graph)
                         .flex_none()
                         .px(cell_pad)
                         .overflow_hidden()
@@ -1789,12 +1788,11 @@ impl HistoryView {
             )
         });
 
-        if show_graph {
+        // With refs forced inline the graph is locked to a single lane.
+        if show_graph && !auto_inline {
             header_with_handles = header_with_handles.child(
-                resize_handle("history_col_resize_graph", HistoryColResizeHandle::Graph).left(
-                    (cell_edge_pad + col_branch + self.history_col_graph - handle_half)
-                        .max(px(0.0)),
-                ),
+                resize_handle("history_col_resize_graph", HistoryColResizeHandle::Graph)
+                    .left((cell_edge_pad + col_branch + col_graph - handle_half).max(px(0.0))),
             );
         }
 

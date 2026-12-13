@@ -1475,9 +1475,9 @@ impl HistoryView {
         )
     }
 
-    pub(in super::super) fn history_visible_columns(&self) -> (bool, bool, bool, bool) {
+    pub(in super::super) fn history_column_layout(&self) -> HistoryColumnDragLayout {
         let available = self.history_content_width;
-        let layout = HistoryColumnDragLayout {
+        let mut layout = HistoryColumnDragLayout {
             show_graph: self.history_show_graph,
             show_author: self.history_show_author,
             show_date: self.history_show_date,
@@ -1488,31 +1488,32 @@ impl HistoryView {
             date_w: self.history_col_date,
             sha_w: self.history_col_sha,
         };
-        let (show_author, show_date, show_sha) =
+        (layout.show_author, layout.show_date, layout.show_sha) =
             history_visible_columns_for_layout_with_resize_state(
                 available,
                 layout,
                 self.history_col_resize.as_ref(),
                 self.ui_scale_percent,
             );
-        (self.history_show_graph, show_author, show_date, show_sha)
+        layout.fit_leading_columns(available, self.ui_scale());
+        layout
     }
 
     pub(in super::super) fn history_message_content_width(
         &self,
-        (show_graph, show_author, show_date, show_sha): (bool, bool, bool, bool),
+        layout: HistoryColumnDragLayout,
     ) -> Pixels {
         let fixed_width: Pixels = [
-            (show_graph, self.history_col_graph),
-            (show_author, self.history_col_author),
-            (show_date, self.history_col_date),
-            (show_sha, self.history_col_sha),
+            (layout.show_graph, layout.graph_w),
+            (layout.show_author, layout.author_w),
+            (layout.show_date, layout.date_w),
+            (layout.show_sha, layout.sha_w),
         ]
         .into_iter()
         .filter_map(|(visible, width)| visible.then_some(width))
         .sum();
         (self.history_content_width
-            - self.history_ref_column_width()
+            - layout.branch_w
             - fixed_width
             - self.ui_scale().px(16.0 + HISTORY_COL_HANDLE_PX))
         .max(px(0.0))
