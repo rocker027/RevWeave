@@ -4,7 +4,7 @@
 //!
 //! The bar holds no query state; the owning view keeps its input and
 //! matching. What it does keep, in a [`QuickSearchState`] the owner stores,
-//! is its own layout: the width it was last given and the overflow menu. As
+//! is its own layout: the last sizing inputs and the overflow menu. As
 //! the width shrinks the bar sheds controls in a fixed order (see
 //! [`QuickSearchTier`]); the toggles and stepping move into a "⋮" menu
 //! rather than disappearing.
@@ -126,7 +126,10 @@ pub struct QuickSearchFeatures {
 const PAD_X_PX: f32 = 4.0;
 const GAP_PX: f32 = 2.0;
 const ICON_SLOT_PX: f32 = 22.0;
-const LABEL_PX: f32 = 72.0;
+const LABEL_TEXT_PX: f32 = 12.0;
+// "Invalid regex" and "Search failed" each span 7.8 em in OpenMono.
+// Reserve the same space for every status so the controls stay put.
+const LABEL_WIDTH_EM: f32 = 8.0;
 /// The narrowest input any tier but [`QuickSearchTier::Minimal`] accepts.
 const MIN_INPUT_PX: f32 = 120.0;
 /// The input's width when a floating bar has room to spare.
@@ -138,6 +141,7 @@ const HYSTERESIS_PX: f32 = 8.0;
 struct Widths {
     icon_button: Pixels,
     option_button: Pixels,
+    label: Pixels,
     row: Pixels,
 }
 
@@ -145,6 +149,7 @@ fn widths(ui_scale: UiScale) -> Widths {
     Widths {
         icon_button: control_height(ui_scale),
         option_button: ui_scale.row_height(24.0, 32.0),
+        label: ui_scale.ui_text(LABEL_TEXT_PX) * LABEL_WIDTH_EM,
         row: ui_scale.row_height(26.0, 32.0),
     }
 }
@@ -178,7 +183,7 @@ fn tier_width(
                 controls.extend([w.option_button; 3]);
             }
             if tier == QuickSearchTier::Full {
-                controls.push(ui_scale.px(LABEL_PX));
+                controls.push(w.label);
                 controls.extend([w.icon_button; 2]);
             }
         }
@@ -233,7 +238,7 @@ pub fn quick_search_tier_for_width(
 #[derive(Debug, Default)]
 pub struct QuickSearchState {
     tier: Cell<QuickSearchTier>,
-    width: Cell<Option<Pixels>>,
+    layout: Cell<Option<(Pixels, QuickSearchFeatures, UiScale)>>,
     menu: Cell<Option<Bounds<Pixels>>>,
 }
 
@@ -244,6 +249,15 @@ impl QuickSearchState {
 
     pub fn tier(&self) -> QuickSearchTier {
         self.tier.get()
+    }
+
+    fn update_tier(&self, width: Pixels, features: QuickSearchFeatures, scale: UiScale) -> bool {
+        let layout = (width, features, scale);
+        if self.layout.replace(Some(layout)) == Some(layout) {
+            return false;
+        }
+        let next = quick_search_tier_for_width(width, features, self.tier(), scale);
+        self.tier.replace(next) != next
     }
 
     pub fn menu_open(&self) -> bool {
@@ -418,7 +432,7 @@ impl<V: 'static> QuickSearchBar<V> {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(theme.ui_text(12.0))
+                    .text_size(theme.ui_text(LABEL_TEXT_PX))
                     .text_color(status_color(status, theme))
                     .debug_selector({
                         let prefix = prefix.clone();
@@ -449,15 +463,8 @@ impl<V: 'static> QuickSearchBar<V> {
             .child(
                 canvas(
                     move |bounds, _window, cx| {
-                        let width = bounds.size.width;
-                        if state.width.replace(Some(width)) == Some(width) {
-                            return;
-                        }
-                        let next =
-                            quick_search_tier_for_width(width, features, state.tier(), ui_scale);
-                        if next != state.tier() {
-                            state.tier.set(next);
-                            if next.shows_toggles() {
+                        if state.update_tier(bounds.size.width, features, ui_scale) {
+                            if state.tier().shows_toggles() {
                                 state.menu.set(None);
                             }
                             // Notifying while drawing is deferred to the next
@@ -617,14 +624,14 @@ impl<V: 'static> QuickSearchBar<V> {
             bar = bar.child(
                 div()
                     .flex_none()
-                    .w(ui_scale.px(LABEL_PX))
+                    .w(w.label)
                     .h(w.row)
                     .flex()
                     .items_center()
                     .justify_end()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(theme.ui_text(12.0))
+                    .text_size(theme.ui_text(LABEL_TEXT_PX))
                     .text_color(label_color)
                     .debug_selector(selector("match_label"))
                     .child(label.clone()),
@@ -951,6 +958,51 @@ mod tests {
 
     fn needed(tier: QuickSearchTier, features: QuickSearchFeatures, scale: UiScale) -> Pixels {
         tier_width(tier, features, MIN_INPUT_PX, scale).expect("tier exists")
+    }
+
+    #[gpui::test]
+    fn inline_slot_fits_search_errors_at_different_text_sizes(cx: &mut gpui::TestAppContext) {
+        crate::test_support::use_real_text_backend(cx);
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let style = gpui::TextStyle {
+                font_family: crate::bundled_fonts::UI_MONOSPACE_FONT_FAMILY.into(),
+                ..window.text_style()
+            };
+            for (zoom, font_size) in [(100, 14), (125, 14), (100, 24)] {
+                let mut scale = UiScale::from_percent(zoom);
+                scale.appearance.ui_font_size_px = font_size;
+                let slot = widths(scale).label;
+                for status in [QuickSearchStatus::InvalidRegex, QuickSearchStatus::Failed] {
+                    let label = status.label();
+                    let run = style.clone().to_run(label.len());
+                    let width = window
+                        .text_system()
+                        .shape_line(label, scale.ui_text(LABEL_TEXT_PX), &[run])
+                        .width;
+                    assert!(
+                        width <= slot,
+                        "{status:?} at {zoom}% / {font_size}px needs {width:?}, got {slot:?}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn larger_text_moves_navigation_out_of_a_tight_row() {
+        let scale = UiScale::from_percent(100);
+        let width = needed(QuickSearchTier::Full, ALL, scale) + scale.px(HYSTERESIS_PX);
+        let state = QuickSearchState::new();
+        state.update_tier(width, ALL, scale);
+        assert_eq!(state.tier(), QuickSearchTier::Full);
+        let mut larger = scale;
+        larger.appearance.ui_font_size_px = 24;
+        assert!(state.update_tier(width, ALL, larger));
+        assert_eq!(state.tier(), QuickSearchTier::NoNavigation);
+        assert!(!state.update_tier(width, ALL, larger));
+        assert!(state.update_tier(width, ALL, scale));
+        assert_eq!(state.tier(), QuickSearchTier::Full);
     }
 
     #[test]
