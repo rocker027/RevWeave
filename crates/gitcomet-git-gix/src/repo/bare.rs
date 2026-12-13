@@ -43,7 +43,7 @@ pub(super) fn refusal(reason: BareConversionRefusal) -> Error {
     Error::new(ErrorKind::BareConversionRefused(reason))
 }
 
-fn native_path(root: &Path, flag: &str) -> Result<PathBuf> {
+pub(super) fn native_path(root: &Path, flag: &str) -> Result<PathBuf> {
     let mut cmd = git_workdir_cmd_for(root);
     cmd.args(["rev-parse", "--path-format=absolute", flag]);
     let bytes = run_git_metadata_capture(cmd, "git rev-parse repository path")?;

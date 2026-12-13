@@ -318,8 +318,42 @@ impl GixRepo {
         Ok(output)
     }
 
+    fn check_squash_restore_target(&self) -> Result<()> {
+        // Git -C sets the working directory, but inherited repository settings
+        // can still send the restore to a different worktree or index.
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+        ] {
+            if std::env::var_os(key).is_some() {
+                return Err(Error::new(ErrorKind::Backend(format!(
+                    "Scoped squash abort refused: {key} can redirect Git. Check the worktree and retry without this environment variable."
+                ))));
+            }
+        }
+
+        if super::bare::native_path(&self.spec.workdir, "--show-toplevel")? != self.spec.workdir {
+            return Err(Error::new(ErrorKind::Backend(
+                "Scoped squash abort refused: Git resolves a different worktree. Check core.worktree before retrying."
+                    .to_string(),
+            )));
+        }
+        Ok(())
+    }
+
     fn squash_restore_command(&self, args: &[&str], paths: &[PathBuf]) -> std::process::Command {
         let mut cmd = self.git_workdir_cmd();
+        // Pin all four commands to the checkout used for the filesystem checks,
+        // even if core.worktree changes between the preflight and a write.
+        cmd.env("GIT_DIR", self.repo().path())
+            .env("GIT_WORK_TREE", &self.spec.workdir);
         // These inherited settings conflict with Git's literal path mode.
         cmd.env_remove("GIT_GLOB_PATHSPECS")
             .env_remove("GIT_NOGLOB_PATHSPECS")
@@ -348,6 +382,7 @@ impl GixRepo {
                 ))));
             }
         }
+        self.check_squash_restore_target()?;
         let unique_paths: Vec<PathBuf> = unique_path_set.iter().cloned().collect();
 
         let mut combined_stdout = String::new();

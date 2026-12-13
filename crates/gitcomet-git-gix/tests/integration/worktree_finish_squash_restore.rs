@@ -222,3 +222,154 @@ fn scoped_squash_abort_preserves_partial_staging_and_refuses_mixed_unsafe_paths(
     );
     assert_eq!(git_stdout(&main, &["show", ":fresha.txt"]), "staged only");
 }
+
+fn pending_squash(root: &Path, label: &str) -> PathBuf {
+    let repo = init_repo(root);
+    fs::write(repo.join("draft"), format!("{label} original\n")).unwrap();
+    run_git(&repo, &["add", "draft"]);
+    run_git(&repo, &["commit", "-m", "track draft"]);
+    run_git(&repo, &["checkout", "-b", "incoming"]);
+    fs::write(repo.join("base.txt"), format!("{label} modified\n")).unwrap();
+    fs::write(repo.join("added"), format!("{label} added\n")).unwrap();
+    run_git(&repo, &["add", "base.txt", "added"]);
+    run_git(&repo, &["commit", "-m", "incoming changes"]);
+    run_git(&repo, &["checkout", "main"]);
+    run_git(&repo, &["merge", "--squash", "incoming"]);
+    fs::write(repo.join("draft"), format!("{label} staged\n")).unwrap();
+    run_git(&repo, &["add", "draft"]);
+    fs::write(repo.join("draft"), format!("{label} unstaged\n")).unwrap();
+    fs::write(repo.join("notes"), format!("{label} untracked\n")).unwrap();
+    repo
+}
+
+fn pending_files(repo: &Path) -> [Vec<u8>; 6] {
+    [
+        ".git/index",
+        ".git/SQUASH_MSG",
+        "base.txt",
+        "added",
+        "draft",
+        "notes",
+    ]
+    .map(|file| fs::read(repo.join(file)).unwrap())
+}
+
+#[test]
+fn scoped_squash_abort_refuses_redirected_repository_targets() {
+    const CHILD: &str = "GITCOMET_SCOPED_SQUASH_REDIRECT_TEST";
+    if let Ok(key) = std::env::var(CHILD) {
+        let root = std::env::current_dir().unwrap();
+        let selected = root.join("main");
+        let other = root.join("other/main");
+        assert_eq!(
+            fs::read(other.join("notes")).unwrap(),
+            b"neighbor untracked\n"
+        );
+        assert_eq!(
+            fs::read(selected.join("notes")).unwrap(),
+            b"selected untracked\n"
+        );
+        let repo = GixBackend.open(&selected).expect("open selected worktree");
+        let result = repo.abort_squash_merge_paths(&["base.txt".into(), "added".into()]);
+        assert_eq!(
+            fs::read(other.join("base.txt")).unwrap(),
+            b"neighbor modified\n",
+            "{key}"
+        );
+        assert_eq!(
+            fs::read(other.join("added")).unwrap(),
+            b"neighbor added\n",
+            "{key}"
+        );
+        let error = result.expect_err("redirected squash abort").to_string();
+        assert!(
+            error.contains(&key),
+            "unexpected refusal for {key}: {error}"
+        );
+        assert!(!error.contains(root.to_string_lossy().as_ref()));
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let selected = pending_squash(dir.path(), "selected");
+    let other = pending_squash(&dir.path().join("other"), "neighbor");
+    let snapshot = |repo: &Path| (head_id(repo), pending_files(repo));
+    let before = (snapshot(&selected), snapshot(&other));
+    let other_git = other.join(".git");
+    let child = || {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        crate::test_git_env::apply(&mut cmd);
+        cmd.current_dir(dir.path());
+        cmd
+    };
+    let check = |key: &str, cmd: &mut std::process::Command| {
+        gitcomet_core::test_support::child_test::run(
+            cmd.env(CHILD, key),
+            module_path!(),
+            "scoped_squash_abort_refuses_redirected_repository_targets",
+        );
+        assert_eq!((snapshot(&selected), snapshot(&other)), before, "{key}");
+    };
+    for (key, value) in [
+        ("GIT_WORK_TREE", other.clone()),
+        ("GIT_DIR", other_git.clone()),
+        ("GIT_COMMON_DIR", other_git.clone()),
+        ("GIT_INDEX_FILE", other_git.join("index")),
+        ("GIT_OBJECT_DIRECTORY", other_git.join("objects")),
+        (
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            other_git.join("objects"),
+        ),
+        ("GIT_NAMESPACE", "other".into()),
+        (
+            "GIT_CONFIG_PARAMETERS",
+            "'core.worktree=../../other/main'".into(),
+        ),
+    ] {
+        check(key, child().env(key, value));
+    }
+    check(
+        "GIT_DIR",
+        child()
+            .env("GIT_DIR", &other_git)
+            .env("GIT_WORK_TREE", &other),
+    );
+    check(
+        "GIT_CONFIG_COUNT",
+        child()
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.worktree")
+            .env("GIT_CONFIG_VALUE_0", &other),
+    );
+    run_git(&selected, &["config", "core.worktree", "../../other/main"]);
+    check("core.worktree", &mut child());
+}
+
+#[test]
+fn scoped_squash_abort_targets_only_the_selected_linked_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = pending_squash(dir.path(), "main");
+    let linked = dir.path().join("linked worktree");
+    add_branch_worktree(&main, &linked, "linked");
+    run_git(&linked, &["merge", "--squash", "incoming"]);
+    let msg = linked.join(git_stdout(
+        &linked,
+        &["rev-parse", "--git-path", "SQUASH_MSG"],
+    ));
+    assert!(msg.is_file());
+    let main_state = || (head_id(&main), pending_files(&main));
+    let before = main_state();
+    let original = head_id(&linked);
+    let repo = GixBackend.open(&linked).unwrap();
+    repo.abort_squash_merge_paths(&["base.txt".into(), "added".into()])
+        .unwrap();
+    assert_eq!(head_id(&linked), original);
+    assert_eq!(
+        fs::read(linked.join("base.txt")).unwrap(),
+        b"line1\nline2\n"
+    );
+    assert!(!linked.join("added").exists());
+    assert!(!msg.exists());
+    assert_eq!(git_stdout(&linked, &["status", "--porcelain"]), "");
+    assert_eq!(main_state(), before);
+}
