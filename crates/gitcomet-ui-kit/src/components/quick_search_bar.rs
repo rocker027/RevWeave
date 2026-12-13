@@ -278,6 +278,7 @@ pub struct QuickSearchBar<V: 'static> {
     state: Rc<QuickSearchState>,
     input: Vec<AnyElement>,
     status: QuickSearchStatus,
+    status_label: Option<SharedString>,
     options: Option<(SearchToggles, OptionsCallback<V>)>,
     on_newline: Option<BarCallback<V>>,
     navigation: Option<Navigation<V>>,
@@ -296,12 +297,26 @@ impl<V: 'static> QuickSearchBar<V> {
             state: Rc::clone(state),
             input: Vec::new(),
             status,
+            status_label: None,
             options: None,
             on_newline: None,
             navigation: None,
             on_close: None,
             floating: false,
         }
+    }
+
+    /// Overrides the text in both the inline and compact status slots. The
+    /// status still determines visibility and error styling.
+    pub fn status_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.status_label = Some(label.into());
+        self
+    }
+
+    fn display_label(&self) -> SharedString {
+        self.status_label
+            .clone()
+            .unwrap_or_else(|| self.status.label())
     }
 
     /// Adds `element` to the input slot as is, so a caller can wrap its input
@@ -390,10 +405,10 @@ impl<V: 'static> QuickSearchBar<V> {
             .flatten();
         let prefix = self.id_prefix.clone();
         let status = self.status;
-        let bar = self.render_bar(tier, theme, ui_scale, cx).w_full();
+        let label = self.display_label();
+        let bar = self.render_bar(tier, theme, ui_scale, &label, cx).w_full();
         // A tier without the in-row label shows the status under the bar;
         // not for an empty query, which would only add a line.
-        let label = status.label();
         let status_line = (!(features.navigation && tier.shows_navigation())
             && status != QuickSearchStatus::Empty)
             .then(|| {
@@ -465,6 +480,7 @@ impl<V: 'static> QuickSearchBar<V> {
         tier: QuickSearchTier,
         theme: AppTheme,
         ui_scale: UiScale,
+        label: &SharedString,
         cx: &mut Context<V>,
     ) -> Div {
         let Self {
@@ -476,7 +492,7 @@ impl<V: 'static> QuickSearchBar<V> {
             on_newline,
             navigation,
             on_close,
-            floating: _,
+            ..
         } = self;
         let id = |suffix: &str| -> SharedString { format!("{prefix}_{suffix}").into() };
         let selector = |suffix: &str| {
@@ -611,7 +627,7 @@ impl<V: 'static> QuickSearchBar<V> {
                     .text_size(theme.ui_text(12.0))
                     .text_color(label_color)
                     .debug_selector(selector("match_label"))
-                    .child(status.label()),
+                    .child(label.clone()),
             );
             for (suffix, icon, tooltip, key, on_step) in [
                 (
@@ -886,6 +902,16 @@ fn render_menu<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_search_label_override_is_local_to_the_bar_and_keeps_the_status() {
+        let state = QuickSearchState::new();
+        let bar = || QuickSearchBar::<()>::new("search", &state, QuickSearchStatus::Failed);
+        let translated = bar().status_label("搜尋失敗");
+        assert_eq!(translated.display_label().as_ref(), "搜尋失敗");
+        assert!(translated.status.is_error());
+        assert_eq!(bar().display_label().as_ref(), "Search failed");
+    }
 
     #[test]
     fn quick_search_status_labels() {

@@ -585,6 +585,7 @@ impl SidebarPaneView {
             &bar,
             status,
         )
+        .status_label(components::quick_search_label(status, cx))
         .input(input)
         .options(
             components::search_toggles(options),

@@ -271,7 +271,8 @@ fn find_status(
 
 /// The text the bar's match label shows.
 fn find_label(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<GitCometView>) -> String {
-    find_status(cx, view).label().to_string()
+    let status = find_status(cx, view);
+    cx.update(|_, app| components::quick_search_label(status, app).to_string())
 }
 
 /// Opens the bar with Cmd-F from the focused history list.
@@ -466,6 +467,31 @@ fn history_find_keeps_the_first_commit_clear_of_both_search_controls_across_widt
     cx.simulate_keystrokes("escape");
     draw_and_park(cx);
     assert_eq!(cx.debug_bounds("history_row_0").unwrap().top(), wide_top);
+}
+
+#[gpui::test]
+fn history_find_uses_the_current_language_for_no_matches_at_both_widths(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::localization::Language;
+
+    let (view, _store, cx) = mount_find_fixture(cx, find_fixture_repo(find_fixture_commits()));
+    open_find_with_shortcut(cx, &view);
+    type_query(cx, "zzz");
+    assert_eq!(find_label(cx, &view), "No matches");
+
+    for (width, language, expected) in [
+        (1430.0, Language::TraditionalChinese, "查無結果"),
+        (960.0, Language::TraditionalChinese, "查無結果"),
+        (960.0, Language::English, "No matches"),
+    ] {
+        cx.update(|_, app| app.set_global(language));
+        cx.simulate_resize(size(px(width), px(870.0)));
+        draw_and_park(cx);
+        assert!(cx.debug_bounds("history_find_match_label").is_some());
+        assert_eq!(find_text(cx, &view), "zzz");
+        assert_eq!(find_label(cx, &view), expected);
+    }
 }
 
 #[gpui::test]

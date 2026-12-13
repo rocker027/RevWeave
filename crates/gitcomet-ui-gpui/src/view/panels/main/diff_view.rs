@@ -1628,11 +1628,13 @@ impl DiffRenderer {
         let search_input_height =
             line_height * (lines as f32).min(DIFF_SEARCH_MAX_LINES) + pad_y * 2.0;
 
+        let search_status = self.diff_search_status();
         let panel = components::QuickSearchBar::<Self>::new(
             "diff_search",
             &self.diff_search_bar,
-            self.diff_search_status(),
+            search_status,
         )
+        .status_label(components::quick_search_label(search_status, cx))
         .floating()
         .input(
             div()

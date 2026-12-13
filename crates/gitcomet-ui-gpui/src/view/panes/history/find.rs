@@ -930,6 +930,7 @@ impl HistoryView {
         };
 
         let panel = components::QuickSearchBar::<Self>::new("history_find", &bar, status)
+            .status_label(components::quick_search_label(status, cx))
             .floating()
             .input(input)
             .options(
