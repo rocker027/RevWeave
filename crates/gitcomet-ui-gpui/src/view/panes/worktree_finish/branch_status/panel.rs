@@ -688,7 +688,10 @@ fn unmerged_switch(
         .flex()
         .items_center()
         .gap_1p5()
-        .cursor_pointer()
+        .control_interaction(
+            controls::InteractionStyle::new(theme),
+            controls::InteractionState::default(),
+        )
         .text_size(theme.ui_text(12.0))
         .text_color(if on {
             theme.colors.status.warning.foreground
@@ -697,7 +700,7 @@ fn unmerged_switch(
         })
         .child(track)
         .child(language.text("Allow unmerged", "允許勾選未併入分支"))
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+        .on_activate(false, controls::ControlActivation::Action, cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             super::set_allow_unmerged(this, repo_id, !on);
             cx.notify();
         }))
@@ -771,22 +774,26 @@ fn clean_contained_button(
         .rounded(px(theme.radii.control))
         .border_1()
         .border_color(theme.colors.status.danger.border)
-        .bg(theme.colors.status.danger.background)
+        .control_interaction(
+            controls::InteractionStyle::new(theme)
+                .resting_background(theme.colors.status.danger.background),
+            controls::InteractionState::default().disabled(disabled),
+        )
         .text_size(theme.ui_text(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.colors.status.danger.foreground)
         .when(disabled, |d| d.opacity(0.42))
-        .when(!disabled, |d| {
-            d.cursor_pointer().on_click(cx.listener(
-                move |this, _: &gpui::ClickEvent, _, cx| {
+        .on_activate(
+            disabled,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                     if let Some(draft) = this.branch_status.as_mut() {
                         draft.checked = deletable.iter().cloned().collect();
                         draft.confirm_open = true;
                     }
                     cx.notify();
-                },
-            ))
-        })
+            }),
+        )
         .gitcomet_tooltip(
             theme,
             language

@@ -3,6 +3,7 @@
 
 use super::WorktreeFinishView;
 use super::model::{self, BaseChoice, BaseOption, GroupCheckState, RowLock};
+use crate::kit::click::PointerClickExt as _;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
 use crate::view::*;
@@ -404,16 +405,23 @@ fn group_toggle_button(
         .flex()
         .items_center()
         .gap_1p5()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            if let Some(draft) = this.branch_status.as_mut()
-                && !draft.collapsed.remove(&state)
-            {
-                draft.collapsed.insert(state);
-            }
-            super::reconcile_selected_branch(this, repo_id, cx);
-            cx.notify();
-        }))
+        .control_interaction(
+            controls::InteractionStyle::new(theme),
+            controls::InteractionState::default(),
+        )
+        .on_activate(
+            false,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                if let Some(draft) = this.branch_status.as_mut()
+                    && !draft.collapsed.remove(&state)
+                {
+                    draft.collapsed.insert(state);
+                }
+                super::reconcile_selected_branch(this, repo_id, cx);
+                cx.notify();
+            }),
+        )
         .child(icons::svg_icon(
             chevron,
             theme.colors.foreground.secondary,
@@ -555,7 +563,7 @@ fn row(
                 }
             }),
         )
-        .on_mouse_down(
+        .on_pointer_click(
             gpui::MouseButton::Right,
             cx.listener({
                 let name = name.clone();

@@ -190,6 +190,65 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
 }
 
 #[gpui::test]
+fn branch_status_nested_checks_and_context_actions_wait_for_a_completed_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = open_view(cx, measured_branch_status_state(RepoId(1), 0));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx)
+        });
+    });
+    redraw(cx);
+    let check = cx
+        .debug_bounds("branch_status_check_contained-topic")
+        .unwrap()
+        .center();
+    let row = cx
+        .debug_bounds("branch_status_row_contained-topic")
+        .unwrap()
+        .center();
+    let other = cx
+        .debug_bounds("branch_status_row_diverged-topic")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(check, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(other, gpui::MouseButton::Left, Default::default());
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert!(draft.checked.is_empty());
+        assert_eq!(draft.selected.as_deref(), Some("main"));
+    });
+    cx.simulate_click(check, Default::default());
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert!(draft.checked.contains("contained-topic"));
+        assert_eq!(draft.selected.as_deref(), Some("main"));
+    });
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    cx.simulate_mouse_up(other, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_some());
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert_eq!(draft.selected.as_deref(), Some("contained-topic"));
+        assert!(draft.checked.contains("contained-topic"));
+        assert!(!draft.confirm_open);
+    });
+}
+
+#[gpui::test]
 fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_confirm(
     cx: &mut gpui::TestAppContext,
 ) {

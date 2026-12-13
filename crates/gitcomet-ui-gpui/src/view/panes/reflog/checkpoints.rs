@@ -537,10 +537,14 @@ impl ReflogPaneView {
                         .min_w_0()
                         .gap_2()
                         .px_2()
-                        .cursor_pointer()
-                        .when(page.selected == Some(ix), |el| {
-                            el.bg(theme.colors.interaction.selected_background)
-                        })
+                        .control_interaction(
+                            controls::InteractionStyle::new(theme)
+                                .resting_background(theme.colors.surface.canvas),
+                            controls::InteractionState::default().selected(
+                                page.selected == Some(ix),
+                                theme.colors.interaction.selected_background,
+                            ),
+                        )
                         .text_size(theme.ui_text(12.))
                         .when_some(group, |row_element, (count, tree)| {
                             let toggle = page.revision.clone();
@@ -616,15 +620,19 @@ impl ReflogPaneView {
                                 .child(date),
                         )
                         .gitcomet_tooltip(theme, text.into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.checkpoints_current(id, &revision)
-                                && let Some(panel) = this.panels.get_mut(&id)
-                            {
-                                panel.checkpoints.revision = Arc::new(());
-                                panel.checkpoints.selected = Some(ix);
-                                cx.notify();
-                            }
-                        }))
+                        .on_activate(
+                            false,
+                            controls::ControlActivation::Composite,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.checkpoints_current(id, &revision)
+                                    && let Some(panel) = this.panels.get_mut(&id)
+                                {
+                                    panel.checkpoints.revision = Arc::new(());
+                                    panel.checkpoints.selected = Some(ix);
+                                    cx.notify();
+                                }
+                            }),
+                        )
                         .into_any_element(),
                 )
             })

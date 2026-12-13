@@ -1,5 +1,6 @@
 //! Path intersection is a review hint, independent of merge-tree conflicts.
 use super::{VisibilityChanged, WorktreeFinishView, setup::SetupDraft};
+use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
 use crate::view::*;
 use gitcomet_state::model::{FinishMode, RunPhase, WorktreeFinishRun};
@@ -95,7 +96,11 @@ pub(super) fn section(
                 .flex_none()
                 .min_w_0()
                 .truncate()
-                .cursor_pointer()
+                .control_interaction(
+                    controls::InteractionStyle::new(theme),
+                    controls::InteractionState::default()
+                        .selected(selected, theme.colors.interaction.selected_background),
+                )
                 .text_size(theme.ui_text(12.))
                 .text_color(theme.colors.accent.foreground)
                 .child(format!(
@@ -105,13 +110,17 @@ pub(super) fn section(
                     owners.len()
                 ))
                 .debug_selector(move || format!("finish_shared_path_{i}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(draft) = this.worktree_finish_setup.as_mut() {
-                        draft.shared_path = (!selected).then(|| key.clone());
-                        draft.shared_pair = None;
-                        cx.notify();
-                    }
-                }))
+                .on_activate(
+                    false,
+                    controls::ControlActivation::Action,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.worktree_finish_setup.as_mut() {
+                            draft.shared_path = (!selected).then(|| key.clone());
+                            draft.shared_pair = None;
+                            cx.notify();
+                        }
+                    }),
+                )
                 .gitcomet_tooltip(theme, label.into()),
         );
         if !selected {

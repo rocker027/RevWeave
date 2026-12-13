@@ -707,12 +707,16 @@ impl ReflogPaneView {
             "Reflog",
             self.panels[&repo_id].page == Page::Reflog,
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(panel) = this.panels.get_mut(&repo_id) {
-                panel.page = Page::Reflog;
-                cx.notify();
-            }
-        }))
+        .on_activate(
+            false,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _, _, cx| {
+                if let Some(panel) = this.panels.get_mut(&repo_id) {
+                    panel.page = Page::Reflog;
+                    cx.notify();
+                }
+            }),
+        )
         .debug_selector(|| "reflog_panel_tab".to_string())
         .child(close);
 

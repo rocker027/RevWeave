@@ -1,6 +1,7 @@
 //! Incremental review belongs to a repository and the actual base tree. A new
 //! tip can reuse a mark only when both sides of that file still match exactly.
 use super::*;
+use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::{Language, text};
 use crate::view::rows::FileListId;
 use gitcomet_core::domain::{CommitFileChange, FileMode, ObjectHash};
@@ -263,7 +264,13 @@ impl DetailsPaneView {
                     .debug_selector(move || key.to_string())
                     .min_w_0()
                     .truncate()
-                    .cursor_pointer()
+                    .control_interaction(
+                        controls::InteractionStyle::new(theme),
+                        controls::InteractionState::default().selected(
+                            selected == filter,
+                            theme.colors.interaction.selected_background,
+                        ),
+                    )
                     .px_1()
                     .py_0p5()
                     .text_size(theme.ui_text(12.))
@@ -277,9 +284,13 @@ impl DetailsPaneView {
                     })
                     .child(label.clone())
                     .gitcomet_tooltip(theme, label.into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_review_filter(id, filter, cx);
-                    })),
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::Action,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_review_filter(id, filter, cx);
+                        }),
+                    ),
             );
         }
         Some(
@@ -335,7 +346,10 @@ impl DetailsPaneView {
                 .id(("range_review_file", ix))
                 .debug_selector(move || format!("range_review_file_{ix}"))
                 .flex_none()
-                .cursor_pointer()
+                .control_interaction(
+                    controls::InteractionStyle::new(theme),
+                    controls::InteractionState::default(),
+                )
                 .px_1()
                 .text_size(theme.ui_text(14.))
                 .text_color(if mark == Mark::New {
@@ -345,26 +359,29 @@ impl DetailsPaneView {
                 })
                 .child(symbol)
                 .gitcomet_tooltip(theme, tip.into())
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if !event.standard_click() {
-                        return;
-                    }
-                    let Some(current) = this.active_repo().filter(|r| r.id == repo_id) else {
-                        return;
-                    };
-                    if scope(current).as_ref() != Some(&expected) {
-                        return;
-                    }
-                    this.store.dispatch(Msg::UpdateRepositoryPreference {
-                        repo_id,
-                        update: RepositoryPreferenceUpdate::ReviewFile {
-                            key: key.clone(),
-                            version: version.clone(),
-                            reviewed: mark != Mark::Reviewed,
-                        },
-                    });
-                }))
+                .on_activate(
+                    false,
+                    controls::ControlActivation::Nested,
+                    cx.listener(move |this, event: &ClickEvent, _, _| {
+                        if !event.standard_click() {
+                            return;
+                        }
+                        let Some(current) = this.active_repo().filter(|r| r.id == repo_id) else {
+                            return;
+                        };
+                        if scope(current).as_ref() != Some(&expected) {
+                            return;
+                        }
+                        this.store.dispatch(Msg::UpdateRepositoryPreference {
+                            repo_id,
+                            update: RepositoryPreferenceUpdate::ReviewFile {
+                                key: key.clone(),
+                                version: version.clone(),
+                                reviewed: mark != Mark::Reviewed,
+                            },
+                        });
+                    }),
+                )
                 .into_any_element(),
         )
     }
