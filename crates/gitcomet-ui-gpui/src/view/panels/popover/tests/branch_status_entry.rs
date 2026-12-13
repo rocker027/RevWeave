@@ -347,6 +347,47 @@ fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_conf
 }
 
 #[gpui::test]
+fn branch_status_check_slots_follow_zoom_and_title_bar_controls_stay_fixed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = open_view(cx, measured_branch_status_state(RepoId(1), 0));
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(1000.0)));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx);
+        });
+    });
+    redraw(cx);
+    let profile = cx.debug_bounds("commit_profile_button").unwrap().size;
+    for zoom in [80, 100, 150] {
+        crate::view::panels::tests::set_ui_scale_percent_for_test(cx, &view, zoom);
+        redraw(cx);
+        let scale = crate::ui_scale::UiScale::from_percent(zoom);
+        let check = cx
+            .debug_bounds("branch_status_check_contained-topic")
+            .unwrap();
+        let row = cx
+            .debug_bounds("branch_status_row_contained-topic")
+            .unwrap();
+        // Each edge is snapped to the nearest device pixel by layout.
+        let pixel = cx.update(|window, _| gpui::px(1.0 / window.scale_factor()));
+        assert!(
+            (check.size.width - scale.px(20.0)).abs() <= pixel,
+            "zoom {zoom}"
+        );
+        assert!(
+            (check.size.height - scale.px(18.0)).abs() <= pixel,
+            "zoom {zoom}"
+        );
+        assert!(row.contains(&check.center()));
+        assert_eq!(
+            cx.debug_bounds("commit_profile_button").unwrap().size,
+            profile
+        );
+    }
+}
+
+#[gpui::test]
 fn branch_status_arrow_keys_reveal_the_selected_row(cx: &mut gpui::TestAppContext) {
     let repo_id = RepoId(1);
     let (view, cx) = open_view(cx, measured_branch_status_state(repo_id, 24));

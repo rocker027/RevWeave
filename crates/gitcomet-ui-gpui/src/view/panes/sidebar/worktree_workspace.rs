@@ -146,6 +146,7 @@ impl SidebarPaneView {
             return panel;
         }
         let language = Language::current(cx);
+        let scale = ui_scale::UiScale::current(cx);
         let title = language.text("Worktrees", "工作樹");
         let Some(repo) = self.active_repo() else {
             return components::empty_state(
@@ -513,7 +514,7 @@ impl SidebarPaneView {
                         },
                     )
                     .start_slot(super::super::worktree_finish::setup::check_slot(
-                        theme, checked,
+                        theme, checked, scale,
                     ))
                     .style(components::ButtonStyle::Subtle)
                     .disabled(unavailable && !checked)
@@ -593,8 +594,7 @@ impl SidebarPaneView {
             );
         }
 
-        let split = page_width
-            .is_some_and(|width| layout::fits_columns(width, ui_scale::UiScale::current(cx)));
+        let split = page_width.is_some_and(|width| layout::fits_columns(width, scale));
         let finish = div()
             .flex_none()
             .when(

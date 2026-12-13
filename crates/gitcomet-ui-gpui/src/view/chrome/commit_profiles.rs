@@ -35,12 +35,12 @@ impl TitleBarView {
                 .start_slot(svg_icon(
                     "icons/git_commit.svg",
                     theme.colors.foreground.secondary,
-                    px(TITLE_BAR_ICON_SIZE_PX),
+                    chrome_scale().px(TITLE_BAR_ICON_SIZE_PX),
                 ))
                 .end_slot(svg_icon(
                     "icons/chevron_down.svg",
                     theme.colors.foreground.secondary,
-                    px(12.0),
+                    chrome_scale().px(12.0),
                 ))
                 .on_click_with_bounds(theme, cx, |this, _, bounds, window, cx| {
                     let _ = this.root_view.update(cx, |root, cx| {

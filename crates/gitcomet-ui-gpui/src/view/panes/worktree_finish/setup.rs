@@ -696,7 +696,11 @@ fn finish_impact(
     lines
 }
 
-pub(in crate::view) fn check_slot(theme: AppTheme, checked: bool) -> components::ButtonSlot {
+pub(in crate::view) fn check_slot(
+    theme: AppTheme,
+    checked: bool,
+    ui_scale: ui_scale::UiScale,
+) -> components::ButtonSlot {
     components::ButtonSlot::custom(move |disabled| {
         let color = if checked {
             theme.colors.accent.foreground
@@ -705,7 +709,7 @@ pub(in crate::view) fn check_slot(theme: AppTheme, checked: bool) -> components:
         };
         let color = theme.disabled_color_if(disabled, color);
         div()
-            .size(theme.ui_text(15.0))
+            .size(ui_scale.px(15.0))
             .flex_none()
             .flex()
             .items_center()
@@ -717,7 +721,7 @@ pub(in crate::view) fn check_slot(theme: AppTheme, checked: bool) -> components:
                 d.bg(color).child(icons::svg_icon(
                     "icons/check.svg",
                     theme.colors.surface.canvas,
-                    px(12.0),
+                    ui_scale.px(12.0),
                 ))
             })
     })
@@ -887,7 +891,8 @@ pub(in crate::view) fn panel(
 ) -> gpui::Div {
     let theme = this.theme;
     let language = Language::current(cx);
-    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    let scale = ui_scale::UiScale::current(cx);
+    let scaled_px = ui_scale::scaler(scale);
 
     let repo = this.state.repos.iter().find(|r| r.id == repo_id);
     let local_branches: Vec<String> = repo
@@ -1151,7 +1156,7 @@ pub(in crate::view) fn panel(
                     .gap_1()
                     .child(
                         components::Button::new(format!("worktree_finish_src_select_{ix}"), "")
-                            .start_slot(check_slot(theme, row.selected))
+                            .start_slot(check_slot(theme, row.selected, scale))
                             .style(components::ButtonStyle::Subtle)
                             .disabled(!can_select)
                             .on_click(theme, cx, move |this, _, window, cx| {
@@ -1292,7 +1297,7 @@ pub(in crate::view) fn panel(
                                 format!("worktree_finish_src_squash_{ix}"),
                                 language.text("Squash", "壓成單筆提交"),
                             )
-                            .start_slot(check_slot(theme, row.squash))
+                            .start_slot(check_slot(theme, row.squash, scale))
                             .style(components::ButtonStyle::Subtle)
                             .on_click(theme, cx, move |this, _e, _w, cx| {
                                 if let Some(draft) = this.worktree_finish_setup.as_mut()
@@ -1310,7 +1315,7 @@ pub(in crate::view) fn panel(
                                 format!("worktree_finish_src_remove_{ix}"),
                                 language.text("Remove folder after finish", "完成後移除資料夾"),
                             )
-                            .start_slot(check_slot(theme, row.remove_after))
+                            .start_slot(check_slot(theme, row.remove_after, scale))
                             .style(components::ButtonStyle::Subtle)
                             .disabled(!can_remove)
                             .on_click(theme, cx, move |this, _e, _w, cx| {
