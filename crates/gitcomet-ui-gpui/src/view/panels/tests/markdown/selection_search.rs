@@ -2817,18 +2817,22 @@ fn aligned_rows_are_highlighted_where_their_lines_are_painted(cx: &mut gpui::Tes
         (left - right).abs() <= px(1.0) && left > px(0.0),
         "the last line is highlighted centred: rect={last:?} text={text:?}"
     );
-    let space = {
-        let (left, right) = gaps(text, wrapped[0]);
-        left - right
-    };
+    // Selection is clipped to the text box. A nearly full line may show
+    // only part of its final space, so measure it on a line with room.
+    let space = wrapped
+        .iter()
+        .map(|rect| gaps(text, *rect))
+        .find_map(|(left, right)| (right > px(1.0)).then_some(left - right))
+        .expect("at least one line fits its entire trailing space");
     assert!(
         space > px(1.0) && space < px(20.0),
         "a wrapped line overhangs by one space: {space:?}"
     );
     for rect in wrapped {
         let (left, right) = gaps(text, *rect);
+        let expected_right = (left - space).max(px(0.0));
         assert!(
-            (left - right - space).abs() <= px(1.0) && left > px(0.0),
+            right >= px(0.0) && (right - expected_right).abs() <= px(1.0) && left > px(0.0),
             "every wrapped line is centred on its words: rect={rect:?} text={text:?}"
         );
     }
