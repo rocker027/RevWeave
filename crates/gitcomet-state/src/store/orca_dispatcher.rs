@@ -307,6 +307,18 @@ impl AgentDispatcher for OrcaCliDispatcher {
         ))
     }
 
+    fn sessions_for_overview(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AgentSession>> {
+        let json = self
+            .for_local_repair()
+            .with_timeout(std::time::Duration::from_secs(5))
+            .session_inventory(workspace, cancellation)?;
+        overview_sessions(&json)
+    }
+
     fn sessions_for_cleanup(
         &self,
         workspace: &Path,
@@ -528,6 +540,34 @@ pub(crate) fn parse_agent_launch(json: &Value) -> AgentLaunch {
     }
 }
 
+fn overview_sessions(json: &Value) -> Result<Vec<AgentSession>> {
+    let sessions = complete_cleanup_sessions(json)?;
+    // A paged or partial response cannot establish a negative result. Older
+    // local CLIs return just an array without pagination metadata.
+    for envelope in [json, &json["result"]] {
+        if ["partial", "hasMore", "truncated"].iter().any(|key| {
+            envelope
+                .get(*key)
+                .is_some_and(|flag| flag.as_bool() != Some(false))
+        }) || envelope
+            .get("nextCursor")
+            .is_some_and(|cursor| !cursor.is_null())
+            || envelope
+                .get("total")
+                .is_some_and(|n| n.as_u64() != Some(sessions.len() as u64))
+            || envelope
+                .get("ok")
+                .is_some_and(|flag| flag.as_bool() != Some(true))
+            || envelope.get("error").is_some_and(|error| !error.is_null())
+        {
+            return Err(Error::new(ErrorKind::Backend(
+                "Orca returned an incomplete overview.".into(),
+            )));
+        }
+    }
+    Ok(sessions)
+}
+
 fn complete_cleanup_sessions(json: &Value) -> Result<Vec<AgentSession>> {
     let incomplete = || {
         Error::new(ErrorKind::Backend(
@@ -622,6 +662,38 @@ pub(crate) fn parse_agent_sessions(json: &Value) -> Vec<AgentSession> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_sessions_never_treat_partial_or_unknown_results_as_inactive() {
+        use serde_json::json;
+        for reply in [
+            json!({"result":{"agents":[],"partial":true}}),
+            json!({"result":{"agents":[],"hasMore":true}}),
+            json!({"result":{"agents":[],"nextCursor":"page-2"}}),
+            json!({"result":{"agents":[],"total":1}}),
+            json!({"result":{"agents":[],"truncated":true}}),
+            json!({"truncated":true,"result":[]}),
+            json!({"ok":false,"result":[]}),
+            json!({"result":{"agents":[{"sessionId":"s","state":"suspended"}]}}),
+            json!({"result":{"agents":[{"state":"working"}]}}),
+        ] {
+            assert!(overview_sessions(&reply).is_err(), "{reply}");
+        }
+        assert!(overview_sessions(&json!({"result":[]})).unwrap().is_empty());
+        assert!(
+            overview_sessions(&json!({"result":{"agents":[],"total":0,"nextCursor":null}}))
+                .unwrap()
+                .is_empty()
+        );
+        let sessions = overview_sessions(&json!({"result":{"agents":[
+            {"sessionId":"1","state":"working","agent":"codex"},
+            {"sessionId":"2","state":"blocked","agent":"claude"},
+            {"sessionId":"3","state":"waiting"},
+            {"sessionId":"4","state":"done"}
+        ]}}))
+        .unwrap();
+        assert_eq!(sessions.iter().filter(|s| s.state.is_active()).count(), 3);
+    }
 
     #[test]
     fn cleanup_requires_a_complete_worktree_session_inventory() {

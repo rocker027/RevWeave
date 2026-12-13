@@ -186,12 +186,22 @@ pub(super) fn open_repository_window<'a>(
     &'a mut gpui::VisualTestContext,
 ) {
     // Independent of any Orca installation on the machine running the tests.
+    open_window_with_orca(cx, primary, primary.join("no-test-agent"))
+}
+
+fn open_window_with_orca<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    primary: &Path,
+    executable: PathBuf,
+) -> (
+    AppStore,
+    gpui::Entity<GitCometView>,
+    &'a mut gpui::VisualTestContext,
+) {
     let (store, events) = AppStore::new_test_with_agent_dispatcher(
         Arc::new(gitcomet_git_gix::GixBackend),
         Arc::new(
-            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(
-                primary.join("no-test-agent"),
-            ),
+            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(executable),
         ),
     );
     store.disable_repo_monitors_for_test();
@@ -755,6 +765,67 @@ fn worktree_workspace_refresh_picks_up_external_members_commits_and_edits(
         sync_view_snapshot(cx, &view);
         shows(cx, "worktree_workspace_row_0") && !shows(cx, "worktree_workspace_row_1")
     });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn worktree_overview_queries_local_sessions_and_expires_negative_results(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_core::test_support::script::write_executable;
+    let (_dir, root, primary) = primary_repo();
+    git(
+        &primary,
+        &["worktree", "add", "-qb", "topic", "../linked space"],
+    );
+    let cli = root.join("test-orca");
+    write_executable(
+        &cli,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.calls"
+[ "$#" = 7 ] && [ "$1 $2 $3 $5 $6 $7" = 'agent list --worktree --json --environment local' ] || exit 12
+if [ -e "$0.partial" ]; then
+    echo '{"ok":true,"result":{"agents":[],"partial":true}}'
+elif [ "$4" = "path:$(dirname "$0")/linked space" ]; then
+    echo '{"ok":true,"result":{"agents":[{"sessionId":"a","agent":"claude","state":"waiting"},{"sessionId":"b","agent":"codex","state":"blocked"}]}}'
+else
+    echo '{"ok":true,"result":{"agents":[{"sessionId":"old","agent":"codex","state":"done"}]}}'
+fi
+"#,
+    );
+    let (_store, view, cx) = open_window_with_orca(cx, &primary, cli.clone());
+    cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    assert!(!cli.with_extension("calls").exists());
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_activity_active_1", cx, &view);
+    assert!(shows(cx, "worktree_activity_none_0"));
+    click(cx, "worktree_overview_active");
+    assert!(shows(cx, "worktree_activity_active_0"));
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_agent");
+    assert!(!shows(cx, "worktree_overview_row_0"));
+    click(cx, "worktree_overview_all");
+    let calls = || {
+        std::fs::read_to_string(cli.with_extension("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(calls(), 2);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(61));
+    wait_for_sync_control("worktree_activity_expired_0", cx, &view);
+    assert!(!shows(cx, "worktree_activity_none_0"));
+    click(cx, "worktree_overview_unknown");
+    assert!(shows(cx, "worktree_activity_expired_1"));
+    std::fs::write(cli.with_extension("partial"), b"1").unwrap();
+    click(cx, "worktree_activity_refresh");
+    wait_for_sync_control("worktree_activity_unknown_1", cx, &view);
+    assert!(shows(cx, "worktree_activity_unknown_0"));
+    assert_eq!(calls(), 4);
+    assert!(git(&primary, &["status", "--porcelain"]).is_empty());
 }
 
 #[gpui::test]

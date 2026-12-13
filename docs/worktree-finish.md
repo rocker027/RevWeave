@@ -86,9 +86,17 @@ For a merge, the preview identifies ignored files in the target checkout that in
 In the main **Worktrees** page, select **All repositories** to inspect this
 window's open repositories. A shared Git directory appears once, even when
 several of its checkouts are open. Search by branch or path and filter by
-local changes, commits behind the primary checkout, conflicts, or the last
-observed agent reports from active Finish queues in this window. A missing
-report gives no information about agents running elsewhere.
+local changes, commits behind the primary checkout, conflicts or agent activity.
+
+On opening this overview, RevWeave asks the local Orca CLI for sessions at
+each registered checkout, one checkout at a time. **Active Orca** includes
+working, waiting and blocked sessions. **Finish reports** shows the last report
+from active Finish queues in this window, separately from that lookup.
+**Unverified** includes pending, failed, unavailable, incomplete and expired
+lookups. A complete list with no active sessions means only that none were
+observed by Orca at that moment. **Recheck Orca** refreshes the observations
+without rescanning Git. Results expire after 60 seconds or on leaving the
+overview. Cleanup always runs its own checks.
 
 This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
 with unknown status may still have changes. Selecting a row verifies its Git

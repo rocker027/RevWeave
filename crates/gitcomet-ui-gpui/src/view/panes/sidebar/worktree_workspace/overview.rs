@@ -9,6 +9,8 @@ use gitcomet_core::worktree_finish::AgentSessionState;
 use gitcomet_state::model::ItemPhase;
 use gitcomet_state::store::finish_temporary::{self, RetainedTarget};
 
+mod activity;
+
 #[derive(Clone)]
 struct Source {
     id: RepoId,
@@ -50,6 +52,7 @@ struct Row {
     tree: Worktree,
     status: WorktreeStatus,
     retained: Option<RetainedTarget>,
+    activity: activity::Observation,
 }
 #[derive(Default)]
 struct Snapshot {
@@ -94,6 +97,7 @@ fn scan(store: &AppStore, sources: Vec<Source>, cancel: &CancellationToken) -> S
                 let status = statuses.remove(&tree.path).unwrap_or_default();
                 snapshot.rows.push(Row {
                     source: source.clone(),
+                    activity: activity::Observation::default(),
                     primary: primary.clone(),
                     retained: store.retained_finish_target(source.id, source.lifetime, &tree),
                     tree,
@@ -185,6 +189,7 @@ impl SidebarPaneView {
                     && let Some(overview) = this.worktree_overview.as_mut()
                 {
                     overview.data = Some(data);
+                    this.check_overview_agents(cx);
                     cx.notify();
                 }
             });
@@ -362,7 +367,18 @@ impl SidebarPaneView {
                     lang.text("Refresh", "重新整理"),
                 )
                 .style(components::ButtonStyle::Outlined)
-                .on_click(theme, cx, |this, _, _, cx| this.load_overview(cx)),
+                .on_click(theme, cx, |this, _, _, cx| this.load_overview(cx))
+                .debug_selector(|| "worktree_overview_refresh".into()),
+            )
+            .child(
+                components::Button::new(
+                    "worktree_activity_refresh",
+                    lang.text("Recheck Orca", "重查 Orca"),
+                )
+                .style(components::ButtonStyle::Subtle)
+                .disabled(overview.data.is_none())
+                .on_click(theme, cx, |this, _, _, cx| this.check_overview_agents(cx))
+                .debug_selector(|| "worktree_activity_refresh".into()),
             );
         for (filter, id, label) in [
             (0, "worktree_overview_all", lang.text("All", "全部")),
@@ -378,9 +394,19 @@ impl SidebarPaneView {
                 lang.text("Conflicts", "有衝突"),
             ),
             (
+                6,
+                "worktree_overview_active",
+                lang.text("Active Orca", "Orca 占用中"),
+            ),
+            (
+                7,
+                "worktree_overview_unknown",
+                lang.text("Unverified", "占用未確認"),
+            ),
+            (
                 4,
                 "worktree_overview_agent",
-                lang.text("AI reports", "AI 回報"),
+                lang.text("Finish reports", "收尾回報"),
             ),
             (
                 5,
@@ -427,6 +453,7 @@ impl SidebarPaneView {
             .overflow_y_scroll();
         let mut visible = 0;
         let mut stale = overview.stale;
+        let now = cx.background_executor().now();
         for (index, row) in data.rows.iter().enumerate() {
             if !row.source.valid(&self.state) {
                 stale = true;
@@ -436,6 +463,7 @@ impl SidebarPaneView {
             let path = self.cached_path_display(&row.tree.path);
             let primary = self.cached_path_display(&row.primary);
             let agent = agent_status(&self.state, &row.tree.path, lang);
+            let activity = row.activity.label(now, lang);
             let status = &row.status;
             let matches = match overview.filter {
                 1 => status.dirty.is_some_and(|n| n > 0),
@@ -443,6 +471,8 @@ impl SidebarPaneView {
                 3 => status.conflicts.is_some_and(|n| n > 0),
                 4 => agent.is_some(),
                 5 => row.retained.is_some(),
+                6 => activity.kind == "active",
+                7 => !matches!(activity.kind, "active" | "none"),
                 _ => true,
             };
             if !matches
@@ -450,6 +480,7 @@ impl SidebarPaneView {
                     label.to_lowercase().contains(word)
                         || path.to_lowercase().contains(word)
                         || primary.to_lowercase().contains(word)
+                        || activity.text.to_lowercase().contains(word)
                 })
             {
                 continue;
@@ -469,8 +500,10 @@ impl SidebarPaneView {
             if let Some(n) = status.conflicts.filter(|n| *n > 0) {
                 details += &format!("   ⚠ {n} {}", lang.text("conflicts", "項衝突"));
             }
+            let kind = activity.kind;
+            let mut occupancy = activity.text;
             if let Some(agent) = agent {
-                details += &format!("   {agent}");
+                occupancy += &format!("   ·   {agent}");
             }
             let disabled = !status.available || overview.navigating;
             let selector = visible;
@@ -523,7 +556,19 @@ impl SidebarPaneView {
                         .text_color(theme.colors.foreground.secondary)
                         .child(path.clone()),
                 )
-                .gitcomet_tooltip(theme, format!("{primary}\n{path}").into())
+                .child(
+                    div()
+                        .debug_selector(move || format!("worktree_activity_{kind}_{selector}"))
+                        .truncate()
+                        .text_size(theme.ui_text(12.))
+                        .text_color(if kind == "active" {
+                            theme.colors.accent.foreground
+                        } else {
+                            theme.colors.foreground.secondary
+                        })
+                        .child(occupancy.clone()),
+                )
+                .gitcomet_tooltip(theme, format!("{primary}\n{path}\n{occupancy}").into())
                 .on_activate(
                     disabled,
                     controls::ControlActivation::ManagedFocus,

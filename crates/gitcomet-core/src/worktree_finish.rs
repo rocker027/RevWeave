@@ -308,6 +308,15 @@ pub trait AgentDispatcher: Send + Sync {
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentSession>>;
 
+    /// A point-in-time observation for display only. Never authorizes cleanup.
+    fn sessions_for_overview(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AgentSession>> {
+        self.sessions_for_cleanup(workspace, cancellation)
+    }
+
     /// Directory removal requires a complete inventory, including sessions without usable IDs.
     fn sessions_for_cleanup(
         &self,
