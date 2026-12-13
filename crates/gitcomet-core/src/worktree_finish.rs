@@ -54,6 +54,18 @@ pub enum FinishOperation {
     Other(SequencerState),
 }
 
+/// Advisory result for a single step in a pinned ordinary merge sequence.
+/// A prediction is never proof that a source can be integrated or removed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergePrediction {
+    AlreadyIncluded,
+    FastForward,
+    MergeCommit,
+    Conflict(Vec<PathBuf>),
+    Unknown(String),
+    NotRun,
+}
+
 /// Read-only preview of integrating `source` into/onto `target`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IntegrationPreview {

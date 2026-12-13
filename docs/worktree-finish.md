@@ -22,7 +22,7 @@ With focus in the worktree list, type `/` to search. Use `↓` from the search f
 
 1. Choose **Finish…** on a worktree to preview it directly. Use **+ Add sources** to expand the list, or start with several checked rows on the Worktrees page.
 2. Click a branch name to inspect it. Check the box or press **Space** with the list focused to include or exclude it. New sources go to the end of the batch. With one source checked, **Hide list** returns to the compact preview without changing its options.
-3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
+3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each source row compares against the initial target. Use **Simulate merge order** to see how earlier merges affect the next steps.
 4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
 
 When several sources in a **Merge** preview change the same path, expand
@@ -55,6 +55,14 @@ Both per-source checkboxes (**Squash** and **Remove folder after finish**) defau
 Before confirming, the summary shows the source order, which branches will change, and the full path of each folder selected for removal. If the preview is blocked, fix the reported issue and click **Refresh preview**.
 
 For a merge, the preview identifies ignored files in the target checkout that incoming changes would overwrite. RevWeave checks again before merging. Move the reported local file aside before retrying.
+
+### Simulate merge order
+
+Select **Merge** and two or more sources with **Squash** off. When the individual previews are ready, choose **Simulate merge order** in the details pane. The list starts at the displayed target commit and shows each source in order. A fast-forward advances the projected tip. A clean non-fast-forward merge creates a temporary commit with both parents. An already included source leaves the projected tip unchanged.
+
+At the first predicted conflict, review the listed paths. A conflict or an unknown result stops the simulation, and later steps are marked **Not simulated**. Use **Move up** or **Move down** and run the simulation again to compare another order. You can cancel a running simulation. If a branch or worktree has changed, refresh the preview first.
+
+This is an estimate using local commits and the projected target's committed attributes. Git runs in a private temporary repository and discards the synthesized objects. It does not include uncommitted edits or machine-specific attribute overrides. Configured custom merge drivers make the preview unavailable. The result never authorizes an operation. Confirmation, per-step checks and cleanup checks still run independently.
 
 ## Target host & temporary worktrees
 

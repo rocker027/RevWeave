@@ -265,7 +265,7 @@ impl ComparisonIndex {
     }
 }
 
-fn comparison_alternates(objects: &Path) -> Result<OsString> {
+pub(super) fn quoted_alternate(objects: &Path) -> Result<OsString> {
     let bytes = gix::path::into_bstr(objects).map_err(|err| {
         Error::new(ErrorKind::Backend(format!(
             "encode Git object directory: {err}"
@@ -276,11 +276,16 @@ fn comparison_alternates(objects: &Path) -> Result<OsString> {
     let quoted = std::str::from_utf8(quoted.as_ref()).expect("Git C-style quotes are ASCII");
     // The quote helper can leave ASCII paths unchanged, but an alternate entry
     // may contain Git's platform-specific path-list delimiter.
-    let mut alternates = if quoted.starts_with('"') {
+    let alternates = if quoted.starts_with('"') {
         OsString::from(quoted)
     } else {
         OsString::from(format!("\"{quoted}\""))
     };
+    Ok(alternates)
+}
+
+fn comparison_alternates(objects: &Path) -> Result<OsString> {
+    let mut alternates = quoted_alternate(objects)?;
     if let Some(existing) =
         std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").filter(|value| !value.is_empty())
     {

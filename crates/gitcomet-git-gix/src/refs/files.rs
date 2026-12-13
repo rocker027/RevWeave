@@ -4,9 +4,39 @@ use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::Result;
 use gix::bstr::ByteSlice as _;
 use rustc_hash::FxHashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+
+/// Only a newly allocated, private bare repository may receive projected
+/// heads. The caller cannot supply an existing repository or worktree path.
+pub(crate) struct TemporaryRepository(tempfile::TempDir);
+
+impl TemporaryRepository {
+    pub(crate) fn new(kind: gix::hash::Kind) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        fs::create_dir(path.join("objects"))?;
+        fs::create_dir(path.join("refs"))?;
+        fs::write(path.join("HEAD"), "ref: refs/heads/unused\n")?;
+        fs::write(
+            path.join("config"),
+            format!(
+                "[core]\nrepositoryFormatVersion = 1\nbare = true\n[extensions]\nobjectFormat = {kind}\n"
+            ),
+        )?;
+        Ok(Self(dir))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    pub(crate) fn set_detached_head(&self, id: gix::ObjectId) -> Result<()> {
+        fs::write(self.path().join("HEAD"), format!("{id}\n"))?;
+        Ok(())
+    }
+}
 
 pub(crate) fn reflog_lines_rev(
     platform: &mut gix::refs::file::log::iter::Platform<'_, '_>,

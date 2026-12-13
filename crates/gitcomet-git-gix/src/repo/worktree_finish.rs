@@ -42,8 +42,15 @@ impl GixRepo {
         cancellation: &CancellationToken,
     ) -> Result<IntegrationPreview> {
         cancellation.check_cancelled()?;
-        validate_hex_commit_id(target)?;
-        validate_hex_commit_id(source)?;
+        let kind = self.repo().object_hash();
+        if [target, source]
+            .into_iter()
+            .any(|id| super::object_id_from_commit_id(id, kind).is_none())
+        {
+            return Err(Error::new(ErrorKind::Unsupported(
+                "Merge previews require full commit IDs.",
+            )));
+        }
 
         let (behind, ahead) = self.rev_list_left_right_count(target, source, cancellation)?;
         cancellation.check_cancelled()?;
@@ -55,7 +62,7 @@ impl GixRepo {
         cancellation.check_cancelled()?;
 
         let target_tree = self.commit_tree_id(target, cancellation)?;
-        let (tree, conflicts) = self.merge_tree_result(target.as_ref(), source, cancellation)?;
+        let (tree, conflicts) = self.merge_tree_result(target, source, cancellation)?;
         let merged_tree = conflicts.is_none().then_some(tree);
         let conflict_paths = conflicts.unwrap_or_default();
         cancellation.check_cancelled()?;
@@ -797,43 +804,17 @@ impl GixRepo {
         Ok((!sha.is_empty()).then(|| TreeId::from(sha)))
     }
 
-    pub(super) fn merge_tree_result(
-        &self,
-        target: &str,
-        source: &CommitId,
-        cancellation: &CancellationToken,
-    ) -> Result<(TreeId, Option<Vec<PathBuf>>)> {
-        let mut cmd = self.git_workdir_cmd();
-        cmd.arg("merge-tree")
-            .arg("--write-tree")
-            .arg("-z")
-            .arg("--name-only")
-            .arg(target)
-            .arg(source.as_ref());
-        let output = run_command_with_timeout(
-            cmd,
-            "git merge-tree --write-tree -z --name-only",
-            git_command_timeout(),
-            Some(cancellation),
-        )?;
-        let conflicts = match output.status.code() {
-            Some(0) => None,
-            Some(1) => Some(parse_merge_tree_conflict_paths(&output.stdout)?),
-            _ => {
-                return Err(git_command_failed_error(
-                    "git merge-tree --write-tree",
-                    output,
-                ));
-            }
-        };
-        let first = output.stdout.split(|b| *b == 0).next().unwrap_or_default();
-        let tree = gix::ObjectId::from_hex(first).map_err(|err| {
-            Error::new(ErrorKind::Backend(format!("invalid merge tree ID: {err}")))
-        })?;
-        Ok((TreeId::from(tree.to_string()), conflicts))
+    pub(super) fn check_merge_ignored_collisions_impl(&self, source: &CommitId) -> Result<()> {
+        // The guard immediately before a real Git operation must use the same
+        // checkout, attributes and options as the operation itself.
+        self.check_ignored_destinations(source, false)
     }
 
-    pub(super) fn check_merge_ignored_collisions_impl(&self, source: &CommitId) -> Result<()> {
+    pub(super) fn preview_merge_ignored_collisions(&self, source: &CommitId) -> Result<()> {
+        self.check_ignored_destinations(source, true)
+    }
+
+    fn check_ignored_destinations(&self, source: &CommitId, preview: bool) -> Result<()> {
         validate_hex_commit_id(source)?;
         let token = CancellationToken::new();
         let mut cmd = self.git_workdir_cmd();
@@ -853,8 +834,15 @@ impl GixRepo {
         // --no-overwrite-ignore. Its result tree accounts for directory renames
         // and paths relocated by file/directory conflicts. Use the same ref
         // spellings as the merge so the conflict filenames match.
-        let (tree, _) = self.merge_tree_result("HEAD", source, &token)?;
-        let mut cmd = self.git_workdir_cmd();
+        let scratch = preview
+            .then(|| super::merge_preview::MergeSandbox::at_head(self, &token))
+            .transpose()?;
+        let command = || match &scratch {
+            Some(dir) => dir.command(),
+            None => self.git_workdir_cmd(),
+        };
+        let (tree, _) = super::merge_preview::merge_tree(command(), "HEAD", source, &token)?;
+        let mut cmd = command();
         cmd.args([
             "diff",
             "--no-ext-diff",
@@ -905,6 +893,7 @@ impl GixRepo {
         let range = format!("{}..{}", target.as_ref(), source.as_ref());
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("log")
+            .arg("--no-show-signature")
             .arg("--reverse")
             .arg(format!("--max-count={MAX_PREVIEW_SUBJECTS}"))
             .arg("--format=%s")
@@ -927,7 +916,15 @@ impl GixRepo {
     ) -> Result<Vec<PathBuf>> {
         let range = format!("{}...{}", target.as_ref(), source.as_ref());
         let mut cmd = self.git_workdir_cmd();
-        cmd.arg("diff").arg("--name-only").arg("-z").arg(&range);
+        cmd.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "-z",
+            &range,
+            "--",
+        ]);
         let bytes =
             run_git_capture_bytes_cancellable(cmd, "git diff --name-only -z", cancellation)?;
         let mut paths = Vec::new();
@@ -1343,7 +1340,7 @@ fn run_step_preserving_auth_error(
     Ok(FinishStepCommandOutput::from_output(cmd_out))
 }
 
-fn parse_merge_tree_conflict_paths(stdout: &[u8]) -> Result<Vec<PathBuf>> {
+pub(super) fn parse_merge_tree_conflict_paths(stdout: &[u8]) -> Result<Vec<PathBuf>> {
     // Format of `git merge-tree --write-tree -z --name-only` on conflict (exit 1):
     // <tree-oid>\0<conflict-path-1>\0<conflict-path-2>\0\0<informational-messages...>
     let mut fields = stdout.split(|b| *b == 0);

@@ -1,17 +1,10 @@
 //! A single path at two pinned source tips. The setup stays mounted logically
 //! while the diff is visible. Re-check Git before opening either comparison.
+use super::super::pins::{self, Tip};
 use super::*;
 use gitcomet_core::services::{CancellationToken, ComparisonOptions, GitRepository};
-use gitcomet_core::worktree_identity::is_registered_worktree;
 use gitcomet_extension_api::{DiffPane, DiffSnapshot};
 use gitcomet_state::model::WorktreeFinishRunId;
-
-#[derive(Clone, PartialEq, Eq)]
-struct Tip {
-    worktree: PathBuf,
-    branch: String,
-    commit: CommitId,
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Selection {
@@ -34,14 +27,7 @@ impl Selection {
         let RunPhase::AwaitingConfirm { fingerprint } = run.phase else {
             return None;
         };
-        let tip = |ix: usize| {
-            let source = run.sources.get(ix)?;
-            Some(Tip {
-                branch: source.branch.clone(),
-                commit: source.locked_head.clone()?,
-                worktree: source.path.clone(),
-            })
-        };
+        let tip = |ix| Tip::capture(run.sources.get(ix)?);
         Some(Self {
             repo: run.origin_repo_id,
             lifetime: draft.lifetime,
@@ -80,28 +66,7 @@ impl Selection {
     }
 
     fn verify(&self, repo: &dyn GitRepository, cancel: &CancellationToken) -> bool {
-        if cancel.is_cancelled() {
-            return false;
-        }
-        let Some(common) = repo.common_dir() else {
-            return false;
-        };
-        let Ok(trees) = repo.list_worktrees(cancel) else {
-            return false;
-        };
-        self.tips.iter().all(|tip| {
-            trees.iter().any(|tree| {
-                tree.path == tip.worktree
-                    && !tree.bare
-                    && !tree.detached
-                    && tree.branch.as_ref() == Some(&tip.branch)
-                    && tree.head.as_ref() == Some(&tip.commit)
-                    && is_registered_worktree(&common, tree)
-            })
-        }) && !cancel.is_cancelled()
-            && repo
-                .resolve_ref_commit(&format!("refs/heads/{}", self.target.0))
-                .is_ok_and(|id| id.as_ref() == Some(&self.target.1))
+        pins::verify(repo, &self.target, None, &self.tips, cancel)
     }
 
     fn read(&self, repo: &dyn GitRepository, full: bool, cancel: &CancellationToken) -> Read {

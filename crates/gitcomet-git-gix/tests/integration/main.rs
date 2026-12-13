@@ -29,6 +29,7 @@ mod gitignore;
 mod large_files;
 mod log;
 mod maintenance;
+mod merge_sequence;
 mod operation_identity;
 mod operation_lease_guard;
 mod patch;

@@ -466,6 +466,7 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     };
     let sources = draft.selected_requests();
     if sources.is_empty() || draft.target_branch.is_empty() {
+        this.simulation = None;
         draft.show_shared = false;
         draft.shared_path = None;
         draft.shared_pair = None;
@@ -477,6 +478,7 @@ pub(in crate::view) fn trigger_preview_if_needed(this: &mut WorktreeFinishView) 
     if draft.preview_request == PreviewRequest::Sent(key) {
         return;
     }
+    this.simulation = None;
     draft.show_shared = false;
     draft.shared_path = None;
     draft.shared_pair = None;
@@ -1032,6 +1034,11 @@ pub(in crate::view) fn panel(
         .gap_2();
     if let Some(run) = matching_run.as_ref()
         && let Some(section) = super::overlap::section(run, &draft, theme, language, cx)
+    {
+        detail = detail.child(section);
+    }
+    if let Some(run) = matching_run.as_ref()
+        && let Some(section) = super::sequence::section(this, run, &draft, language, cx)
     {
         detail = detail.child(section);
     }
@@ -1647,8 +1654,8 @@ pub(in crate::view) fn panel(
             theme,
             language
                 .text(
-                    "Previews use the initial target. Earlier merges may affect later results.",
-                    "預覽以起始目標為準，先前的合併可能影響後續結果。",
+                    "Individual previews use the initial target. Earlier merges may affect later results.",
+                    "各來源的個別預覽以起始目標為準。之前的合併可能影響後續結果。",
                 )
                 .to_owned(),
         ));

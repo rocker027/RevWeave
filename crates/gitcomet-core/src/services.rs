@@ -2436,6 +2436,20 @@ pub trait GitRepository: Send + Sync {
         )))
     }
 
+    /// Simulate ordinary merges in order using only local commits. Return one
+    /// result per source, with NotRun after the first conflict or unknown.
+    fn merge_sequence_preview(
+        &self,
+        _target: &CommitId,
+        _sources: &[CommitId],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::worktree_finish::MergePrediction>> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "merge sequence preview is not implemented for this backend",
+        )))
+    }
+
     /// Captures the authoritative worktree state snapshot for worktree-finish transitions.
     fn finish_snapshot(
         &self,

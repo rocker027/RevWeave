@@ -74,6 +74,7 @@ mod lfs;
 mod line_stats;
 mod log;
 mod maintenance;
+mod merge_preview;
 mod mergetool;
 mod mergetool_builtin;
 pub(crate) mod object_store;
@@ -2191,7 +2192,19 @@ impl GitRepository for GixRepo {
         cancellation: &CancellationToken,
     ) -> Result<gitcomet_core::worktree_finish::IntegrationPreview> {
         let _operation = self.operation_lease()?;
-        self.integration_preview_impl(target, source, cancellation)
+        crate::util::with_local_objects_only(|| {
+            self.integration_preview_impl(target, source, cancellation)
+        })
+    }
+
+    fn merge_sequence_preview(
+        &self,
+        target: &CommitId,
+        sources: &[CommitId],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::worktree_finish::MergePrediction>> {
+        let _operation = self.operation_lease()?;
+        self.merge_sequence_preview_impl(target, sources, cancellation)
     }
 
     fn finish_snapshot(
@@ -2271,7 +2284,7 @@ impl GitRepository for GixRepo {
     fn check_merge_ignored_collisions(&self, source: &CommitId) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.check_merge_ignored_collisions_impl(source)
+        crate::util::with_local_objects_only(|| self.preview_merge_ignored_collisions(source))
     }
 
     fn rollback_to_head_checked(

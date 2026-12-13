@@ -8,8 +8,10 @@ pub(in crate::view) mod branch_status;
 pub(in crate::view) mod conflict_file;
 mod keyboard;
 mod overlap;
+mod pins;
 mod preview;
 mod queue;
+mod sequence;
 pub(in crate::view) use queue::result_summary;
 pub(in crate::view) mod setup;
 
@@ -23,6 +25,7 @@ pub(in crate::view) struct WorktreeFinishView {
     pub(in crate::view) route: Option<(RepoId, WorktreePopoverKind)>,
     pub(in crate::view) worktree_finish_setup: Option<setup::SetupDraft>,
     inspection: Option<overlap::Inspection>,
+    simulation: Option<sequence::Simulation>,
     pub(in crate::view) branch_status: Option<branch_status::BranchStatusDraft>,
     worktree_finish_squash_input: Entity<components::TextInput>,
     pub(in crate::view) worktree_finish_target_filter_input: Entity<components::TextInput>,
@@ -105,6 +108,7 @@ impl WorktreeFinishView {
                     return;
                 }
                 setup::sync_pending_setup(this, windows_changed, cx);
+                sequence::discard_outdated(this);
                 if let Some((repo_id, WorktreePopoverKind::BranchStatus)) = this.route.clone() {
                     branch_status::sync(this, repo_id, cx);
                     branch_status::finish_action::sync_pending(this, repo_id, cx);
@@ -131,6 +135,7 @@ impl WorktreeFinishView {
             route: None,
             worktree_finish_setup: None,
             inspection: None,
+            simulation: None,
             branch_status: None,
             worktree_finish_squash_input: squash_input,
             worktree_finish_target_filter_input: filter_input,
@@ -229,6 +234,7 @@ impl WorktreeFinishView {
         self.route = Some((repo_id, kind.clone()));
         self.worktree_finish_setup = None;
         self.inspection = None;
+        self.simulation = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();
@@ -260,6 +266,7 @@ impl WorktreeFinishView {
         self.route = Some((repo_id, WorktreePopoverKind::FinishQueue { run_id }));
         self.worktree_finish_setup = None;
         self.inspection = None;
+        self.simulation = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();
@@ -281,6 +288,7 @@ impl WorktreeFinishView {
         }
         self.worktree_finish_setup = None;
         self.inspection = None;
+        self.simulation = None;
         self.branch_status = None;
         self.selected_path = None;
         self.sources_scroll = ScrollHandle::new();

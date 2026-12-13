@@ -64,6 +64,183 @@ fn open_batch<'a>(
     (store, view, cx)
 }
 
+// The usual simulate_click drains the executor after each event. Dispatch
+// directly so Cancel and a new request can run before the old worker returns.
+fn click_before_jobs(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let position = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector}"))
+        .center();
+    let modifiers = gpui::Modifiers::default();
+    let button = gpui::MouseButton::Left;
+    for event in [
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button: None,
+        }),
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+        }),
+    ] {
+        cx.update(|window, app| {
+            let _ = window.dispatch_event(event, app);
+        });
+    }
+    cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+}
+
+#[gpui::test]
+fn worktree_finish_cancels_pending_simulations_before_retry_reordering_and_close(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, primary, sources) = batch_fixture();
+    let refs = git(&primary, &["show-ref"]);
+    let (store, view, cx) = open_batch(cx, &primary, &sources);
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    click_before_jobs(cx, "finish_sequence_start");
+    click_before_jobs(cx, "finish_sequence_cancel");
+    assert!(shows(cx, "finish_sequence_start"));
+    click_before_jobs(cx, "finish_sequence_start");
+    click_before_jobs(cx, "worktree_finish_src_down_1");
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    assert!(!shows(cx, "finish_sequence_again"));
+    assert!(!shows(cx, "finish_sequence_stale"));
+    click_before_jobs(cx, "finish_sequence_start");
+    click_before_jobs(cx, "worktree_finish_setup_cancel");
+    cx.run_until_parked();
+    test_support::redraw(cx);
+    assert!(!shows(cx, "finish_sequence_again"));
+    assert!(!shows(cx, "worktree_finish_confirm_go"));
+    assert!(
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .iter()
+            .all(|r| r.is_initial_draft())
+    );
+    assert_eq!(refs, git(&primary, &["show-ref"]));
+    assert!(git(&primary, &["status", "--porcelain"]).is_empty());
+}
+
+#[gpui::test]
+fn worktree_finish_simulates_selected_order_and_stops_at_the_first_conflict(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, primary, sources) = batch_fixture();
+    // Identical edits made in the same second can have the same commit ID.
+    // Give the third edit its own subject, keeping it a sibling, not a descendant.
+    git(&sources[2], &["commit", "--amend", "-qm", "separate tip"]);
+    assert_eq!(
+        git(
+            &primary,
+            &[
+                "rev-list",
+                "--left-right",
+                "--count",
+                "feature-z...feature-c"
+            ]
+        ),
+        b"1\t1\n"
+    );
+    let refs = git(&primary, &["show-ref"]);
+    let (store, view, cx) = open_batch(cx, &primary, &sources);
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    assert!(!shows(cx, "finish_sequence_ff_0"));
+    click(cx, "finish_sequence_start");
+    wait_for_sync_control("finish_sequence_again", cx, &view);
+    for key in [
+        "finish_sequence_ff_0",
+        "finish_sequence_conflict_1",
+        "finish_sequence_path_0",
+        "finish_sequence_skipped_2",
+    ] {
+        assert!(shows(cx, key), "{key}");
+    }
+    assert!(
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .last()
+            .unwrap()
+            .can_confirm()
+    );
+
+    click(cx, "worktree_finish_src_inspect_2");
+    click(cx, "worktree_finish_src_down_2");
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    assert!(!shows(cx, "finish_sequence_conflict_1"));
+    click(cx, "finish_sequence_start");
+    wait_for_sync_control("finish_sequence_again", cx, &view);
+    for key in [
+        "finish_sequence_ff_0",
+        "finish_sequence_merge_1",
+        "finish_sequence_conflict_2",
+        "finish_sequence_path_0",
+    ] {
+        assert!(shows(cx, key), "{key}");
+    }
+    assert!(!shows(cx, "finish_sequence_skipped_2"));
+    assert_eq!(refs, git(&primary, &["show-ref"]));
+    assert!(git(&primary, &["status", "--porcelain"]).is_empty());
+    assert!(
+        store
+            .snapshot()
+            .worktree_finish_runs
+            .last()
+            .unwrap()
+            .can_confirm()
+    );
+
+    // A repeat request re-reads all source refs and the target, not just the
+    // displayed branch, and offers a fresh independent preview on drift.
+    git(
+        &sources[2],
+        &["commit", "--allow-empty", "-qm", "move a source"],
+    );
+    click(cx, "finish_sequence_again");
+    wait_for_sync_control("finish_sequence_stale", cx, &view);
+    assert!(!shows(cx, "finish_sequence_ff_0"));
+    click(cx, "finish_sequence_refresh");
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    git(&primary, &["commit", "--allow-empty", "-qm", "move target"]);
+    click(cx, "finish_sequence_start");
+    wait_for_sync_control("finish_sequence_stale", cx, &view);
+    assert!(!shows(cx, "finish_sequence_conflict_2"));
+    assert!(!primary.join(".git/MERGE_HEAD").exists());
+}
+
+#[gpui::test]
+fn worktree_finish_sequence_is_unavailable_for_squash_or_rebase(cx: &mut gpui::TestAppContext) {
+    let (_dir, primary, sources) = batch_fixture();
+    let refs = git(&primary, &["show-ref"]);
+    let (_store, view, cx) = open_batch(cx, &primary, &sources);
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    click(cx, "worktree_finish_src_squash_1");
+    wait_for_sync_control("finish_sequence_unsupported", cx, &view);
+    assert!(!shows(cx, "finish_sequence_start"));
+    click(cx, "worktree_finish_src_squash_1");
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    click(cx, "worktree_finish_mode_rebase");
+    wait_for_sync_control("finish_sequence_unsupported", cx, &view);
+    assert!(!shows(cx, "finish_sequence_start"));
+    click(cx, "worktree_finish_mode_merge");
+    wait_for_sync_control("finish_sequence_start", cx, &view);
+    assert_eq!(refs, git(&primary, &["show-ref"]));
+}
+
 #[gpui::test]
 fn worktree_finish_shared_paths_select_tips_inspect_return_and_reject_moved_sources(
     cx: &mut gpui::TestAppContext,
