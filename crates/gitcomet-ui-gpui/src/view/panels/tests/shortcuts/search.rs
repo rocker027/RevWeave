@@ -929,6 +929,47 @@ fn diff_search_match_state(
 }
 
 #[gpui::test]
+fn diff_search_placeholder_tracks_the_live_language_without_resetting_the_query(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::localization::Language;
+
+    cx.update(|app| app.set_global(Language::TraditionalChinese));
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    open_diff_search_on_two_hunk_diff(cx, &view, RepoId(70550), "diff_search_language");
+    let input = cx.update(|_, app| {
+        view.read(app)
+            .diff_renderer
+            .read(app)
+            .diff_search_input
+            .clone()
+    });
+    cx.update(|_, app| assert_eq!(input.read(app).placeholder(), "搜尋差異"));
+
+    set_diff_search_text(cx, &view, "new");
+    let matches = diff_search_match_state(cx, &view);
+    assert!(matches.0 > 0);
+    for (language, expected) in [
+        (Language::English, "Search diff"),
+        (Language::TraditionalChinese, "搜尋差異"),
+    ] {
+        cx.update(|_, app| {
+            app.set_global(language);
+            app.refresh_windows();
+        });
+        draw_and_drain_test_window(cx);
+        cx.update(|_, app| {
+            assert_eq!(input.read(app).placeholder(), expected);
+            assert_eq!(input.read(app).text(), "new");
+        });
+        assert_eq!(diff_search_match_state(cx, &view), matches);
+    }
+}
+
+#[gpui::test]
 fn diff_search_arrow_buttons_step_through_matches(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) = cx.add_window_view(|window, cx| {

@@ -1555,6 +1555,11 @@ impl DiffRenderer {
             return None;
         }
 
+        let placeholder = crate::localization::text(cx, "Search diff", "搜尋差異");
+        if self.diff_search_input.read(cx).placeholder() != placeholder {
+            self.diff_search_input
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
         let ui_scale =
             ui_scale::UiScale::from_percent(ui_scale_percent).with_appearance(theme.metrics);
         // Pad the first line onto the centre of the bar's control row.
