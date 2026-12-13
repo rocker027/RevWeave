@@ -129,3 +129,96 @@ fn f4_abort_squash_merge_paths_refuses_directory_to_file_restore_with_unowned_de
     );
     assert_eq!(git_stdout(&main_repo, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn scoped_squash_abort_preserves_partial_staging_and_refuses_mixed_unsafe_paths() {
+    use crate::git_cli::{git_cmd, run_checked};
+
+    let dir = tempfile::tempdir().unwrap();
+    let main = init_repo(dir.path());
+    #[cfg(unix)]
+    let restored = "-還原\n[ab].txt";
+    #[cfg(not(unix))]
+    let restored = "-還原[ab].txt";
+    let added = "fresh[ab].txt";
+    let neighbor = "fresha.txt";
+    fs::write(main.join(restored), "original\n").unwrap();
+    fs::write(main.join(neighbor), "original neighbor\n").unwrap();
+    fs::write(main.join(".gitignore"), "*.ignored\n").unwrap();
+    fs::create_dir(main.join("sub")).unwrap();
+    fs::write(main.join("sub/note"), "tracked child\n").unwrap();
+    run_git(&main, &["add", "-A"]);
+    run_git(&main, &["commit", "-m", "track literal filenames"]);
+    let original = head_id(&main);
+
+    run_git(&main, &["checkout", "-b", "incoming"]);
+    fs::write(main.join(restored), "squashed\n").unwrap();
+    fs::write(main.join(added), "new file\n").unwrap();
+    run_git(&main, &["add", "-A"]);
+    run_git(&main, &["commit", "-m", "change and add owned paths"]);
+    run_git(&main, &["checkout", "main"]);
+    run_git(&main, &["merge", "--squash", "incoming"]);
+    fs::write(main.join(neighbor), "staged only\n").unwrap();
+    run_git(&main, &["add", neighbor]);
+    fs::write(main.join(neighbor), "unstaged changes\n").unwrap();
+    fs::write(main.join("sub/note"), "unstaged child\n").unwrap();
+    fs::write(main.join("notes"), b"\0local data\n").unwrap();
+    fs::write(main.join("keep.ignored"), b"\xffignored data\n").unwrap();
+    let unrelated = || {
+        [neighbor, "sub/note", "notes", "keep.ignored"]
+            .map(|name| fs::read(main.join(name)).unwrap())
+    };
+    let msg = main.join(".git/SQUASH_MSG");
+    let snapshot = || {
+        (
+            head_id(&main),
+            run_checked(&mut git_cmd(&main), &["ls-files", "--stage", "-z"]).stdout,
+            fs::read(&msg).unwrap(),
+            fs::read(main.join(restored)).unwrap(),
+            fs::read(main.join(added)).unwrap(),
+            unrelated(),
+        )
+    };
+    let original_unrelated = unrelated();
+    let before = snapshot();
+    assert_eq!(before.0, original);
+    assert_eq!(git_stdout(&main, &["show", ":fresha.txt"]), "staged only");
+    let repo = GixBackend.open(&main).unwrap();
+    let owned = [PathBuf::from(restored), PathBuf::from(added)];
+    for invalid in [
+        PathBuf::new(),
+        main.join("sub/note"),
+        "../file".into(),
+        "sub".into(),
+    ] {
+        let mut paths = owned.to_vec();
+        paths.push(invalid.clone());
+        repo.abort_squash_merge_paths(&paths)
+            .expect_err("reject the full list");
+        assert_eq!(snapshot(), before, "partial restore for {invalid:?}");
+    }
+
+    let lock = main.join(".git/index.lock");
+    fs::write(&lock, "another writer").unwrap();
+    repo.abort_squash_merge_paths(&owned)
+        .expect_err("index is locked");
+    assert_eq!(
+        snapshot(),
+        before,
+        "failed Git write must leave recovery data"
+    );
+    assert_eq!(fs::read(&lock).unwrap(), b"another writer");
+    fs::remove_file(lock).unwrap();
+
+    repo.abort_squash_merge_paths(&owned).unwrap();
+    assert_eq!(head_id(&main), original);
+    assert_eq!(fs::read(main.join(restored)).unwrap(), b"original\n");
+    assert!(!main.join(added).exists());
+    assert!(!msg.exists());
+    assert_eq!(unrelated(), original_unrelated);
+    assert_eq!(
+        git_stdout(&main, &["diff", "--cached", "--name-only"]),
+        neighbor
+    );
+    assert_eq!(git_stdout(&main, &["show", ":fresha.txt"]), "staged only");
+}

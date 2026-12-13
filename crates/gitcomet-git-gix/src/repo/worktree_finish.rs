@@ -2,8 +2,8 @@ use super::GixRepo;
 use crate::refs::RootRef;
 use crate::util::{
     command_output, git_command_failed_error, git_command_timeout, path_buf_from_git_bytes,
-    run_command_with_timeout, run_git_capture_bytes_cancellable, run_git_with_output,
-    validate_hex_commit_id, validate_ref_like_arg,
+    push_literal_paths, run_command_with_timeout, run_git_capture_bytes_cancellable,
+    run_git_with_output, validate_hex_commit_id, validate_ref_like_arg,
 };
 use gitcomet_core::conflict_session::reader_has_conflict_markers;
 use gitcomet_core::domain::{CommitId, RepositoryMode};
@@ -318,15 +318,14 @@ impl GixRepo {
         Ok(output)
     }
 
-    fn literal_pathspec_git_cmd(&self) -> std::process::Command {
+    fn squash_restore_command(&self, args: &[&str], paths: &[PathBuf]) -> std::process::Command {
         let mut cmd = self.git_workdir_cmd();
-        // Git rejects `--literal-pathspecs` if any conflicting global pathspec env var is inherited.
+        // These inherited settings conflict with Git's literal path mode.
         cmd.env_remove("GIT_GLOB_PATHSPECS")
             .env_remove("GIT_NOGLOB_PATHSPECS")
             .env_remove("GIT_ICASE_PATHSPECS");
-        cmd.args(NO_COLOR_CONFIG)
-            .arg("--no-pager")
-            .arg("--literal-pathspecs");
+        cmd.args(NO_COLOR_CONFIG).arg("--no-pager").args(args);
+        push_literal_paths(&mut cmd, paths);
         cmd
     }
 
@@ -356,19 +355,10 @@ impl GixRepo {
 
         // F4: every query and write MUST use literal pathspecs so filenames such as `*`, `?`,
         // `[...]`, `:(glob)*`, `:(icase)...`, or `:!...` never expand to unrelated files.
-        let mut ls_cmd = self.literal_pathspec_git_cmd();
-        ls_cmd
-            .arg("ls-tree")
-            .arg("-r")
-            .arg("-z")
-            .arg("HEAD")
-            .arg("--");
-        for path in &unique_paths {
-            ls_cmd.arg(path);
-        }
+        let ls_cmd = self.squash_restore_command(&["ls-tree", "-r", "-z", "HEAD"], &unique_paths);
         let ls_bytes = run_git_capture_bytes_cancellable(
             ls_cmd,
-            "git --literal-pathspecs ls-tree -r -z HEAD",
+            "git ls-tree -r -z HEAD",
             &CancellationToken::new(),
         )?;
         let mut in_head_set = BTreeSet::new();
@@ -409,14 +399,10 @@ impl GixRepo {
         }
 
         // Verify the index query matches ONLY exact owned literal file paths before any write.
-        let mut ls_files_cmd = self.literal_pathspec_git_cmd();
-        ls_files_cmd.arg("ls-files").arg("-z").arg("--");
-        for path in &unique_paths {
-            ls_files_cmd.arg(path);
-        }
+        let ls_files_cmd = self.squash_restore_command(&["ls-files", "-z"], &unique_paths);
         let ls_files_bytes = run_git_capture_bytes_cancellable(
             ls_files_cmd,
-            "git --literal-pathspecs ls-files -z",
+            "git ls-files -z",
             &CancellationToken::new(),
         )?;
         for raw in ls_files_bytes.split(|b| *b == 0) {
@@ -488,13 +474,9 @@ impl GixRepo {
         }
 
         if !not_in_head.is_empty() {
-            let mut rm_cmd = self.literal_pathspec_git_cmd();
-            rm_cmd.arg("rm").arg("-f").arg("--ignore-unmatch").arg("--");
-            for path in &not_in_head {
-                rm_cmd.arg(path);
-            }
-            let out =
-                run_git_with_output(rm_cmd, "git --literal-pathspecs rm -f -- <squash-added>")?;
+            let rm_cmd =
+                self.squash_restore_command(&["rm", "-f", "--ignore-unmatch"], &not_in_head);
+            let out = run_git_with_output(rm_cmd, "git rm -f --ignore-unmatch -- <squash-added>")?;
             if !out.stdout.is_empty() {
                 combined_stdout.push_str(&out.stdout);
             }
@@ -504,15 +486,8 @@ impl GixRepo {
         }
 
         if !in_head.is_empty() {
-            let mut checkout_cmd = self.literal_pathspec_git_cmd();
-            checkout_cmd.arg("checkout").arg("HEAD").arg("--");
-            for path in &in_head {
-                checkout_cmd.arg(path);
-            }
-            let out = run_git_with_output(
-                checkout_cmd,
-                "git --literal-pathspecs checkout HEAD -- <owned>",
-            )?;
+            let checkout_cmd = self.squash_restore_command(&["checkout", "HEAD"], &in_head);
+            let out = run_git_with_output(checkout_cmd, "git checkout HEAD -- <owned>")?;
             if !out.stdout.is_empty() {
                 combined_stdout.push_str(&out.stdout);
             }
