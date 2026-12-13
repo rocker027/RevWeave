@@ -4474,7 +4474,7 @@ fn rename_branch_prompt_existing_name_opens_collision_dialog(cx: &mut gpui::Test
 
 #[gpui::test]
 fn rename_collision_dialog_overwrite_dispatches_force_rename(cx: &mut gpui::TestAppContext) {
-    let (view, cx, repo, _store) =
+    let (view, cx, repo, store) =
         open_rename_collision_prompt(cx, "rename-collision-overwrite", "old", Vec::new());
 
     click_debug_selector(cx, "branch_exists_overwrite");
@@ -4485,19 +4485,21 @@ fn rename_collision_dialog_overwrite_dispatches_force_rename(cx: &mut gpui::Test
                 "rename-force:old:main".to_string(),
             ]
     });
-    assert!(!cx.update(|_window, app| view.read(app).popover_host.read(app).is_open()));
+    assert!(store.snapshot().branch_exists_prompt.is_none());
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 #[gpui::test]
 fn rename_collision_dialog_checkout_existing_checks_out_target(cx: &mut gpui::TestAppContext) {
-    let (view, cx, repo, _store) =
+    let (view, cx, repo, store) =
         open_rename_collision_prompt(cx, "rename-collision-checkout", "old", Vec::new());
 
     click_debug_selector(cx, "branch_exists_checkout_existing");
     wait_until("existing branch checkout", || {
         repo.actions() == vec!["rename:old:main".to_string(), "checkout:main".to_string()]
     });
-    assert!(!cx.update(|_window, app| view.read(app).popover_host.read(app).is_open()));
+    assert!(store.snapshot().branch_exists_prompt.is_none());
+    assert_resolved_branch_dialog_closed(&view, cx);
 }
 
 #[gpui::test]
