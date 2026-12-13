@@ -3,10 +3,10 @@
 use super::auth;
 use super::prepared::ReducerInputs;
 use crate::model::{
-    AgentDispatchState, AppNotification, AppNotificationKind, AppState, CleanupBlocker,
-    CleanupOutcome, DriftKind, DriftResolution, FinishMode, FinishSource, FinishSourceRequest,
-    FinishStep, FinishTarget, ItemOutcome, ItemPhase, Loadable, RepoId, RunPhase, SkipReason,
-    SquashContentCheck, TargetHost, WorktreeFinishRun, WorktreeFinishRunId,
+    AgentDispatchState, AgentReview, AppNotification, AppNotificationKind, AppState,
+    CleanupBlocker, CleanupOutcome, DriftKind, DriftResolution, FinishMode, FinishSource,
+    FinishSourceRequest, FinishStep, FinishTarget, ItemOutcome, ItemPhase, Loadable, RepoId,
+    RunPhase, SkipReason, SquashContentCheck, TargetHost, WorktreeFinishRun, WorktreeFinishRunId,
 };
 use crate::msg::{
     AbortSafetyBaseline, AgentCheckStatus, Effect, FinishStepAction, ReferenceEffect,
@@ -23,6 +23,7 @@ use gitcomet_core::worktree_finish::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -321,6 +322,7 @@ fn preview(
             conflict_stops: 0,
             user_reviewed_resolution: false,
             dispatched_agent: false,
+            agent_review: None,
             agent_receipt_unknown: false,
             pending_retry_operation_id: None,
             conflict_stop: None,
@@ -1181,6 +1183,7 @@ fn step_finished(
             }
             if after.operation == FinishOperation::Merge {
                 run.sources[item].conflict_stop = after.conflict_stop.clone();
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 if !after.unmerged.is_empty() || !after.conflict_marker_paths.is_empty() {
                     run.sources[item].had_conflict = true;
@@ -1249,6 +1252,7 @@ fn step_finished(
             if !after.unmerged.is_empty() || !after.conflict_marker_paths.is_empty() {
                 run.sources[item].had_conflict = true;
                 run.sources[item].conflict_stop = after.conflict_stop.clone();
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 run.sources[item].phase = ItemPhase::PausedConflict {
                     site,
@@ -1314,6 +1318,7 @@ fn step_finished(
                     // T-S6: non-zero exit with empty unmerged + SQUASH_MSG = rerere.autoUpdate staged resolution.
                     run.sources[item].had_conflict = true;
                     run.sources[item].conflict_stop = after.conflict_stop.clone();
+                    run.sources[item].agent_review = None;
                     run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                     run.sources[item].phase = ItemPhase::AwaitingReview {
                         site,
@@ -1349,6 +1354,7 @@ fn step_finished(
                 run.sources[item].result_head = source_locked;
                 run.sources[item].user_reviewed_resolution = true;
                 run.sources[item].conflict_stop = None;
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = None;
                 run.sources[item].phase = ItemPhase::Done(ItemOutcome::Merged { commit });
                 return advance_after_item(state, run_id, item);
@@ -1364,6 +1370,7 @@ fn step_finished(
             if after.operation == FinishOperation::Rebase {
                 run.sources[item].had_conflict = true;
                 run.sources[item].conflict_stop = after.conflict_stop.clone();
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = after.dirty_entries.clone();
                 run.sources[item].conflict_stops =
                     run.sources[item].conflict_stops.saturating_add(1);
@@ -1390,6 +1397,7 @@ fn step_finished(
                 let original_locked = run.sources[item].locked_head.clone();
                 let count = rebased_range.as_ref().map(|(_, c)| *c).unwrap_or(0);
                 run.sources[item].conflict_stop = None;
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = None;
                 if run.sources[item].squash
                     && let Some((oldest, c)) = rebased_range
@@ -1466,6 +1474,7 @@ fn step_finished(
                 && !after.has_squash_msg;
             if clean_abort {
                 run.sources[item].conflict_stop = None;
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = None;
                 let is_aborting_run = run
                     .sources
@@ -1509,6 +1518,7 @@ fn step_finished(
                 run.sources[item].had_conflict = false;
                 run.sources[item].user_reviewed_resolution = false;
                 run.sources[item].conflict_stop = None;
+                run.sources[item].agent_review = None;
                 run.sources[item].conflict_baseline_entries = None;
                 run.phase = RunPhase::Paused { current: item };
                 return Vec::new();
@@ -1616,6 +1626,7 @@ fn verify_and_complete_squash_commit(
     run.target.locked_head = Some(commit.clone());
     run.sources[item].result_head = source_locked;
     run.sources[item].conflict_stop = None;
+    run.sources[item].agent_review = None;
     run.sources[item].conflict_baseline_entries = None;
     run.sources[item].phase = ItemPhase::Done(ItemOutcome::Squashed {
         commit,
@@ -1737,6 +1748,11 @@ fn recheck_loaded(
     if leaving_unconfirmed_agent {
         // Losing the active phase (including a drift/error decision) must not permit another launch.
         run.sources[item].agent_receipt_unknown = true;
+    }
+    if let Some(evidence) = &mut run.sources[item].agent_review {
+        evidence.report = snapshot.as_ref().ok().and_then(|after| {
+            crate::model::RepairReport::between(&evidence.before, after).map(Arc::new)
+        });
     }
     let snap = match snapshot {
         Ok(snap) => snap,
@@ -2379,9 +2395,19 @@ fn agent_launched(
         return Vec::new();
     }
 
+    let record_dispatch = |source: &mut FinishSource| {
+        source.dispatched_agent = true;
+        source
+            .agent_review
+            .get_or_insert_with(|| AgentReview {
+                before: Arc::new(snapshot.clone()),
+                report: None,
+            })
+            .report = None;
+    };
     match result {
         Ok(launch) => {
-            run.sources[item].dispatched_agent = true;
+            record_dispatch(&mut run.sources[item]);
             // D5 / F5: only record exact session_id returned in the launch receipt. If session_id
             // is missing, mark receipt unknown so no duplicate launch can be issued.
             let receipt_missing_session = launch.session_id.is_none();
@@ -2421,7 +2447,7 @@ fn agent_launched(
                     )
                 );
             if !definitely_not_started {
-                run.sources[item].dispatched_agent = true;
+                record_dispatch(&mut run.sources[item]);
                 // F5: launch may have succeeded on the Orca host before failing/losing reply;
                 // lock out fresh re-dispatch and record any `--retry-launch <operationId>`.
                 run.sources[item].agent_receipt_unknown = true;
@@ -2698,6 +2724,7 @@ fn resolve_drift(
             run.sources[current].had_conflict = false;
             run.sources[current].user_reviewed_resolution = false;
             run.sources[current].conflict_stop = None;
+            run.sources[current].agent_review = None;
             run.sources[current].conflict_baseline_entries = None;
             start_item_preflight(run, current)
         }
@@ -2733,6 +2760,7 @@ fn resolve_drift(
                 src.conflict_stops = 0;
                 src.user_reviewed_resolution = false;
                 src.conflict_stop = None;
+                src.agent_review = None;
                 src.conflict_baseline_entries = None;
                 src.pending_squash_range = None;
                 src.cleanup_disqualified = None;

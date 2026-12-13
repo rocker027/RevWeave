@@ -147,6 +147,7 @@ pub(super) fn sample_run(
             conflict_stop: None,
             user_reviewed_resolution: false,
             dispatched_agent: false,
+            agent_review: None,
             agent_receipt_unknown: false,
             pending_retry_operation_id: None,
             conflict_baseline_entries: None,

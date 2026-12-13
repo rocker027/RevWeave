@@ -78,6 +78,12 @@ For a merge, the preview identifies ignored files in the target checkout that in
   - Source or target HEAD moved → **Refresh preview** re-runs preview and requires a fresh confirmation with the new fingerprint before any write executes.
   - Unexpected HEAD, branch switch (even at the same SHA), or dirty state → **Paused** with cleanup cancelled for that source.
 
+### Inspect changes after agent assistance
+
+After a delegated conflict, **Recheck Git** compares the current checkout with the first request at this stop. The same report is available for ordinary cherry-pick, revert and rebase requests. It separates the original conflict paths, remaining markers or unmerged entries, staged edits and other paths that changed. An edit may have come from any application or person with access to the checkout.
+
+Choose a file's **Staged**, **Working tree** or **Conflict** action to inspect its current state. A path that returned to a clean state may have no diff left. Changes inside ignored or untracked files may only be identifiable as a group. An incomplete snapshot or a different Git stop requires manual inspection. Rechecking never resends a request or advances the operation.
+
 ## Batch-end cleanup
 
 - Cleanup runs only at the end of the batch, only for verified completed items where **Remove folder** was checked, and **never** passes `--force` or deletes local branches.

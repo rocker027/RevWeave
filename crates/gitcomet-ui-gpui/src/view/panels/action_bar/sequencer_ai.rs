@@ -41,6 +41,7 @@ impl ActionBarView {
         cx.spawn_in(window, async move |view, cx| {
             let preview = inspection.await;
             let still_here = |this: &Self| this.active_repo().is_some_and(|r| (r.id, r.lifetime()) == key);
+            let mut submitted = None;
             let result = async {
                 let request = match preview {
                     Ok(request) => Arc::new(request),
@@ -94,12 +95,16 @@ impl ActionBarView {
                         retry = Some(format!("{error}\n\n"));
                         continue;
                     }
+                    submitted = Some(request);
                     return Some(reply);
                 }
             }.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.sequencer_ai_running.remove(&key);
                 cx.notify();
+                if let Some(request) = submitted {
+                    let _ = this.root_view.update(cx, |root, cx| root.show_sequencer_report(key, request, cx));
+                }
                 if let Some(result) = result && still_here(this) {
                     let (level, msg) = match result {
                         Ok(report) => (gpui::PromptLevel::Info, report),

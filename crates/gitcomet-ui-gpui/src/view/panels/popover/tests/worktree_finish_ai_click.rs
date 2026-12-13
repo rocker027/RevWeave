@@ -290,3 +290,91 @@ fn resolve_with_ai_click_uses_only_the_displayed_conflict_and_discovers_the_agen
     assert_eq!(agent, "test-agent");
     assert!(prompt.contains("a.txt"));
 }
+
+#[gpui::test]
+fn repair_report_in_finish_retains_original_paths_and_opens_the_extra_diff(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let site = root.join("main");
+    let dispatcher = Arc::new(RecordingDispatcher::default());
+    let (store, events) = paused_finish(&root, dispatcher.clone());
+    let head = git(&site, &["rev-parse", "HEAD"]);
+    let state = store.snapshot();
+    let repo_id = state.repos[0].id;
+    let run_id = state.worktree_finish_runs[0].id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(970.)));
+    let sync = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| push_test_state(this, store.snapshot(), cx))
+        });
+        redraw(cx);
+    };
+    sync(cx);
+    open_popover(
+        &view,
+        cx,
+        PopoverKind::worktree(repo_id, WorktreePopoverKind::FinishQueue { run_id }),
+    );
+    click_resolve(cx);
+    wait_until("recorded the conflict request", || {
+        matches!(
+            store.snapshot().worktree_finish_runs[0].sources[0].phase,
+            ItemPhase::AgentDispatched { .. }
+        )
+    });
+    std::fs::write(site.join("a.txt"), "resolved\n").unwrap();
+    std::fs::write(site.join("b.txt"), "extra\n").unwrap();
+    git(&site, &["add", "a.txt", "b.txt"]);
+    store.dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Recheck { run_id }));
+    crate::view::tests::pump_until(cx, "both staged paths in the Finish report", |cx| {
+        sync(cx);
+        cx.debug_bounds("repair_staged_1").is_some()
+    });
+    let current = store.snapshot();
+    let source = &current.worktree_finish_runs[0].sources[0];
+    assert!(matches!(source.phase, ItemPhase::AwaitingReview { .. }));
+    let evidence = source.agent_review.as_ref().unwrap();
+    let report = evidence.report.as_ref().unwrap();
+    assert_eq!(report.files.len(), 2);
+    assert!(!report.incomplete());
+    assert!(report.files[0].original && !report.files[0].unresolved());
+    assert!(!report.files[1].original && report.files[1].path == Path::new("b.txt"));
+    let click = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+        let bounds = cx.debug_bounds(name).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    click(cx, "repair_recheck");
+    crate::view::tests::pump_until(cx, "fresh Git report with the same baseline", |cx| {
+        sync(cx);
+        let current = store.snapshot();
+        let review = current.worktree_finish_runs[0].sources[0]
+            .agent_review
+            .as_ref()
+            .unwrap();
+        Arc::ptr_eq(&review.before, &evidence.before)
+            && review
+                .report
+                .as_ref()
+                .is_some_and(|r| r == report && !Arc::ptr_eq(r, report))
+            && cx.debug_bounds("repair_staged_1").is_some()
+    });
+    click(cx, "repair_staged_1");
+    crate::view::tests::pump_until(cx, "extra file opened in the execution checkout", |cx| {
+        sync(cx);
+        matches!(&store.snapshot().repos[0].diff_state.diff_target,
+            Some(gitcomet_core::domain::DiffTarget::WorkingTree {path, area:gitcomet_core::domain::DiffArea::Staged,..}) if path == Path::new("b.txt"))
+    });
+    assert_eq!(git(&site, &["rev-parse", "HEAD"]), head);
+    assert!(site.join(".git/MERGE_HEAD").exists());
+    assert_eq!(dispatcher.chats.lock().unwrap().len(), 1);
+    assert_eq!(
+        store.snapshot().worktree_finish_runs[0].phase,
+        RunPhase::Paused { current: 0 }
+    );
+}

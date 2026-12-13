@@ -1,4 +1,5 @@
 use super::GixRepo;
+use crate::refs::RootRef;
 use crate::util::{
     command_output, git_command_failed_error, git_command_timeout, path_buf_from_git_bytes,
     run_command_with_timeout, run_git_capture_bytes_cancellable, run_git_with_output,
@@ -107,7 +108,7 @@ impl GixRepo {
         cancellation.check_cancelled()?;
 
         let repo = self.repo();
-        let git_dir = repo.path().to_path_buf();
+        let git_dir = repo.git_dir();
         // Ref-dependent state goes through the refs storage adapter. A rebase or cherry-pick
         // outranks a merge there, and `classify_operation` reports those first as well.
         let repo_operation = crate::refs::operation_state(&repo)?;
@@ -147,7 +148,7 @@ impl GixRepo {
 
         let conflict_stop = head
             .as_ref()
-            .and_then(|head| finish_conflict_stop(&git_dir, head, &operation, has_squash_msg));
+            .and_then(|head| finish_conflict_stop(&repo, head, &operation, has_squash_msg));
 
         let conflict_marker_paths = if operation != FinishOperation::None || has_squash_msg {
             let mut paths = scan_conflict_markers(workdir, &status_summary.candidate_marker_paths);
@@ -172,14 +173,7 @@ impl GixRepo {
         )?);
         cancellation.check_cancelled()?;
 
-        let untracked_fingerprint = if matches!(
-            conflict_stop.as_ref().map(|stop| &stop.operation),
-            Some(
-                ConflictOperation::Rebase { .. }
-                    | ConflictOperation::CherryPick { .. }
-                    | ConflictOperation::Revert { .. }
-            )
-        ) {
+        let untracked_fingerprint = if conflict_stop.is_some() {
             Some(compute_ignored_fingerprint(
                 workdir,
                 &status_summary.untracked_paths,
@@ -1228,10 +1222,8 @@ pub(super) fn refuse_hidden_index_paths(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// MERGE_HEAD is a per-worktree pseudoref, including with reftable. Reject missing,
-/// malformed or multi-head metadata because a finish step merges exactly one source.
 fn finish_conflict_stop(
-    git_dir: &Path,
+    repo: &gix::Repository,
     head: &CommitId,
     operation: &FinishOperation,
     has_squash_msg: bool,
@@ -1254,15 +1246,16 @@ fn finish_conflict_stop(
         let oid = gix::ObjectId::from_hex(bytes.trim_ascii()).ok()?;
         Some(CommitId(oid.to_string().into()))
     }
+    let git_dir = repo.git_dir();
     let operation = match operation {
         FinishOperation::Other(SequencerState::CherryPick) => ConflictOperation::CherryPick {
-            source: read_oid(&git_dir.join("CHERRY_PICK_HEAD"))?,
+            source: RootRef::CherryPick.conflict_source(repo)?,
         },
         FinishOperation::Other(SequencerState::Revert) => ConflictOperation::Revert {
-            source: read_oid(&git_dir.join("REVERT_HEAD"))?,
+            source: RootRef::Revert.conflict_source(repo)?,
         },
         FinishOperation::Merge => ConflictOperation::Merge {
-            source: read_oid(&git_dir.join("MERGE_HEAD"))?,
+            source: RootRef::Merge.conflict_source(repo)?,
         },
         FinishOperation::Rebase => {
             let (state_dir, stopped) = if git_dir.join("rebase-merge").is_dir() {

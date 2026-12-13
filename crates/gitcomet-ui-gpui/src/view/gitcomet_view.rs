@@ -1367,6 +1367,7 @@ impl GitCometView {
             reveal_commit_open: false,
             pre_palette_focus: None,
             focused_diff_pane,
+            repair_reports: Default::default(),
             review_preview: None,
             review_notes: Default::default(),
             focused_mergetool_bootstrap,

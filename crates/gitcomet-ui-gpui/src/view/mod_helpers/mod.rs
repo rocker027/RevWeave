@@ -1140,6 +1140,7 @@ pub struct GitCometView {
     /// closes. Shared by the command palette and the Reveal Commit dialog.
     pub(super) pre_palette_focus: Option<FocusHandle>,
     pub(super) focused_diff_pane: Option<FocusedDiffPane>,
+    pub(super) repair_reports: FxHashMap<(RepoId, u64), super::repair_report::Panel>,
     pub(super) review_preview: Option<super::incremental_review::Preview>,
     pub(super) review_notes: super::incremental_review::Notebook,
     pub(super) focused_mergetool_bootstrap: Option<FocusedMergetoolBootstrap>,

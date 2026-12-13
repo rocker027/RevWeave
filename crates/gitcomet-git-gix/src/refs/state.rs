@@ -1,17 +1,50 @@
 use super::{RefBackend, backend, failure, view};
+use gitcomet_core::domain::CommitId;
 use gitcomet_core::services::Result;
 
 #[derive(Clone, Copy)]
 pub(crate) enum RootRef {
     CherryPick,
     Revert,
+    Merge,
 }
 impl RootRef {
     fn name(self) -> &'static str {
         match self {
             Self::CherryPick => "CHERRY_PICK_HEAD",
             Self::Revert => "REVERT_HEAD",
+            Self::Merge => "MERGE_HEAD",
         }
+    }
+
+    /// A repair report must name exactly one direct source. General revision
+    /// resolution follows symbolic refs and can take the first of many heads.
+    pub(crate) fn conflict_source(self, repo: &gix::Repository) -> Option<CommitId> {
+        let id = if !matches!(self, Self::Merge) && backend(repo).ok()? == RefBackend::Reftable {
+            let record = view(repo).ok()?.find_exact(self.name().as_bytes()).ok()??;
+            let gix::refs::Target::Object(id) = record.target else {
+                return None;
+            };
+            id
+        } else {
+            // MERGE_HEAD is a per-worktree file even with reftable. Reject
+            // symlinks, malformed data and multi-head merges before dispatch.
+            use std::io::Read as _;
+            let path = repo.git_dir().join(self.name());
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > 128 {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(129)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            super::files::parse_loose_ref_target_id(&bytes)?
+        };
+        (id.kind() == repo.object_hash() && !id.is_null())
+            .then(|| CommitId(crate::repo::oid_to_arc_str(&id)))
     }
 }
 pub(crate) fn root_ref(repo: &gix::Repository, root: RootRef) -> Result<Option<gix::ObjectId>> {

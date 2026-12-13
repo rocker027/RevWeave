@@ -164,7 +164,7 @@ pub struct FinishSnapshot {
     pub unstaged_count: usize,
     pub untracked_count: usize,
     pub untracked_paths: Vec<PathBuf>,
-    /// Captured at sequencer stops for external repair, using the same bounded
+    /// Captured at conflict stops for external repair, using the same bounded
     /// file-tree digest as ignored entries. Other previews do not read these files.
     pub untracked_fingerprint: Option<IgnoredFilesFingerprint>,
     pub ignored_count: usize,

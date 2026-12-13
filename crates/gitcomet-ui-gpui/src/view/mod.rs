@@ -325,6 +325,7 @@ mod preference_change;
 mod preference_sync;
 mod preferences;
 mod reflog_panel;
+mod repair_report;
 mod repo_open;
 mod repository_views;
 mod reveal_commit;

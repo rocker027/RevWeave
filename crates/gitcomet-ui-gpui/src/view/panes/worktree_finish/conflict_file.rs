@@ -10,6 +10,7 @@ pub(in crate::view) struct ConflictFile {
     pub(super) item: usize,
     pub(super) stop: u32,
     pub(super) path: PathBuf,
+    pub(super) review: Option<crate::view::repair_report::Inspect>,
 }
 
 impl gpui::EventEmitter<ConflictFile> for WorktreeFinishView {}
@@ -24,6 +25,21 @@ impl ConflictFile {
     fn location<'a>(&self, run: &'a WorktreeFinishRun) -> Option<(&'a std::path::Path, bool)> {
         if run.id != self.run || run.phase != (RunPhase::Paused { current: self.item }) {
             return None;
+        }
+        if let Some(open) = &self.review {
+            let source = run.sources.get(self.item)?;
+            let (site, stops) = match &source.phase {
+                ItemPhase::PausedConflict { site, stops, .. }
+                | ItemPhase::AwaitingReview { site, stops, .. } => (site, stops),
+                _ => return None,
+            };
+            let current = source.agent_review.as_ref()?.report.as_ref()?;
+            let file = open.file()?;
+            return (run.pending_recheck_id.is_none()
+                && *stops == self.stop
+                && Arc::ptr_eq(current, &open.report)
+                && file.path == self.path)
+                .then_some((site.as_path(), file.unmerged));
         }
         let ItemPhase::PausedConflict {
             site,
@@ -62,6 +78,19 @@ impl GitCometView {
             return None;
         }
         let (site, unmerged) = file.location(run)?;
+        if file.review.is_some() {
+            // A newer recheck may have reached the worker but not the view.
+            let state = self.store.snapshot();
+            let latest = state
+                .worktree_finish_runs
+                .iter()
+                .find(|r| r.id == file.run)?;
+            if state.active_repo != Some(*repo_id)
+                || file.location(latest) != Some((site, unmerged))
+            {
+                return None;
+            }
+        }
         Some((run, site.to_owned(), unmerged))
     }
 
@@ -177,7 +206,11 @@ impl GitCometView {
                     root.leave_worktree_page(window, cx);
                     root.review_local_changes(target_id, window, cx);
                     let path = request.path;
-                    if unmerged {
+                    if let Some(review) = request.review {
+                        if let Some(msg) = review.selection(target_id) {
+                            root.store.dispatch(msg);
+                        }
+                    } else if unmerged {
                         root.store.dispatch(Msg::SelectConflictDiff {
                             repo_id: target_id,
                             path,

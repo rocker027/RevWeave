@@ -81,7 +81,7 @@ fn pump_for(cx: &mut gpui::VisualTestContext, duration: Duration) {
 /// — rather than something the store's own worker thread advances: those tasks
 /// only run when the test driver pumps them, so a sleeping wait would spin out
 /// its whole deadline without ever letting the task complete.
-fn pump_until(
+pub(super) fn pump_until(
     cx: &mut gpui::VisualTestContext,
     description: &str,
     mut ready: impl FnMut(&mut gpui::VisualTestContext) -> bool,
@@ -369,6 +369,7 @@ mod modal_hovers;
 mod notifications;
 mod panel_headers;
 mod previews;
+mod repair_report;
 mod repo_tab_incoming;
 mod routing_palette;
 mod selection;

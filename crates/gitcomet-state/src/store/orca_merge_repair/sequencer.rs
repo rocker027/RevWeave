@@ -1,7 +1,7 @@
 //! A manually confirmed request for the current Git stop. The Orca receipt
 //! identifies this step, and Git remains the authority after an agent reply.
 use super::*;
-use crate::model::RepoId;
+use crate::model::{RepairReport, RepoId};
 use crate::store::AppStore;
 use gitcomet_core::domain::{CommitId, Worktree};
 use gitcomet_core::services::{GitRepository, SequencerState};
@@ -252,41 +252,24 @@ impl SequencerRepair {
         )
     }
 
-    fn post_check(&self, repo: &dyn GitRepository) -> &'static str {
-        let Ok((step, current)) = inspect(repo, &self.workdir, &self.common, self.kind) else {
-            return STALE;
-        };
-        if step != self.step
-            || current.head != self.snapshot.head
-            || current.branch != self.snapshot.branch
-            || current.detached != self.snapshot.detached
-            || current.conflict_stop != self.snapshot.conflict_stop
-        {
-            return STALE;
+    fn report(&self, repo: &dyn GitRepository) -> Result<RepairReport, String> {
+        let (step, current) = inspect(repo, &self.workdir, &self.common, self.kind)?;
+        if step != self.step {
+            return Err(STALE.into());
         }
-        let Some(before) = &self.snapshot.dirty_entries else {
-            return UNVERIFIED;
-        };
-        let Some(after) = &current.dirty_entries else {
-            return UNVERIFIED;
-        };
-        let outside = |d: &&gitcomet_core::worktree_finish::WorktreeEntryDigest| {
-            !self.snapshot.unmerged.contains(&d.path)
-        };
-        if before
-            .iter()
-            .filter(outside)
-            .ne(after.iter().filter(outside))
-            || current.untracked_paths != self.snapshot.untracked_paths
-            || current.untracked_fingerprint != self.snapshot.untracked_fingerprint
-            || current.ignored_fingerprint != self.snapshot.ignored_fingerprint
-        {
-            return "原衝突清單以外也有變更，請逐一檢查，勿直接接續。";
-        }
-        if !current.unmerged.is_empty() || !current.conflict_marker_paths.is_empty() {
-            return "Git 仍有未合併檔案或衝突標記，請手動檢查。";
-        }
-        "Git 未發現未合併檔案或衝突標記。請檢查暫存差異，再決定是否手動繼續。"
+        RepairReport::between(&self.snapshot, &current).ok_or_else(|| STALE.into())
+    }
+
+    /// A local recheck does not send another request or advance the sequence.
+    pub fn recheck(&self, store: &AppStore) -> Result<RepairReport, String> {
+        let repo = store.repository(self.repo_id, self.lifetime).ok_or(STALE)?;
+        self.report(repo.as_ref())
+    }
+
+    fn post_check(&self, repo: &dyn GitRepository) -> String {
+        self.report(repo)
+            .map(|report| report.summary())
+            .unwrap_or_else(|_| STALE.into())
     }
 }
 
@@ -548,6 +531,27 @@ esac
         let invoke = || store.dispatch_sequencer_repair(&request, &dispatcher, opts);
         let report = invoke().unwrap();
         assert!(report.contains("未合併"), "{report}");
+        assert!(
+            report.contains("file"),
+            "missing original conflict path: {report}"
+        );
+        git(&["add", "file"]);
+        let marked = request.recheck(&store).unwrap();
+        assert!(marked.files[0].staged && marked.files[0].markers && marked.files[0].unresolved());
+        assert!(!marked.files[0].unmerged);
+        fs::write(&file, "resolved").unwrap();
+        git(&["add", "file"]);
+        let extra = dir.join("extra file");
+        fs::write(&extra, "outside the review").unwrap();
+        git(&["add", "extra file"]);
+        let repo = store.repository(id, lifetime).unwrap();
+        let checked = request.post_check(repo.as_ref());
+        assert!(
+            checked.contains("extra file")
+                && checked.contains("暫存")
+                && checked.contains("清單以外"),
+            "{checked}"
+        );
         assert_eq!(git(&["rev-parse", "HEAD"]), head);
         assert!(dir.join(".git/CHERRY_PICK_HEAD").exists());
         let sent = fs::read_to_string(temp.path().join("attempts")).unwrap();
