@@ -77,68 +77,70 @@ impl Observation {
 }
 
 impl SidebarPaneView {
-    pub(super) fn check_overview_agents(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(data) = self
-            .worktree_overview
-            .as_mut()
-            .and_then(|o| o.data.as_mut())
-        else {
+    pub(super) fn check_overview_agents(
+        &mut self,
+        only: Option<RepoId>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(page) = self.worktree_overview.as_mut() else {
             return;
         };
-        let mut jobs = Vec::new();
-        for row in &mut data.rows {
+        for row in &mut page.data.rows {
+            if only.is_some_and(|id| id != row.source.id) {
+                continue;
+            }
             row.activity = Observation::default();
-            if row.status.available && !row.tree.bare && row.source.valid(&self.state) {
-                jobs.push((
-                    row.source.clone(),
-                    row.tree.clone(),
-                    row.activity.token.clone(),
-                ));
-            } else {
+            if !row.status.available || row.tree.bare || !row.source.valid(&self.state) {
                 row.activity.result =
                     Some((cx.background_executor().now(), AgentActivity::Unknown));
             }
         }
+        self.next_overview_agent(cx);
+        cx.notify();
+    }
+
+    // Git results arrive independently. Maintain at most one local Orca
+    // query across all repositories, even when a user refreshes a single row.
+    fn next_overview_agent(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(page) = self.worktree_overview.as_mut().filter(|p| !p.agent_running) else {
+            return;
+        };
+        let Some(row) = page
+            .data
+            .rows
+            .iter()
+            .find(|r| r.activity.result.is_none() && r.source.valid(&self.state))
+        else {
+            return;
+        };
+        page.agent_running = true;
+        let page_token = page.token.clone();
+        let token = row.activity.token.clone();
+        let request = token.clone();
+        let key = row.key.clone();
+        let (id, lifetime, tree) = (row.source.id, row.source.lifetime, row.tree.clone());
         let store = self.store.clone();
+        let query = cx.background_spawn(async move {
+            store.worktree_agent_activity(id, lifetime, &tree, &request)
+        });
         cx.spawn(async move |pane, cx| {
-            // A single query at a time bounds local CLI fan-out. Git status
-            // and navigation are already usable while this loop runs.
-            for (source, tree, token) in jobs {
-                if token.is_cancelled() {
-                    continue;
+            let value = query.await;
+            let _ = pane.update(cx, |this, cx| {
+                if page_token.is_cancelled() {
+                    return;
                 }
-                let request = token.clone();
-                let store = store.clone();
-                let worktree = tree.clone();
-                let value = cx
-                    .background_spawn(async move {
-                        store.worktree_agent_activity(
-                            source.id,
-                            source.lifetime,
-                            &worktree,
-                            &request,
-                        )
-                    })
-                    .await;
-                if token.is_cancelled() {
-                    continue;
-                }
-                let _ = pane.update(cx, |this, cx| {
-                    if token.is_cancelled() || !source.valid(&this.state) {
-                        return;
-                    }
-                    let Some(row) = this
-                        .worktree_overview
-                        .as_mut()
-                        .and_then(|o| o.data.as_mut())
-                        .and_then(|data| {
-                            data.rows
-                                .iter_mut()
-                                .find(|r| r.source.id == source.id && r.tree == tree)
-                        })
-                    else {
-                        return;
-                    };
+                let Some(page) = this.worktree_overview.as_mut() else {
+                    return;
+                };
+                page.agent_running = false;
+                if !token.is_cancelled()
+                    && let Some(row) = page
+                        .data
+                        .rows
+                        .iter_mut()
+                        .find(|r| Arc::ptr_eq(&r.key, &key))
+                    && row.source.valid(&this.state)
+                {
                     row.activity.result = Some((cx.background_executor().now(), value));
                     cx.notify();
                     cx.spawn(async move |pane, cx| {
@@ -148,10 +150,10 @@ impl SidebarPaneView {
                         }
                     })
                     .detach();
-                });
-            }
+                }
+                this.next_overview_agent(cx);
+            });
         })
         .detach();
-        cx.notify();
     }
 }

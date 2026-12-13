@@ -830,6 +830,79 @@ fi
 }
 
 #[gpui::test]
+fn worktree_overview_retries_one_repository_without_losing_search_or_other_results(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_first, root, primary) = primary_repo();
+    let (_second, other_root, other) = primary_repo();
+    git(&other, &["branch", "-m", "unique-branch-417"]);
+    std::fs::write(primary.join("pending"), b"keep").unwrap();
+    std::fs::write(other.join("draft"), b"edit").unwrap();
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1350.), px(900.)));
+    store.dispatch(Msg::OpenRepo(other.clone()));
+    pump_until(cx, "two repositories", |cx| {
+        sync_view_snapshot(cx, &view);
+        let state = store.snapshot();
+        cx.update(|_, app| {
+            view.read(app).active_repo().is_some_and(|r| {
+                r.spec.workdir == other && r.open.ready().is_some() && r.worktrees.ready().is_some()
+            })
+        }) && state.repos.len() == 2
+            && state
+                .repos
+                .iter()
+                .all(|r| r.open.ready().is_some() && r.common_dir.is_some())
+            && state
+                .repos
+                .iter()
+                .any(|r| Some(r.id) == state.active_repo && r.spec.workdir == other)
+    });
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    // Simulate an unavailable inactive checkout. Only this fixture moves.
+    std::fs::rename(primary.join(".git"), root.join("saved-git")).unwrap();
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_overview_row_0", cx, &view);
+    wait_for_sync_control("overview_retry_0", cx, &view);
+    assert!(shows(cx, "overview_loaded_1"));
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_changes");
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("unique-branch-417");
+    std::fs::rename(root.join("saved-git"), primary.join(".git")).unwrap();
+    std::fs::rename(other.join("draft"), other_root.join("saved-draft")).unwrap();
+    click(cx, "overview_retry_0");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    assert!(
+        shows(cx, "worktree_overview_row_0"),
+        "the other snapshot was refreshed too"
+    );
+    assert!(
+        !shows(cx, "worktree_overview_row_1"),
+        "search was lost on retry"
+    );
+    assert!(shows(cx, "overview_updated_0"));
+    click(cx, "worktree_overview_refresh");
+    click(cx, "worktree_overview_refresh");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    wait_for_sync_control("overview_loaded_1", cx, &view);
+    assert!(
+        !shows(cx, "worktree_overview_row_0"),
+        "changes filter or search was lost"
+    );
+    click(cx, "worktree_workspace_search");
+    cx.simulate_keystrokes("escape");
+    pump_until(cx, "clear only the query", |cx| {
+        shows(cx, "worktree_overview_row_0")
+    });
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_all");
+    assert!(shows(cx, "worktree_overview_row_1"));
+    assert_eq!(std::fs::read(primary.join("pending")).unwrap(), b"keep");
+}
+
+#[gpui::test]
 fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
     cx: &mut gpui::TestAppContext,
 ) {

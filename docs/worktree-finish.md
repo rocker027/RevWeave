@@ -108,8 +108,12 @@ observed by Orca at that moment. **Recheck Orca** refreshes the observations
 without rescanning Git. Results expire after 60 seconds or on leaving the
 overview. Cleanup always runs its own checks.
 
-This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
-with unknown status may still have changes. Selecting a row verifies its Git
+The overview checks up to two repositories at once. Each result appears as
+soon as it arrives. The progress list shows the most recent successful update
+in local time. Choose **Retry** on a failed repository or **Refresh** on a
+single repository to keep the other results. The toolbar **Refresh** starts a
+new scan of the window. Both preserve the search and filter. A checkout with
+unknown status may still have changes. Selecting a row verifies its Git
 registration again and opens the checkout, reusing an existing tab when possible.
 
 ### Retained targets
