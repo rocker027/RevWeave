@@ -16,6 +16,14 @@ path or a different merge base can appear as a new item. Local preferences
 keep up to 4,096 marks per repository. A working directory comparison or a
 file without a reliable version cannot reuse a mark.
 
+Select a **Recheck** file, then choose **Since last review**. The read-only
+pane compares the last marked blob for this base and path with the current
+blob. The two short object IDs identify the versions, even across branches.
+**Full diff** returns to the original comparison. Neither action marks a file.
+The preview needs two local UTF-8 text blobs of at most 2 MiB each with
+matching regular or executable modes. Incompatible revisions, renames,
+deletions and unavailable blobs keep the full comparison visible.
+
 ## Split a mixed change
 
 Select **Suggest a commit split…** in the changes pane to review groups of

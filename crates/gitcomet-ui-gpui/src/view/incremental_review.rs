@@ -8,6 +8,9 @@ use gitcomet_core::services::ComparisonBase;
 use gitcomet_state::model::{RangeSelection, RepositoryPreferenceUpdate};
 use std::path::Path;
 
+mod preview;
+pub(super) use preview::Preview;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Filter {
     #[default]
@@ -117,6 +120,7 @@ pub(super) struct Index {
     marks: Vec<Mark>,
     reviewed: usize,
     changed: usize,
+    versions: FxHashMap<std::path::PathBuf, Option<preview::Pair>>,
     available: usize,
 }
 
@@ -139,7 +143,10 @@ impl Index {
                         index.reviewed += 1;
                         Mark::Reviewed
                     }
-                    Some(_) => {
+                    Some(&previous) => {
+                        index
+                            .versions
+                            .insert(file.path.clone(), preview::Pair::parse(previous, &version));
                         index.changed += 1;
                         Mark::Changed
                     }
@@ -264,7 +271,15 @@ impl DetailsPaneView {
                     })),
             );
         }
-        Some(bar.into_any_element())
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(bar)
+                .children(self.review_preview_button(repo, &index, cx))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn review_mark(

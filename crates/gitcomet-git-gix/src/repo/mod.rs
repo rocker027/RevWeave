@@ -1243,6 +1243,15 @@ impl GitRepository for GixRepo {
         self.squash_commits_with_output_impl(oldest, expected_head, message)
     }
 
+    fn review_blob_text(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let _operation = self.operation_lease()?;
+        self.review_blob_text_impl(id, cancellation)
+    }
+
     fn diff_unified(&self, target: &DiffTarget) -> Result<String> {
         let _operation = self.operation_lease()?;
         self.require_diff_target(target)?;

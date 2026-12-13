@@ -1287,6 +1287,16 @@ pub trait GitRepository: Send + Sync {
         Ok(result)
     }
 
+    /// Read bounded UTF-8 text for an exact reviewed blob, without evaluating
+    /// revision expressions, attributes, pathspecs or working tree filters.
+    fn review_blob_text(
+        &self,
+        _id: &str,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn diff_unified(&self, target: &DiffTarget) -> Result<String>;
     fn diff_action_snapshot(
         &self,

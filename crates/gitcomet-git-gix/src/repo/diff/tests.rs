@@ -769,3 +769,49 @@ fn unmerged_staged_side_prefers_stage_two_without_reading_stage_three() {
     );
     assert!(!cached(&theirs).exists(), "stage 3 was read and cached");
 }
+
+#[test]
+fn review_blob_text_accepts_only_exact_local_text_blobs() {
+    use crate::test_support::git_stdout;
+    use gitcomet_core::services::GitRepository;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    init_test_repo(root);
+    std::fs::write(root.join("text"), "old\n").unwrap();
+    std::fs::write(root.join("binary"), [0, 1]).unwrap();
+    std::fs::write(root.join("lossy"), [255, 254]).unwrap();
+    std::fs::write(root.join("large"), vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+    git_success(root, &["add", "."]);
+    git_success(root, &["commit", "-m", "initial"]);
+    let id = |spec| git_stdout(root, &["rev-parse", spec]).trim().to_owned();
+    let blob = id("HEAD:text");
+    let repo = open_repo(root);
+    let cancel = CancellationToken::new();
+    std::fs::write(root.join("text"), "changed\n").unwrap();
+    assert_eq!(
+        repo.review_blob_text(&blob, &cancel).unwrap().as_deref(),
+        Some("old\n")
+    );
+    for invalid in [
+        "HEAD:text",
+        "--help",
+        &blob[..10],
+        &"0".repeat(40),
+        &"a".repeat(64),
+        &id("HEAD"),
+        &id("HEAD^{tree}"),
+        &id("HEAD:binary"),
+        &id("HEAD:lossy"),
+        &id("HEAD:large"),
+    ] {
+        assert!(
+            repo.review_blob_text(invalid, &cancel).unwrap().is_none(),
+            "{invalid}"
+        );
+    }
+    cancel.cancel();
+    assert!(matches!(
+        repo.review_blob_text(&blob, &cancel).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    ));
+}

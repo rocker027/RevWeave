@@ -1110,6 +1110,7 @@ pub struct GitCometView {
     pub(super) window_gates: Option<super::window_gates::WindowGates>,
     pub(super) window_gated: bool,
     pub(super) extension_window: Option<super::extension_host::ExtensionWindow>,
+    pub(super) diff_environment: super::hosted::environment::DiffPaneEnvironment,
     /// Scopes the active extension view, so the diff keys can find the
     /// hosted pane inside it (see `diff_shortcut_target`).
     pub(super) repository_view_focus: FocusHandle,
@@ -1139,6 +1140,7 @@ pub struct GitCometView {
     /// closes. Shared by the command palette and the Reveal Commit dialog.
     pub(super) pre_palette_focus: Option<FocusHandle>,
     pub(super) focused_diff_pane: Option<FocusedDiffPane>,
+    pub(super) review_preview: Option<super::incremental_review::Preview>,
     pub(super) focused_mergetool_bootstrap: Option<FocusedMergetoolBootstrap>,
     pub(super) submodule_diff_bootstrap: Option<SubmoduleDiffBootstrap>,
     pub(super) deferred_repo_bootstrap: Option<DeferredRepoBootstrap>,

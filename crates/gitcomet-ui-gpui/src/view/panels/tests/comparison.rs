@@ -1869,3 +1869,96 @@ fn incremental_review_only_shows_marks_for_resolved_commit_files(cx: &mut gpui::
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+#[gpui::test]
+fn incremental_review_opens_exact_blobs_and_keeps_mark_until_explicitly_changed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::{git, refresh_and_draw};
+    use gitcomet_core::domain::{DiffTarget, FileMode, ObjectHash};
+    use gitcomet_core::services::GitBackend;
+    use gitcomet_state::model::{
+        RepositoryKey, RepositoryPreferencesSnapshot, SharedRepositoryPreferences,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let blob = |contents| {
+        std::fs::write(dir.path().join("text"), contents).unwrap();
+        String::from_utf8(git(dir.path(), &["hash-object", "-w", "text"]))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let old = blob("reviewed\n");
+    let new = blob("current\n");
+    let id = RepoId(973);
+    let (view, cx) = draw_comparison_view(cx, id, 3, 0, Files::Loaded(2));
+    let backend = gitcomet_git_gix::GixBackend.open(dir.path()).unwrap();
+    cx.update(|_, app| view.read(app).store.insert_repo_for_test(id, backend));
+    let update = |cx: &mut gpui::VisualTestContext, previous: &str, path: &str, revision| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                let mut state = this.store.snapshot();
+                let repo = &mut Arc::make_mut(&mut state).repos[0];
+                let history = &mut repo.history_state;
+                let Loadable::Ready(files) = &mut history.range_files else {
+                    panic!()
+                };
+                let f = &mut Arc::make_mut(files)[0];
+                f.old_mode = Some(FileMode::Regular);
+                f.new_mode = Some(FileMode::Regular);
+                f.old_id = Some(ObjectHash(sha(4).into()));
+                f.new_id = Some(ObjectHash(new.clone().into()));
+                history.range_files_rev = revision;
+                repo.shared_preferences = Some(RepositoryPreferencesSnapshot {
+                    key: RepositoryKey::Worktree(repo.spec.workdir.clone()),
+                    revision,
+                    preferences: Arc::new(SharedRepositoryPreferences {
+                        reviewed_files: vec![(
+                            format!("v1:{}:usrc/file_0.rs", sha(2)),
+                            format!("m:f{}:f{previous}", sha(4)),
+                        )],
+                        ..Default::default()
+                    }),
+                });
+                repo.diff_state.diff_target = Some(DiffTarget::commit_range(
+                    log_commit(2).id,
+                    Some(log_commit(0).id),
+                    Some(path.into()),
+                ));
+                this.store.replace_snapshot_for_test(state.clone());
+                push_test_state(this, state, cx);
+            })
+        });
+        refresh_and_draw(cx);
+    };
+    let click = |cx: &mut gpui::VisualTestContext, button: &'static str| {
+        let bounds = cx
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("{button}"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        refresh_and_draw(cx);
+    };
+    update(cx, &old, "src/file_0.rs", 1);
+    click(cx, "review_since");
+    if cx.debug_bounds("review_snapshot").is_none() {
+        let open = cx.update(|_, app| view.read(app).review_preview.is_some());
+        let fallback = cx.debug_bounds("review_fallback").is_some();
+        let loading = cx.debug_bounds("review_loading").is_some();
+        panic!(
+            "expected the saved blob comparison, open={open} loading={loading} fallback={fallback}"
+        );
+    }
+    click(cx, "review_full");
+    assert!(cx.debug_bounds("review_snapshot").is_none());
+    assert!(cx.debug_bounds("review_since").is_some());
+    update(cx, &sha(9), "src/file_0.rs", 2);
+    click(cx, "review_since");
+    assert!(cx.debug_bounds("review_fallback").is_some());
+    update(cx, &old, "src/file_1.rs", 3);
+    assert!(cx.debug_bounds("review_full").is_none());
+    assert!(cx.debug_bounds("review_since").is_none());
+    update(cx, "bad", "src/file_0.rs", 4);
+    assert!(cx.debug_bounds("review_incompatible").is_some());
+}

@@ -33,6 +33,47 @@ const MAX_IMAGE_DIFF_SIDE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_DIFF_SIDE_BYTES: u64 = 1024;
 
 impl GixRepo {
+    pub(super) fn review_blob_text_impl(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        const MAX_BYTES: u64 = 2 * 1024 * 1024;
+        cancellation.check_cancelled()?;
+        let repo = self.repo();
+        let Some(id) = gix::ObjectId::from_hex(id.as_bytes())
+            .ok()
+            .filter(|id| id.kind() == repo.object_hash() && !id.is_null())
+        else {
+            return Ok(None);
+        };
+        let Some(header) = repo.try_find_header(id).map_err(|e| {
+            Error::new(ErrorKind::Backend(format!(
+                "read reviewed blob header: {e}"
+            )))
+        })?
+        else {
+            return Ok(None);
+        };
+        if header.kind() != gix::objs::Kind::Blob || header.size() > MAX_BYTES {
+            return Ok(None);
+        }
+        cancellation.check_cancelled()?;
+        let Some(bytes) = gix_blob_bytes_from_object_id_optional(&repo, id)? else {
+            return Ok(None);
+        };
+        cancellation.check_cancelled()?;
+        // Replacements must never change what a saved object id means.
+        if bytes.len() as u64 != header.size()
+            || bytes.contains(&0)
+            || gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, &bytes).ok()
+                != Some(id)
+        {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
+    }
+
     #[cfg(test)]
     pub(super) fn diff_file_text_impl(&self, target: &DiffTarget) -> Result<Option<FileDiffText>> {
         self.diff_file_text_impl_cancellable(target, &CancellationToken::new())
