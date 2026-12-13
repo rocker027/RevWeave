@@ -271,8 +271,12 @@ fn build_font_options_from_names(names: &[String], specials: &[&str]) -> Vec<Str
 }
 
 fn normalize_font_family(candidate: Option<&str>, options: &[String]) -> Option<String> {
+    // The catalog can predate font registration, but the bundled families
+    // are available independently of system discovery, just as at startup.
     candidate
-        .filter(|candidate| options.iter().any(|option| option == candidate))
+        .filter(|candidate| {
+            is_bundled_font_family(candidate) || options.iter().any(|option| option == candidate)
+        })
         .map(ToOwned::to_owned)
 }
 
@@ -515,6 +519,23 @@ mod tests {
         assert_eq!(
             normalize_ui_font_family(Some(UI_SYSTEM_FONT_FAMILY), &options),
             UI_SYSTEM_FONT_FAMILY.to_string()
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_registered_fonts_keeps_explicit_bundled_choices() {
+        let options = [DEFAULT_UI_FONT_FAMILY.to_string()];
+        assert_eq!(
+            normalize_ui_font_family(Some(bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY), &options),
+            bundled_fonts::IBM_PLEX_SANS_FONT_FAMILY
+        );
+        assert_eq!(
+            normalize_editor_font_family(Some(bundled_fonts::LILEX_FONT_FAMILY), &options),
+            bundled_fonts::LILEX_FONT_FAMILY
+        );
+        assert_eq!(
+            normalize_editor_font_family(Some("Missing Font"), &options),
+            EDITOR_MONOSPACE_FONT_FAMILY
         );
     }
 
