@@ -389,11 +389,11 @@ impl HistoryView {
             )
             .child(
                 div()
-                    // Anchor find to the list. Both the actions and the
-                    // author filter can add a row above it at narrow widths.
+                    // Paint find last so its menus and floating panel stay on top.
+                    // In narrow panes its in-flow row goes above the list.
                     .relative()
                     .flex()
-                    .flex_col()
+                    .flex_col_reverse()
                     .flex_1()
                     .min_h(px(0.0))
                     .child(div().flex_1().min_h(px(0.0)).child(body))

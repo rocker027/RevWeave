@@ -418,6 +418,46 @@ fn run_script(
 }
 
 #[gpui::test]
+fn narrow_history_find_keeps_the_first_commit_clear_of_both_search_controls(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, _store, cx) = mount_find_fixture(cx, find_fixture_repo(find_fixture_commits()));
+    cx.simulate_resize(size(px(960.0), px(826.0)));
+    draw_and_park(cx);
+    let original_top = cx.debug_bounds("history_row_0").unwrap().top();
+    open_find_with_shortcut(cx, &view);
+    let assert_clear = |cx: &mut gpui::VisualTestContext| {
+        let first = cx.debug_bounds("history_row_0").unwrap();
+        for name in ["history_find", "history_code"] {
+            let control = cx.debug_bounds(name).unwrap();
+            assert!(
+                control.bottom() <= first.top(),
+                "{name} covers the first commit"
+            );
+        }
+    };
+    assert_clear(cx);
+    type_query(cx, "fix");
+    assert_clear(cx);
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("history_change_search").is_some());
+    click(cx, "changes_metadata");
+    assert_clear(cx);
+    cx.simulate_keystrokes("escape");
+    draw_and_park(cx);
+    assert_eq!(
+        cx.debug_bounds("history_row_0").unwrap().top(),
+        original_top
+    );
+
+    cx.simulate_resize(size(px(1800.0), px(900.0)));
+    draw_and_park(cx);
+    let wide_top = cx.debug_bounds("history_row_0").unwrap().top();
+    open_find_with_shortcut(cx, &view);
+    assert_eq!(cx.debug_bounds("history_row_0").unwrap().top(), wide_top);
+}
+
+#[gpui::test]
 fn secondary_f_over_history_opens_the_find_bar_and_focuses_its_input(
     cx: &mut gpui::TestAppContext,
 ) {

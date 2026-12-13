@@ -956,14 +956,26 @@ impl HistoryView {
                 },
             );
 
+        // Once the default columns no longer fit, a floating bar would
+        // cover the commit title and paint the Code button over its text.
+        let docked = self.history_content_width
+            < ui_scale
+                .px(HISTORY_COL_BRANCH_PX + HISTORY_COL_GRAPH_PX + HISTORY_COL_MESSAGE_MIN_PX);
+        let gap = ui_scale.px(FIND_BAR_TOP_GAP_PX);
+        let inset = ui_scale.px(FIND_BAR_RIGHT_GAP_PX);
         Some(
             div()
                 .id("history_find")
                 .debug_selector(|| "history_find".to_string())
-                .absolute()
-                .top(ui_scale.px(FIND_BAR_TOP_GAP_PX))
-                .left(ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
-                .right(right_gutter + ui_scale.px(FIND_BAR_RIGHT_GAP_PX))
+                .when(docked, |bar| {
+                    bar.flex_none().py(gap).pl(inset).pr(right_gutter + inset)
+                })
+                .when(!docked, |bar| {
+                    bar.absolute()
+                        .top(gap)
+                        .left(inset)
+                        .right(right_gutter + inset)
+                })
                 .flex()
                 .items_center()
                 .gap_1()
