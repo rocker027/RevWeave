@@ -104,7 +104,11 @@ pub(super) fn menu(
         if let Some(draft) = this.branch_status.as_mut() {
             draft.row_menu = None;
         }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_name.clone()));
+        crate::clipboard::write_text(
+            cx,
+            copy_name.clone(),
+            crate::clipboard::CopySource::ContextMenu,
+        );
         cx.notify();
     })
     .w_full()

@@ -90,6 +90,14 @@ fn open_branch_status_follows_shared_base_after_a_local_pick(cx: &mut gpui::Test
 }
 
 fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<AppState> {
+    branch_status_with_name(repo_id, extra_contained, "contained-topic")
+}
+
+fn branch_status_with_name(
+    repo_id: RepoId,
+    extra_contained: usize,
+    contained: &str,
+) -> Arc<AppState> {
     use gitcomet_core::branch_status::BranchBaseStatus;
     use gitcomet_core::domain::{Branch, CommitId, RefMetadata, RemoteBranch};
     use gitcomet_state::model::{BranchStatusState, Loadable};
@@ -105,7 +113,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             divergence: None,
         },
         Branch {
-            name: "contained-topic".into(),
+            name: contained.into(),
             target: commit('b'),
             upstream: None,
             divergence: None,
@@ -124,7 +132,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     }]));
     let mut statuses = vec![
         BranchBaseStatus {
-            name: "contained-topic".into(),
+            name: contained.into(),
             tip: commit('b'),
             ahead: 0,
             behind: 3,
@@ -168,6 +176,8 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             local_activity: None,
         });
     }
+    // Measurements are returned in the same name order as the requested tips.
+    statuses.sort_by(|a, b| a.name.cmp(&b.name));
     repo.branches = Loadable::Ready(Arc::new(branches));
     repo.branch_status = Some(BranchStatusState {
         base_ref: "refs/remotes/origin/main".into(),
@@ -178,7 +188,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     });
     let mut metadata = FxHashMap::default();
     metadata.insert(
-        "contained-topic".to_owned(),
+        contained.to_owned(),
         RefMetadata {
             author: "Rune".to_owned(),
             committed_at: 1_700_000_000,
@@ -187,6 +197,64 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     );
     repo.ref_metadata = Loadable::Ready(Arc::new(metadata));
     app_state_with_repo(repo, repo_id)
+}
+
+#[gpui::test]
+fn branch_status_copy_replaces_file_payload_with_exact_name_or_full_commit(
+    cx: &mut gpui::TestAppContext,
+) {
+    let name = "feature/審查+fix";
+    let (view, cx) = open_view(cx, branch_status_with_name(RepoId(1), 0, name));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx)
+        });
+    });
+    redraw(cx);
+    let row = cx
+        .debug_bounds("branch_status_row_feature/審查+fix")
+        .unwrap()
+        .center();
+    cx.simulate_click(row, Default::default());
+    redraw(cx);
+    let sha = "b".repeat(40);
+    for (id, expected) in [
+        ("branch_status_copy_name", name),
+        ("branch_status_copy_sha", sha.as_str()),
+        ("branch_status_menu_copy", name),
+    ] {
+        cx.update(|_, app| {
+            view.update(app, |_, cx| {
+                crate::clipboard::write_files(
+                    cx,
+                    vec!["prior.txt".into()],
+                    gpui::FileTransferOperation::Copy,
+                );
+                assert!(crate::clipboard::read_files(cx).is_some());
+            })
+        });
+        let revision = crate::clipboard::files_revision();
+        if id == "branch_status_menu_copy" {
+            cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+            redraw(cx);
+        }
+        let target = cx.debug_bounds(id).expect(id).center();
+        cx.simulate_click(target, Default::default());
+        redraw(cx);
+        assert_ne!(crate::clipboard::files_revision(), revision, "{id}");
+        cx.update(|_, app| {
+            view.update(app, |_, cx| {
+                assert!(crate::clipboard::read_files(cx).is_none());
+                assert_eq!(
+                    crate::clipboard::read_text(cx).as_deref(),
+                    Some(expected),
+                    "{id}"
+                );
+            })
+        });
+        assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    }
 }
 
 #[gpui::test]
