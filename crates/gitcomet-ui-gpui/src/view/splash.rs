@@ -770,6 +770,7 @@ impl GitCometView {
         });
         // A newly opened checkout has no common directory while loading.
         // Present its action only after the worktree page has mounted again.
+        self.observe_browser_action(window, cx);
         self.observe_worktree_action(cx);
         let worktree_page = workspace_mount == panes::WorktreeWorkspaceMount::Main;
         if let Some(pane) = &self.focused_diff_pane {

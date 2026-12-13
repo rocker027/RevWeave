@@ -193,6 +193,24 @@ impl DetailsPaneView {
         (index.available > 0).then_some(index)
     }
 
+    pub(super) fn set_review_filter(
+        &mut self,
+        id: RepoId,
+        filter: Filter,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.active_repo_id() != Some(id) {
+            return;
+        }
+        let list = FileListId::RangeFiles;
+        self.file_controller(id, list).borrow_mut().review.filter = filter;
+        self.file_list_selection.remove(&(id, list));
+        self.range_files_scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        self.notify_commit_file_projection_dependents(cx);
+        cx.notify();
+    }
+
     pub(super) fn review_bar(&self, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
         let repo = self.active_repo()?;
         let id = repo.id;
@@ -260,16 +278,7 @@ impl DetailsPaneView {
                     .child(label.clone())
                     .gitcomet_tooltip(theme, label.into())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.active_repo_id() != Some(id) {
-                            return;
-                        }
-                        let list = FileListId::RangeFiles;
-                        this.file_controller(id, list).borrow_mut().review.filter = filter;
-                        this.file_list_selection.remove(&(id, list));
-                        this.range_files_scroll
-                            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-                        this.notify_commit_file_projection_dependents(cx);
-                        cx.notify();
+                        this.set_review_filter(id, filter, cx);
                     })),
             );
         }

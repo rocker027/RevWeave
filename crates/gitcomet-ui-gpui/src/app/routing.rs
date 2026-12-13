@@ -855,22 +855,33 @@ pub(super) fn handle_browser_open_request_and_activate(
                 activate_gitcomet_window(cx, window.into());
             }
         }
-        Some(path) => match request.target {
-            BrowserOpenTarget::ExistingWindow => {
-                if let Some(window) =
-                    preferred_window.and_then(|id| normal_gitcomet_window_by_id(cx, id))
+        Some(path) => {
+            let existing = match request.target {
+                BrowserOpenTarget::ExistingWindow => preferred_window
+                    .and_then(|id| normal_gitcomet_window_by_id(cx, id))
+                    .or_else(|| find_normal_gitcomet_window(cx)),
+                BrowserOpenTarget::NewWindow => None,
+            };
+            if let Some(window) = existing {
+                let _ = window.view.update(cx, |view, cx| {
+                    if view.prepare_browser_action(&path, request.action, cx) {
+                        view.activate_or_open_repo_path(path, cx);
+                    }
+                });
+                if cx.active_window().map(|active| active.window_id())
+                    != Some(window.handle.window_id())
                 {
-                    open_repository_in_window(cx, &window, path);
-                } else {
-                    open_repository_in_existing_or_new_window(cx, backend, path);
+                    activate_gitcomet_window(cx, window.handle);
                 }
-            }
-            BrowserOpenTarget::NewWindow => {
-                let launch = normal_launch_config_with_initial_repository(path, None);
+            } else {
+                let launch = normal_launch_config_with_initial_repository(path.clone(), None);
                 let window = open_gitcomet_window(cx, backend, &launch);
+                let _ = window.update(cx, |view, _, cx| {
+                    view.prepare_browser_action(&path, request.action, cx);
+                });
                 activate_gitcomet_window(cx, window.into());
             }
-        },
+        }
     }
     if let Some(reason) = denial
         && let Some(window) = preferred_window

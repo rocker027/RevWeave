@@ -1148,6 +1148,7 @@ pub struct GitCometView {
     pub(super) startup_repo_runtime_adoption: Option<gitcomet_core::process::GitRuntimeState>,
     pub(super) pending_repo_open_reservations: FxHashMap<std::path::PathBuf, PendingRepoOpen>,
     pub(super) worktree_switch_task: Option<gpui::Task<()>>,
+    pub(super) browser_action: Option<super::browser_action::Pending>,
     pub(super) worktree_action: Option<Arc<super::worktree_actions::PendingAction>>,
     pub(super) pending_finish_file:
         Option<super::panes::worktree_finish::conflict_file::PendingFile>,

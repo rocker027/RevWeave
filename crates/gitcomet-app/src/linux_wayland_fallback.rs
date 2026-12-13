@@ -167,7 +167,7 @@ pub(crate) fn maybe_relaunch_with_linux_x11_fallback(mode: &AppMode) -> Option<i
 #[cfg(target_os = "linux")]
 fn app_mode_uses_gpui(mode: &AppMode) -> bool {
     match mode {
-        AppMode::Browser { .. } => true,
+        AppMode::Browser { .. } | AppMode::Navigate { .. } => true,
         AppMode::Difftool(config) => config.gui,
         AppMode::Mergetool(config) => config.gui,
         AppMode::Setup { .. } | AppMode::Uninstall { .. } | AppMode::ExtractMergeFixtures(_) => {

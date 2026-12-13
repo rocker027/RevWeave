@@ -301,6 +301,7 @@ mod large_file_card;
 #[cfg(any(test, target_os = "linux", target_os = "freebsd"))]
 mod linux_desktop_integration;
 use gitcomet_markdown as markdown_preview;
+mod browser_action;
 mod markdown_disclosures;
 mod markdown_interaction;
 mod markdown_scrollbar;

@@ -448,6 +448,79 @@ fn seed_worktree_repo(
 }
 
 #[gpui::test]
+fn directed_browser_keeps_the_destination_with_the_startup_or_forwarded_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_state::browser_action::BrowserAction;
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let path = std::env::temp_dir().join("gitcomet-directed-browser-repo");
+    let other = std::env::temp_dir().join("gitcomet-directed-browser-next");
+    let mut launch = normal_launch_config(Some(path.clone()), None);
+    launch.browser_action = Some(BrowserAction::Worktrees);
+    let forwarded = BrowserAction::Compare {
+        from: "main".into(),
+        to: "HEAD".into(),
+        pending: true,
+    };
+    crate::ui_runtime::with_override(
+        crate::ui_runtime::UiRuntime::deterministic_auto_restore(),
+        || {
+            cx.update(|app| {
+                crate::workspaces::initialize_for_test(app, Vec::new());
+                open_initial_gitcomet_windows_after_workspace_initialization(
+                    app,
+                    backend.clone(),
+                    &launch,
+                    vec![],
+                );
+                let startup = find_normal_gitcomet_window_for_repo(app, &path).unwrap();
+                let queued = |owner: &GitCometWindowEntry, app: &App| {
+                    owner
+                        .view
+                        .read_with(app, |view, _| view.browser_request_for_test())
+                        .unwrap()
+                };
+                assert_eq!(
+                    queued(&startup, app),
+                    Some((path.clone(), BrowserAction::Worktrees))
+                );
+                handle_browser_open_request(
+                    app,
+                    backend.clone(),
+                    BrowserOpenRequest {
+                        path: Some(other.clone()),
+                        target: BrowserOpenTarget::NewWindow,
+                        action: Some(forwarded.clone()),
+                    },
+                );
+                let second = find_normal_gitcomet_window_for_repo(app, &other).unwrap();
+                assert_ne!(startup.handle.window_id(), second.handle.window_id());
+                assert_eq!(
+                    queued(&second, app),
+                    Some((other.clone(), forwarded.clone()))
+                );
+                assert_eq!(
+                    queued(&startup, app),
+                    Some((path.clone(), BrowserAction::Worktrees))
+                );
+                handle_browser_open_request_with_window(
+                    app,
+                    backend.clone(),
+                    BrowserOpenRequest {
+                        path: Some(path.clone()),
+                        target: BrowserOpenTarget::ExistingWindow,
+                        action: None,
+                    },
+                    Some(startup.handle.window_id()),
+                );
+                assert_eq!(queued(&startup, app), None);
+                assert_eq!(queued(&second, app), Some((other, forwarded)));
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn review_regression_cold_start_honors_new_window_browser_target_when_workspaces_restore(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -559,6 +632,7 @@ fn review_regression_startup_routing_does_not_depend_on_native_focus(
                 app,
                 Arc::clone(&backend),
                 BrowserOpenRequest {
+                    action: None,
                     path: Some(path.clone()),
                     target: BrowserOpenTarget::ExistingWindow,
                 },
@@ -572,6 +646,7 @@ fn review_regression_startup_routing_does_not_depend_on_native_focus(
                 app,
                 Arc::clone(&backend),
                 BrowserOpenRequest {
+                    action: None,
                     path: Some(path.clone()),
                     target: BrowserOpenTarget::ExistingWindow,
                 },
@@ -1262,6 +1337,7 @@ fn review_regression_forwarded_opens_activate_the_application_after_routing(
                 app,
                 Arc::clone(&backend),
                 BrowserOpenRequest {
+                    action: None,
                     path: path.clone(),
                     target,
                 },
@@ -1451,6 +1527,7 @@ fn check_provisional_drop_window_locality(cx: &mut gpui::TestAppContext, succeed
                     app,
                     Arc::clone(&backend),
                     BrowserOpenRequest {
+                        action: None,
                         path: Some(dropped.clone()),
                         target: BrowserOpenTarget::ExistingWindow,
                     },
@@ -1566,6 +1643,7 @@ fn review_regression_pending_new_window_opens_allow_the_same_repository(
                 app,
                 Arc::clone(&backend),
                 BrowserOpenRequest {
+                    action: None,
                     path: Some(path.clone()),
                     target: BrowserOpenTarget::NewWindow,
                 },
@@ -1603,6 +1681,7 @@ fn review_regression_confirmed_failed_open_releases_pending_path(cx: &mut gpui::
             app,
             Arc::clone(&backend),
             BrowserOpenRequest {
+                action: None,
                 path: Some(path.clone()),
                 target: BrowserOpenTarget::ExistingWindow,
             },
@@ -1677,6 +1756,7 @@ fn review_regression_confirmed_existing_window_open_waits_for_git_recovery(
             app,
             Arc::clone(&backend),
             BrowserOpenRequest {
+                action: None,
                 path: Some(path.clone()),
                 target: BrowserOpenTarget::ExistingWindow,
             },
@@ -1773,6 +1853,7 @@ fn review_regression_lifecycle_cold_start_activates_a_requested_inactive_saved_t
             app,
             Arc::clone(&backend),
             BrowserOpenRequest {
+                action: None,
                 path: Some(requested.clone()),
                 target: BrowserOpenTarget::ExistingWindow,
             },

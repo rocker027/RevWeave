@@ -209,15 +209,21 @@ pub(crate) fn run_mode(
 
             emit(result)
         }
-        AppMode::Browser { path } => {
+        mode @ (AppMode::Browser { .. } | AppMode::Navigate { .. }) => {
             #[cfg(feature = "ui-gpui-runtime")]
             {
-                run_browser(path, extensions, backend(), on_ready, browser_probed)
+                run_browser(
+                    browser_request(&mode),
+                    extensions,
+                    backend(),
+                    on_ready,
+                    browser_probed,
+                )
             }
 
             #[cfg(not(feature = "ui-gpui-runtime"))]
             {
-                let _ = path;
+                let _ = mode;
                 eprintln!(
                     "{} UI is disabled in this build.",
                     gitcomet_core::identity::current().display_name()
@@ -262,10 +268,19 @@ pub(crate) fn run_mode(
 }
 
 #[cfg(feature = "ui-gpui-runtime")]
-pub(crate) fn browser_request(
-    path: Option<std::path::PathBuf>,
-) -> gitcomet_ui_gpui::BrowserOpenRequest {
-    let path = browser_instance::normalize_browser_path(path);
+pub(crate) fn browser_request(mode: &AppMode) -> gitcomet_ui_gpui::BrowserOpenRequest {
+    let (path, action) = match mode {
+        AppMode::Browser { path } => (path.clone(), None),
+        AppMode::Navigate { path, action } => (Some(path.clone()), Some(action.clone())),
+        _ => unreachable!("only browser modes use the instance broker"),
+    };
+    let path = browser_instance::normalize_browser_path(path).map(|path| {
+        if action.is_some() && path.is_dir() {
+            crate::git_root::find_git_root(&path).unwrap_or(path)
+        } else {
+            path
+        }
+    });
     let session = {
         let _stage = gitcomet_core::startup_trace::span("browser_session_load");
         gitcomet_state::session::load()
@@ -278,6 +293,7 @@ pub(crate) fn browser_request(
     gitcomet_ui_gpui::BrowserOpenRequest {
         path,
         target: browser_open_target,
+        action,
     }
 }
 
@@ -294,14 +310,13 @@ pub(crate) fn finish_browser_forward(on_ready: Option<crate::ReadyCallback>) -> 
 
 #[cfg(feature = "ui-gpui-runtime")]
 fn run_browser(
-    path: Option<std::path::PathBuf>,
+    initial_browser_request: gitcomet_ui_gpui::BrowserOpenRequest,
     extensions: gitcomet_extension_api::Registry,
     backend: std::sync::Arc<dyn gitcomet_core::services::GitBackend>,
     on_ready: Option<crate::ReadyCallback>,
     probed: bool,
 ) -> i32 {
     let name = identity::current().display_name();
-    let initial_browser_request = browser_request(path);
     let instance_result = {
         let _stage = gitcomet_core::startup_trace::span("browser_instance_broker");
         browser_instance::start_or_forward(initial_browser_request.clone(), probed)
@@ -431,7 +446,7 @@ fn prepare_platform_launch(mode: &AppMode, bundle: BundleRelaunch) -> Option<i32
         return Some(code);
     }
     #[cfg(target_os = "macos")]
-    if matches!(mode, AppMode::Browser { .. }) {
+    if mode.is_browser() {
         return maybe_relaunch_browser_from_macos_app_bundle(bundle);
     }
     let _ = (mode, bundle);
@@ -442,7 +457,7 @@ fn mode_uses_configured_git_executable_preference(mode: &AppMode) -> bool {
     // The persisted custom Git executable is a browser-window preference.
     // Git-invoked command modes intentionally keep using `git` from PATH so
     // they track the invoking Git installation rather than browser settings.
-    matches!(mode, AppMode::Browser { .. })
+    mode.is_browser()
 }
 
 fn install_configured_git_executable_preference(mode: &AppMode) {

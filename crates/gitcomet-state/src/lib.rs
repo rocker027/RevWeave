@@ -1,5 +1,6 @@
 #[cfg(feature = "benchmarks")]
 pub mod benchmarks;
+pub mod browser_action;
 pub mod diff_session;
 pub mod explorer;
 pub mod history_authors;

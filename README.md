@@ -137,6 +137,17 @@ Built-in `uninstall` restores those backups only when the key still has the setu
 revweave [path] [--foreground]
 ```
 
+Open a read-only destination in a new or running browser. Omit the local path to use the current directory.
+
+```bash
+revweave . --compare main..HEAD
+revweave . --compare main..HEAD --pending
+revweave . --commit main
+revweave . --worktrees
+```
+
+Use a branch, tag, commit ID or `HEAD`. The comparison uses the two endpoints directly. `--pending` selects files that still need review, including previously reviewed files that have changed. Revision expressions such as `HEAD~1`, three-dot ranges and remote URLs are rejected. A running older browser may reject navigation. Restart it with a compatible build. An acknowledgement means the request was queued. Check the destination window for Git resolution errors.
+
 On Unix, release builds relaunch the browser in a separate session when standard input is a terminal. Debug builds stay attached by default. For a detached launch, the command returns success once its first native window opens (including a first-run dialog), or an existing browser accepts the request. Startup diagnostics remain visible. Failure before that acknowledgement returns exit code 2; startup times out after 60 seconds and stops the launched process group. If the detached copy cannot be started at all (for example, no writable socket directory), the browser runs in the foreground instead. The command does not wait for repository loading, onboarding completion, or eventual window closure.
 
 Pass `--foreground` (or set `REVWEAVE_FOREGROUND=1`) to keep a newly started browser attached for continuous diagnostics or to wait for completion in a script. A script launched from a terminal can inherit terminal input and detach too; use `revweave --foreground "$repo"` to wait for a browser that the script starts. Requests forwarded to an existing browser still return after it accepts the request. Finder, `open`, and launches without terminal input do not use automatic terminal detachment. Focused difftool and mergetool modes continue to wait and report their final exit status.
