@@ -765,8 +765,13 @@ impl GitCometView {
             } else {
                 panes::WorktreeWorkspaceMount::Sidebar
             };
+        let parked_plan = self.active_repo_id().and_then(|repo_id| {
+            let finish = self.main_pane.read(cx).worktree_finish.read(cx);
+            finish.plan_sources(repo_id)
+        });
         self.sidebar_pane.update(cx, |pane, cx| {
             pane.set_worktree_workspace_mount(workspace_mount, cx);
+            pane.set_parked_finish_plan(parked_plan, cx);
         });
         // A newly opened checkout has no common directory while loading.
         // Present its action only after the worktree page has mounted again.

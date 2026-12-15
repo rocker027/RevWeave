@@ -80,8 +80,8 @@ impl WorkspaceBody {
                             .flex_none()
                             .w(relative(0.5))
                             .child(self.controls)
-                            .child(self.list)
-                            .child(self.finish),
+                            .child(self.finish)
+                            .child(self.list),
                     )
                     .child(
                         column()
@@ -108,8 +108,8 @@ impl WorkspaceBody {
         column()
             .flex_1()
             .child(self.controls)
-            .child(content)
             .child(self.finish)
+            .child(content)
             .children(self.sync)
     }
 }

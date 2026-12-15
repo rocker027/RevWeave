@@ -271,6 +271,9 @@ pub(in crate::view) struct ViewTabs {
     pub(in crate::view) selected: Option<usize>,
     pub(in crate::view) worktrees_selected: bool,
     pub(in crate::view) history_selected: bool,
+    /// Added to the Worktrees tab's label while the finish plan or queue
+    /// fills the canvas: the plan's size or the queue's progress.
+    pub(in crate::view) worktrees_note: Option<String>,
 }
 
 /// What fills a repository's main slot, first match wins.
@@ -331,9 +334,7 @@ impl GitCometView {
             let repo = self.active_repo()?;
             self.repository_views.as_ref()?.active_action_bar(repo)
         });
-        let tabs = (!self.finish_workspace_is_open(cx))
-            .then(|| self.repository_view_tabs())
-            .flatten();
+        let tabs = self.action_bar_view_tabs(cx);
         self.action_bar.update(cx, |bar, cx| {
             bar.set_active_view(active_view, cx);
             bar.set_extension_navigation(navigation, slot, cx);
@@ -391,7 +392,36 @@ impl GitCometView {
             selected: selected.filter(|_| !self.documents_active && !worktrees_selected),
             history_selected: !self.documents_active && !worktrees_selected && selected.is_none(),
             worktrees_selected,
+            worktrees_note: None,
         })
+    }
+
+    /// The tabs the action bar shows. The finish plan and queue are part of
+    /// the Worktrees page, so that tab stays selected over them; any other
+    /// finish workspace hides the tabs.
+    fn action_bar_view_tabs(&self, cx: &App) -> Option<ViewTabs> {
+        let finish = self.main_pane.read(cx).worktree_finish.read(cx);
+        if finish.route.is_none() {
+            return self.repository_view_tabs();
+        }
+        if !finish.shows_plan_or_queue() {
+            return None;
+        }
+        let note = finish.tab_note(crate::localization::Language::current(cx));
+        self.repository_view_tabs().map(|tabs| ViewTabs {
+            selected: None,
+            history_selected: false,
+            worktrees_selected: true,
+            worktrees_note: note,
+            ..tabs
+        })
+    }
+
+    /// A tab chosen over the finish plan or queue: the plan is kept for its
+    /// repository and the workspace closes, so the tab's view shows.
+    pub(in crate::view) fn leave_finish_for_navigation(&mut self, cx: &mut gpui::Context<Self>) {
+        let finish = self.main_pane.read(cx).worktree_finish.clone();
+        finish.update(cx, |finish, cx| finish.leave_for_navigation(cx));
     }
 
     /// Linked checkouts share a Git directory, so switching rows keeps the page open.
@@ -478,6 +508,7 @@ impl GitCometView {
                     let root = root.clone();
                     let _ = window_handle.update(cx, |_, window, cx| {
                         let _ = root.update(cx, |root, cx| {
+                            root.leave_finish_for_navigation(cx);
                             root.select_routed_view(RoutedArea::Main, Some(index), window, cx)
                         });
                     });

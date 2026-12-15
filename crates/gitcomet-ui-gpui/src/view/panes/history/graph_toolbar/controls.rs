@@ -321,11 +321,8 @@ impl GraphToolbar<'_> {
             "Find commits by message, author or SHA",
             "依訊息、作者或 SHA 搜尋提交",
         );
-        let command = if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl+"
-        };
+        // Words, not ⌘: the UI font has no glyph for it.
+        let shortcut = crate::kit::components::secondary_shortcut;
         let scale = self.view.ui_scale();
         let colors = self.view.theme.colors;
         self.group()
@@ -333,14 +330,14 @@ impl GraphToolbar<'_> {
             .child(self.button(
                 GraphAction::GoTo,
                 self.labels.go_to.map(Into::into),
-                format!("{go_to} ({command}G)").into(),
+                format!("{go_to} ({})", shortcut("G")).into(),
                 true,
                 cx,
             ))
             .child(self.button(
                 GraphAction::Find,
                 self.labels.find.map(Into::into),
-                format!("{find} ({command}F)").into(),
+                format!("{find} ({})", shortcut("F")).into(),
                 true,
                 cx,
             ))

@@ -308,7 +308,7 @@ fn close_button(
         language.text("Return to workspace", "返回工作區"),
     )
     .style(components::ButtonStyle::Outlined)
-    .on_click(theme, cx, |this, _, _, cx| this.close(cx))
+    .on_click(theme, cx, |this, _, _, cx| this.close_to_worktrees(cx))
     .gitcomet_tooltip(
         theme,
         language
@@ -1236,7 +1236,7 @@ pub(super) fn panel(
                                 .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Dismiss {
                                     run_id,
                                 }));
-                            this.close(cx);
+                            this.close_to_worktrees(cx);
                         })
                         .debug_selector(|| "worktree_finish_dismiss_run".to_string()),
                     )

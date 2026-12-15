@@ -29,8 +29,8 @@ pub(super) fn navigate(
             let Some(draft) = &this.worktree_finish_setup else {
                 return false;
             };
-            if !draft.batch_mode
-                || draft.target_picker_anchor.is_some()
+            if draft.target_picker_anchor.is_some()
+                || draft.verb_menu.is_some()
                 || this
                     .worktree_finish_squash_input
                     .read(cx)
@@ -65,9 +65,15 @@ pub(super) fn navigate(
     if let Some(draft) = this.worktree_finish_setup.as_mut() {
         draft.editing_squash_row = None;
     }
-    // The setup list inserts a section header before unselected candidates.
-    this.sources_scroll
-        .scroll_to_item(next + usize::from(selected_count > 0 && next >= selected_count));
+    match (&this.route, this.worktree_finish_setup.as_ref()) {
+        // The plan list puts the target row and group headers between rows.
+        (Some((_, WorktreePopoverKind::FinishSetup { .. })), Some(draft)) => this
+            .sources_scroll
+            .scroll_to_item(super::plan::scroll_index(draft, next)),
+        _ => this
+            .sources_scroll
+            .scroll_to_item(next + usize::from(selected_count > 0 && next >= selected_count)),
+    }
     window.focus(&this.focus, cx);
     cx.notify();
     true

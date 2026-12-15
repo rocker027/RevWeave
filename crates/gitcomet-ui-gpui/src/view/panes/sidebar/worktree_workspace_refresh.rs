@@ -63,6 +63,17 @@ impl SidebarPaneView {
         }
     }
 
+    pub(in crate::view) fn set_parked_finish_plan(
+        &mut self,
+        sources: Option<usize>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.parked_finish_plan != sources {
+            self.parked_finish_plan = sources;
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_worktree_workspace(&mut self, cx: &mut gpui::Context<Self>) {
         if self.workspace_visible(cx)
             && let Some(repo) = self.active_repo()
@@ -143,7 +154,6 @@ impl SidebarPaneView {
         if self.workspace_owner != common_dir {
             self.workspace_owner.clone_from(&common_dir);
             self.workspace_filter = 0;
-            self.workspace_selected.clear();
             self.workspace_search
                 .update(cx, |input, cx| input.set_text("", cx));
         }

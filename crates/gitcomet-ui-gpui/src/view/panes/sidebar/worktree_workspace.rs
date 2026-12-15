@@ -94,6 +94,13 @@ impl SidebarPaneView {
         }
         let kind = if let Some(run_id) = active_finish_run(&state, repo_id) {
             WorktreePopoverKind::FinishQueue { run_id }
+        } else if source.is_none() && self.parked_finish_plan.is_some() {
+            // The parked plan keeps its own sources and target.
+            WorktreePopoverKind::FinishSetup {
+                preselected: Vec::new(),
+                target: None,
+                mode: None,
+            }
         } else {
             let Some(path) = source else { return };
             let Some(trees) = state
@@ -104,7 +111,7 @@ impl SidebarPaneView {
             else {
                 return;
             };
-            let Some((primary, linked)) = trees.split_first() else {
+            let Some((_, linked)) = trees.split_first() else {
                 return;
             };
             if !linked
@@ -118,9 +125,11 @@ impl SidebarPaneView {
             {
                 return;
             }
+            // No target: a parked plan keeps its own, else the primary
+            // checkout's branch is used.
             WorktreePopoverKind::FinishSetup {
                 preselected: vec![path.to_owned()],
-                target: finish_branch(primary).map(str::to_owned),
+                target: None,
                 mode: None,
             }
         };
@@ -200,25 +209,6 @@ impl SidebarPaneView {
         let workdir = repo.spec.workdir.clone();
         let query = self.workspace_search.read(cx).text().to_lowercase();
         let main_page = page_width.is_some();
-        self.workspace_selected.retain(|path| {
-            worktrees
-                .iter()
-                .skip(1)
-                .any(|tree| &tree.path == path && finish_branch(tree).is_some())
-        });
-
-        let batch_ready = !self.workspace_selected.is_empty()
-            && self.workspace_selected.iter().all(|path| {
-                worktrees
-                    .iter()
-                    .skip(1)
-                    .any(|tree| &tree.path == path && finish_branch(tree).is_some())
-                    && self
-                        .worktree_workspace_status
-                        .get(path)
-                        .is_some_and(|status| status.available)
-                    && !self.state.worktree_finish_protects_worktree(repo_id, path)
-            });
         let active_finish = active_finish_run(&self.state, repo_id);
         let primary = &worktrees[0];
         let base = checkout_label(primary, language);
@@ -497,39 +487,6 @@ impl SidebarPaneView {
                         language.text("Worktree actions", "工作樹操作").into(),
                     ),
             );
-            if main_page
-                && !is_primary
-                && finish_branch(worktree).is_some()
-                && active_finish.is_none()
-            {
-                let path = worktree.path.clone();
-                let checked = self.workspace_selected.contains(&path);
-                actions = actions.child(
-                    components::Button::new(
-                        format!("worktree_workspace_select_{index}"),
-                        if checked {
-                            language.text("Included", "已選取")
-                        } else {
-                            language.text("Include", "納入批次")
-                        },
-                    )
-                    .start_slot(super::super::worktree_finish::setup::check_slot(
-                        theme, checked, scale,
-                    ))
-                    .style(components::ButtonStyle::Subtle)
-                    .disabled(unavailable && !checked)
-                    .on_click(theme, cx, move |this, _, _, cx| {
-                        if let Some(index) = this.workspace_selected.iter().position(|p| p == &path)
-                        {
-                            this.workspace_selected.remove(index);
-                        } else {
-                            this.workspace_selected.push(path.clone());
-                        }
-                        cx.notify();
-                    })
-                    .debug_selector(move || format!("worktree_workspace_select_{index}")),
-                );
-            }
             let row = if !is_primary && active_finish.is_none() && finish_branch(worktree).is_some()
             {
                 let source = worktree.path.clone();
@@ -595,66 +552,10 @@ impl SidebarPaneView {
         }
 
         let split = page_width.is_some_and(|width| layout::fits_columns(width, scale));
-        let finish = div()
-            .flex_none()
-            .when(
-                main_page && !self.workspace_selected.is_empty() && active_finish.is_none(),
-                |page| {
-                    let count = self.workspace_selected.len();
-                    page.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                components::Button::new(
-                                    "worktree_workspace_clear_selection",
-                                    language.text("Clear selection", "清除選取"),
-                                )
-                                .style(components::ButtonStyle::Subtle)
-                                .on_click(theme, cx, |this, _, _, cx| {
-                                    this.workspace_selected.clear();
-                                    cx.notify();
-                                })
-                                .debug_selector(|| "worktree_workspace_clear_selection".to_owned()),
-                            )
-                            .child(
-                                components::Button::new(
-                                    "worktree_workspace_batch_finish",
-                                    match language {
-                                        Language::English => format!("Finish {count} worktrees…"),
-                                        Language::TraditionalChinese => {
-                                            format!("批次收尾 {count} 棵工作樹…")
-                                        }
-                                    },
-                                )
-                                .disabled(!batch_ready)
-                                .on_click(theme, cx, move |this, _, window, cx| {
-                                    this.open_workspace_batch(repo_id, window, cx)
-                                })
-                                .debug_selector(|| "worktree_workspace_batch_finish".to_owned()),
-                            ),
-                    )
-                },
-            )
-            .when(active_finish.is_some(), |page| {
-                page.child(
-                    div().flex_none().p_2().child(
-                        components::Button::new(
-                            "worktree_workspace_finish_queue",
-                            language.text("View finish queue", "查看收尾佇列"),
-                        )
-                        .style(components::ButtonStyle::Outlined)
-                        .on_click(theme, cx, move |pane, _, window, cx| {
-                            pane.open_workspace_finish(repo_id, None, window, cx);
-                        })
-                        .debug_selector(|| "worktree_workspace_finish_queue".to_owned())
-                        .w_full(),
-                    ),
-                )
-            });
+        let finish =
+            div()
+                .flex_none()
+                .children(self.finish_banner(repo_id, active_finish, theme, cx));
         let body = layout::WorkspaceBody {
             controls: self.workspace_controls(main_page, theme, cx),
             list: list.into_any_element(),
@@ -724,6 +625,83 @@ impl SidebarPaneView {
             )
             .child(body.render(detail, split, theme))
             .into_any_element()
+    }
+}
+
+impl SidebarPaneView {
+    /// The banner above the list: the running finish with its progress, or
+    /// the plan parked for this repository. Either opens on click.
+    fn finish_banner(
+        &self,
+        repo_id: RepoId,
+        active_finish: Option<gitcomet_state::model::WorktreeFinishRunId>,
+        theme: AppTheme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let language = Language::current(cx);
+        let (id, title, action) = match active_finish {
+            Some(run_id) => {
+                let run = self
+                    .state
+                    .worktree_finish_runs
+                    .iter()
+                    .find(|run| run.id == run_id)?;
+                let progress = super::super::worktree_finish::progress(run);
+                (
+                    "worktree_workspace_finish_queue",
+                    match language {
+                        Language::English => format!("Finishing · {progress}"),
+                        Language::TraditionalChinese => format!("收尾進行中 · {progress}"),
+                    },
+                    language.text("View queue", "查看佇列"),
+                )
+            }
+            None => {
+                let count = self.parked_finish_plan.filter(|&count| count > 0)?;
+                (
+                    "worktree_workspace_finish_plan",
+                    match language {
+                        Language::English if count == 1 => "Finish plan · 1 worktree".to_owned(),
+                        Language::English => format!("Finish plan · {count} worktrees"),
+                        Language::TraditionalChinese => format!("收尾計畫 · {count} 棵工作樹"),
+                    },
+                    language.text("Resume", "繼續"),
+                )
+            }
+        };
+        Some(
+            div()
+                .id(id)
+                .debug_selector(move || format!("{id}_banner"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_2()
+                .my_1()
+                .px_2()
+                .py_1()
+                .rounded(px(theme.radii.row))
+                .border_1()
+                .border_color(theme.colors.stroke.default)
+                .bg(theme.colors.surface.raised)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.ui_text(12.0))
+                        .child(title),
+                )
+                .child(
+                    components::Button::new(id, action)
+                        .style(components::ButtonStyle::Outlined)
+                        .on_click(theme, cx, move |pane, _, window, cx| {
+                            pane.open_workspace_finish(repo_id, None, window, cx);
+                        })
+                        .debug_selector(move || id.to_owned())
+                        .flex_none(),
+                ),
+        )
     }
 }
 

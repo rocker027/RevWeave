@@ -938,14 +938,30 @@ impl GitCometView {
                 cx,
             )
         });
-        cx.subscribe(
-            &main_pane.read(cx).worktree_finish.clone(),
-            |this, _, _: &panes::worktree_finish::VisibilityChanged, cx| {
+        let worktree_finish = main_pane.read(cx).worktree_finish.clone();
+        cx.subscribe_in(
+            &worktree_finish,
+            window,
+            |this, finish, _: &panes::worktree_finish::VisibilityChanged, window, cx| {
                 this.pending_finish_file = None;
+                // Leaving the plan or the queue lands on the worktree list.
+                let back = finish.update(cx, |finish, _| {
+                    std::mem::take(&mut finish.return_to_worktrees)
+                });
+                if back {
+                    this.open_worktree_page(window, cx);
+                }
                 this.sync_extension_navigation(cx);
                 cx.notify();
             },
         )
+        .detach();
+        // The Worktrees tab names the plan's size and the queue's progress.
+        cx.observe(&worktree_finish, |this, finish, cx| {
+            if finish.read(cx).shows_plan_or_queue() {
+                this.sync_extension_navigation(cx);
+            }
+        })
         .detach();
         cx.subscribe(
             &main_pane.read(cx).worktree_finish.clone(),

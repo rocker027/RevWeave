@@ -392,6 +392,23 @@ fn move_rebase_entry(st: &mut IRebaseViewState, ix: usize, toward_top: bool) -> 
     true
 }
 
+/// Names the move modifier in words: the UI font has no ⌘ or ⌥ glyph. Option
+/// (Alt) is the reorder key the finish plan shares; Cmd still works here.
+pub(in crate::view) fn rebase_shortcut_hint(language: Language) -> String {
+    let (up, down) = (
+        crate::kit::components::alt_shortcut("↑"),
+        crate::kit::components::alt_shortcut("↓"),
+    );
+    match language {
+        Language::English => {
+            format!("P Pick · S Squash · R Reword · D Drop · {up} Move up · {down} Move down")
+        }
+        Language::TraditionalChinese => {
+            format!("P 保留 · S 合併 · R 改寫訊息 · D 捨棄 · {up} 上移 · {down} 下移")
+        }
+    }
+}
+
 /// Option/Alt arrows, or Command arrows on macOS: `Some(true)`
 /// moves the selected row up, `Some(false)` down.
 fn rebase_move_direction(keystroke: &gpui::Keystroke) -> Option<bool> {
@@ -1535,11 +1552,7 @@ impl MainPaneView {
             .child(entry_content)
             .child(div().border_t_1().border_color(theme.colors.stroke.default))
             .when(!entries_empty && editor_mode == ICommitEditorMode::Rebase, |editor| {
-                let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Alt" };
-                let shortcuts = match language {
-                    Language::English => format!("P Pick · S Squash · R Reword · D Drop · {modifier}↑ Move up · {modifier}↓ Move down"),
-                    Language::TraditionalChinese => format!("P 保留 · S 合併 · R 改寫訊息 · D 捨棄 · {modifier}↑ 上移 · {modifier}↓ 下移"),
-                };
+                let shortcuts = rebase_shortcut_hint(language);
                 editor.child(div().px_2().pt_1().text_size(theme.ui_text(12.0))
                     .text_color(theme.colors.foreground.secondary).child(shortcuts))
             })
@@ -1730,6 +1743,21 @@ mod tests {
             summary: format!("summary {id}"),
             message: format!("summary {id}"),
             new_message: new_message.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn shortcut_hint_names_the_move_modifier_in_words() {
+        let modifier = if cfg!(target_os = "macos") {
+            "Option"
+        } else {
+            "Alt"
+        };
+        for language in [Language::English, Language::TraditionalChinese] {
+            let hint = rebase_shortcut_hint(language);
+            assert!(!hint.contains('⌘') && !hint.contains('⌥'), "{hint}");
+            assert!(hint.contains(&format!("{modifier}+↑")), "{hint}");
+            assert!(hint.contains(&format!("{modifier}+↓")), "{hint}");
         }
     }
 

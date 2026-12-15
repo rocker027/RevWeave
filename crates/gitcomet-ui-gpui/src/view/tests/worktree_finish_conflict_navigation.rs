@@ -186,8 +186,8 @@ fn selecting_another_queue_item_during_conflict_file_open_preserves_the_selectio
         shows(cx, "repository_view_worktrees")
     });
     open_topic_finish_preview(cx, &view, &store, &linked);
-    click(cx, "worktree_finish_batch_mode");
-    click(cx, "worktree_finish_src_select_2");
+    click(cx, "worktree_finish_src_verb_2");
+    click(cx, "worktree_finish_verb_finish");
     pump_until(cx, "ordered two-source preview", |cx| {
         sync_view_snapshot(cx, &view);
         !shows(cx, "worktree_finish_confirm_hint")

@@ -263,7 +263,9 @@ fn worktree_sync_narrow_and_wide_themes_keep_long_branches_and_actions_in_bounds
 }
 
 #[gpui::test]
-fn worktree_workspace_batch_previews_checked_sources_in_click_order(cx: &mut gpui::TestAppContext) {
+fn worktree_workspace_finish_plan_previews_added_sources_in_click_order(
+    cx: &mut gpui::TestAppContext,
+) {
     let (_temp, root, primary) = primary_repo();
     for branch in ["aa", "bb"] {
         git(
@@ -279,7 +281,7 @@ fn worktree_workspace_batch_previews_checked_sources_in_click_order(cx: &mut gpu
     let (store, view, cx) = open_repository_window(cx, &primary);
     cx.simulate_resize(gpui::size(px(1400.0), px(1000.0)));
     click(cx, "repository_view_worktrees");
-    wait_for_sync_control("worktree_workspace_select_2", cx, &view);
+    wait_for_sync_control("worktree_workspace_finish_2", cx, &view);
     pump_until(cx, "both checkouts ready", |cx| {
         sync_view_snapshot(cx, &view);
         cx.update(|_, app| {
@@ -290,12 +292,30 @@ fn worktree_workspace_batch_previews_checked_sources_in_click_order(cx: &mut gpu
                 == Some((0, 0, 1))
         })
     });
-    click(cx, "worktree_workspace_select_2");
-    click(cx, "worktree_workspace_clear_selection");
+    // The page offers one finish entry per row; the plan owns the selection.
+    assert!(!shows(cx, "worktree_workspace_select_2"));
     assert!(!shows(cx, "worktree_workspace_batch_finish"));
-    click(cx, "worktree_workspace_select_2");
-    click(cx, "worktree_workspace_select_1");
-    click(cx, "worktree_workspace_batch_finish");
+    click(cx, "worktree_workspace_finish_2");
+    pump_until(cx, "the plan lists every checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        shows(cx, "worktree_finish_sources_list")
+    });
+    let aa = cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace
+            .worktree_finish_setup
+            .as_ref()
+            .expect("finish plan");
+        draft
+            .rows
+            .iter()
+            .position(|row| row.path == root.join("aa"))
+            .expect("aa row")
+    });
+    // The row's action menu adds it to the plan after bb.
+    let verb: &'static str = Box::leak(format!("worktree_finish_src_verb_{aa}").into_boxed_str());
+    click(cx, verb);
+    click(cx, "worktree_finish_verb_finish");
     pump_until(
         cx,
         "two-source preview against the same starting target",
@@ -532,6 +552,95 @@ fn worktree_workspace_commit_link_yields_to_a_newer_document_request(
     pump_until(cx, "new document remains the foreground request", |cx| {
         sync_view_snapshot(cx, &view);
         cx.update(|_, app| view.read(app).main_slot() == MainSlot::Document)
+    });
+    assert_eq!(git(&primary, &["show-ref", "--heads"]), refs);
+}
+
+#[gpui::test]
+fn worktree_workspace_banner_resumes_a_plan_left_for_history(cx: &mut gpui::TestAppContext) {
+    let (_temp, root, primary) = primary_repo();
+    git(&primary, &["worktree", "add", "-qb", "topic", "../topic"]);
+    let topic = root.join("topic");
+    std::fs::write(topic.join("topic"), "topic").unwrap();
+    git(&topic, &["add", "topic"]);
+    git(&topic, &["commit", "-qm", "topic"]);
+    let (_store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1400.0), px(1000.0)));
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_finish_1", cx, &view);
+    pump_until(cx, "the checkout is ready", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            view.read(app)
+                .sidebar_pane
+                .read(app)
+                .worktree_workspace_counts_for_test(&topic)
+                == Some((0, 0, 1))
+        })
+    });
+    assert!(!shows(cx, "worktree_workspace_finish_plan"));
+    click(cx, "worktree_workspace_finish_1");
+    pump_until(cx, "the plan opens", |cx| {
+        sync_view_snapshot(cx, &view);
+        shows(cx, "worktree_finish_sources_list")
+    });
+
+    click(cx, "repository_view_history");
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_workspace_finish_plan", cx, &view);
+    click(cx, "worktree_workspace_finish_plan");
+    pump_until(cx, "the plan comes back", |cx| {
+        sync_view_snapshot(cx, &view);
+        shows(cx, "worktree_finish_sources_list")
+    });
+    let planned = cx.update(|_, app| {
+        let finish = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        finish
+            .worktree_finish_setup
+            .as_ref()
+            .expect("resumed plan")
+            .selected_requests()
+            .into_iter()
+            .map(|source| source.path)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(planned, [topic]);
+}
+
+#[gpui::test]
+fn opening_a_plan_source_from_history_lands_on_the_linked_worktree_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_temp, primary, linked) = divergent_sync_fixture();
+    let refs = git(&primary, &["show-ref", "--heads"]);
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1400.0), px(1000.0)));
+    test_support::redraw(cx);
+    assert!(!shows(cx, "worktree_workspace_page"));
+    click(cx, "finish_worktrees");
+    wait_for_sync_control("worktree_finish_src_verb_1", cx, &view);
+    click(cx, "worktree_finish_src_verb_1");
+    click(cx, "worktree_finish_verb_finish");
+    click(cx, "worktree_finish_src_open_1");
+    pump_until(cx, "the source becomes active", |cx| {
+        sync_view_snapshot(cx, &view);
+        cx.update(|_, app| {
+            view.read(app)
+                .active_repo()
+                .is_some_and(|r| r.spec.workdir == linked && r.common_dir.is_some())
+        })
+    });
+    wait_for_sync_control("worktree_workspace_finish_plan", cx, &view);
+    assert!(shows(cx, "worktree_workspace_page"));
+    click(cx, "worktree_workspace_finish_plan");
+    pump_until(cx, "preview is rebound to the linked checkout", |cx| {
+        sync_view_snapshot(cx, &view);
+        let state = store.snapshot();
+        state.worktree_finish_runs.iter().any(|run| {
+            Some(run.origin_repo_id) == state.active_repo
+                && run.sources.len() == 1
+                && run.sources[0].path == linked
+        })
     });
     assert_eq!(git(&primary, &["show-ref", "--heads"]), refs);
 }
