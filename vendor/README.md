@@ -102,7 +102,8 @@ Changes against the baseline (`git log -- vendor/difftastic`):
 - tree-sitter 0.27: `QueryMatch::captures()` is a method.
 - Grammars: every language uses the workspace's grammar crate. Kotlin, Perl,
   Rust, Java and Dart replace upstream's forks; janet-simple, LaTeX and Smali
-  moved into their own crates here; Verilog and Fortran are dropped. `*.cls` is
+  moved into their own crates here; Verilog, Fortran and Newick are dropped
+  (Newick's `tree-sitter-newick` crate is licensed under CeCILL-C). `*.cls` is
   Apex's, not LaTeX's, matching GitComet's highlighter. Perl's
   config and `vendored_parsers/highlights/perl.scm` are written for GitComet's
   Perl grammar; the other `.scm` files there are upstream's.

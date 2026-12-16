@@ -4,7 +4,7 @@ version = "0.1.8"
 edition = "2024"
 authors = ["AutoExplore Oy <info@autoexplore.ai>"]
 license = "AGPL-3.0-only"
-repository = "https://github.com/Auto-Explore/GitComet"
+repository = "https://github.com/rocker027/RevWeave"
 rust-version = "1.99.1"
 publish = false
 

@@ -23,6 +23,7 @@ BUNDLED_ASSET_LICENSE_ROWS=(
   $'Noto Emoji\t3.002\tSIL OFL-1.1'
   $'Lilex\t2.621\tSIL OFL-1.1'
   $'OpenMono\t1.001\tSIL OFL-1.1'
+  $'Lucide Icons (UI SVG icons)\t2022-2026\tISC'
   $'Catppuccin for VSCode (theme colors)\t3.19.0\tMIT'
   $'Eldritch (theme colors)\tc14f4df\tMIT'
   $'GitHub VS Code Theme (theme colors)\t6.3.5\tMIT'
@@ -39,9 +40,7 @@ BUNDLED_ASSET_LICENSE_ROWS=(
 
 # Crates whose manifest names a licence file instead of an SPDX id, keyed by
 # name@version so an upgrade has to confirm the licence again.
-LICENSE_OVERRIDES='{
-  "tree-sitter-newick@1.1.0": "CECILL-C"
-}'
+LICENSE_OVERRIDES='{}'
 
 cleanup() {
   rm -f "$METADATA_FILE" "$GENERATED_FILE"

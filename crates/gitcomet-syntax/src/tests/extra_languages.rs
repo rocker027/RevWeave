@@ -313,9 +313,6 @@ fn config_language_paths_resolve() {
         ("overlays/uart.dtso", DiffSyntaxLanguage::DeviceTree),
         ("fit/image.its", DiffSyntaxLanguage::DeviceTree),
         ("~/.config/fish/config.fish", DiffSyntaxLanguage::Fish),
-        ("trees/primates.nwk", DiffSyntaxLanguage::Newick),
-        ("trees/primates.nh", DiffSyntaxLanguage::Newick),
-        ("trees/annotated.nhx", DiffSyntaxLanguage::Newick),
         ("paper/main.tex", DiffSyntaxLanguage::Latex),
         ("paper/macros.sty", DiffSyntaxLanguage::Latex),
         (

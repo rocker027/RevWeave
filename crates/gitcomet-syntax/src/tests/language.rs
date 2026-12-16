@@ -496,11 +496,6 @@ const LANGUAGE_BASELINES: &[(DiffSyntaxLanguage, &str, &[SyntaxTokenKind])] = {
             ],
         ),
         (
-            DiffSyntaxLanguage::Newick,
-            "(A:0.1,B:0.2)95:0.3;\n",
-            &[K::Type, K::Number, K::PunctuationBracket],
-        ),
-        (
             DiffSyntaxLanguage::Latex,
             "% c\n\\section{Intro}\nCosts 5\\% more, see \\cite{knuth}.\n",
             &[K::Comment, K::StringEscape],

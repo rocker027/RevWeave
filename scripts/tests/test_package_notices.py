@@ -19,6 +19,10 @@ class PackageNoticesTest(unittest.TestCase):
         for source in (
             "vendor/difftastic/LICENSE",
             "vendor/tree-sitter-razor-modern/NOTICE",
+            "third-party-licenses/bundled-assets/bundled-themes-and-queries.txt",
+            "third-party-licenses/bundled-assets/lucide-icons-isc.txt",
+            "third-party-licenses/bundled-assets/vendored-grammars-mit.txt",
+            "third-party-licenses/cargo-dependencies.txt",
             "third-party-licenses/tree-sitter-wat/Apache-2.0.txt",
             "third-party-licenses/tree-sitter-wat/LLVM-exception.txt",
             "crates/gitcomet-fonts/assets/fira_code/LICENSE-OFL.txt",

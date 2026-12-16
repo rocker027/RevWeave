@@ -1,0 +1,50 @@
+Vendored MIT components whose upstream published packages omit a LICENSE file
+========================================================================
+
+The following vendored directories in `vendor/` declare MIT in their upstream
+metadata and repositories, but their published crate archives omit a standalone
+LICENSE file:
+
+- vendor/tree-sitter-haskell (0.24.1, MIT)
+  Upstream: https://github.com/tree-sitter/tree-sitter-haskell
+  Copyright (c) tree-sitter-haskell contributors (Torsten Schmits et al.)
+
+- vendor/tree-sitter-julia (0.25.0, MIT)
+  Upstream: https://github.com/tree-sitter/tree-sitter-julia
+  Copyright (c) tree-sitter-julia contributors
+
+- vendor/tree-sitter-objc (3.0.2, MIT)
+  Upstream: https://github.com/tree-sitter-grammars/tree-sitter-objc
+  Copyright (c) tree-sitter-objc contributors
+
+- vendor/tree-sitter-sequel (MIT)
+  Upstream: https://github.com/derekstride/tree-sitter-sql
+  Copyright (c) Derek Stride and tree-sitter-sql contributors
+
+- vendor/tree-sitter-typescript (0.23.2, MIT)
+  Upstream: https://github.com/tree-sitter/tree-sitter-typescript
+  Copyright (c) Max Brunsfeld and tree-sitter-typescript contributors
+
+- vendor/tree-sitter-headers (from tree-sitter 0.26.13 / 0.27.0, MIT)
+  Upstream: https://github.com/tree-sitter/tree-sitter
+  Copyright (c) 2018-2026 Max Brunsfeld and tree-sitter contributors
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -136,6 +136,17 @@ pub(in crate::view) fn open_url_later(url: &str, cx: &mut gpui::App) {
     }
 }
 
+pub(in crate::view) fn open_path_later(path: std::path::PathBuf, cx: &mut gpui::App) {
+    let result = launch_later(
+        Launch::Path(path),
+        |err, _| eprintln!("Failed to open a file: {err}"),
+        cx,
+    );
+    if let Err(err) = result {
+        eprintln!("Refused to open a file: {err}");
+    }
+}
+
 /// Launches recorded on this thread since the last call (deterministic
 /// runtimes only).
 #[cfg(test)]

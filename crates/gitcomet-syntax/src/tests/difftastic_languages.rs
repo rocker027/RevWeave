@@ -69,15 +69,6 @@ fn fish_options_and_expansions_match_bash() {
 }
 
 #[test]
-fn newick_leaves_support_values_and_lengths_keep_their_kinds() {
-    let text = "(A:0.1,B:0.2)95:0.3;\n";
-    let kinds = |fragment| kinds(DiffSyntaxLanguage::Newick, text, 0, fragment);
-    assert_eq!(kinds("A"), [K::Type]);
-    assert_eq!(kinds("95"), [K::Number]);
-    assert_eq!(kinds("0.1"), [K::Number]);
-}
-
-#[test]
 fn latex_commands_are_not_control_keywords_and_escaped_percent_is_not_a_comment() {
     let text = "\\section{Intro} % note\nCosts 5\\% more.\n";
     let kinds = |line, fragment| kinds(DiffSyntaxLanguage::Latex, text, line, fragment);

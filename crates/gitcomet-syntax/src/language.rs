@@ -83,7 +83,6 @@ language_registry! {
     DiffSyntaxLanguage::Elm => ["elm"],
     DiffSyntaxLanguage::DeviceTree => ["dts", "dtsi", "dtso", "its", "devicetree"],
     DiffSyntaxLanguage::Fish => ["fish"],
-    DiffSyntaxLanguage::Newick => ["nwk", "nh", "nhx", "newick"],
     // Not `.cls`: detection is by path alone, and a Salesforce project holds a
     // `.cls` per class where a LaTeX project holds one document class at most.
     // (Linguist tells them apart by content, which this lookup never reads.)
@@ -467,10 +466,6 @@ pub(super) fn tree_sitter_grammar(
         DiffSyntaxLanguage::Fish => Some((
             tree_sitter_fish::language(),
             TreesitterQueryAsset::highlights(FISH_HIGHLIGHTS_QUERY),
-        )),
-        DiffSyntaxLanguage::Newick => Some((
-            tree_sitter_newick::LANGUAGE.into(),
-            TreesitterQueryAsset::highlights(NEWICK_HIGHLIGHTS_QUERY),
         )),
         DiffSyntaxLanguage::Latex => Some((
             tree_sitter_latex::LANGUAGE.into(),
@@ -977,7 +972,6 @@ pub(super) fn tree_sitter_highlight_spec(
         DiffSyntaxLanguage::Elm => highlight_spec_entry!(Elm),
         DiffSyntaxLanguage::DeviceTree => highlight_spec_entry!(DeviceTree),
         DiffSyntaxLanguage::Fish => highlight_spec_entry!(Fish),
-        DiffSyntaxLanguage::Newick => highlight_spec_entry!(Newick),
         DiffSyntaxLanguage::Latex => highlight_spec_entry!(Latex),
         DiffSyntaxLanguage::Apex => highlight_spec_entry!(Apex),
         DiffSyntaxLanguage::Qml => highlight_spec_entry!(Qml),

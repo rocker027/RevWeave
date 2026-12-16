@@ -1,0 +1,47 @@
+Bundled Themes and Syntax Highlight Queries
+========================================================================
+
+MIT-licensed theme palettes (crates/gitcomet-ui-kit/assets/themes/):
+- Catppuccin for VSCode 3.19.0 — Copyright (c) Catppuccin
+- Eldritch (c14f4df) — Copyright (c) Eldritch contributors
+- GitHub VS Code Theme 6.3.5 — Copyright (c) GitHub / Primer
+- Gruvbox Theme 1.29.1 — Copyright (c) jdinhify
+- Night Owl 2.1.1 — Copyright (c) Sarah Drasner
+- Nord Visual Studio Code 0.19.0 — Copyright (c) Sven Greb / Arctic Ice Studio
+- One Dark Pro 3.20.2 — Copyright (c) Binaryify
+- t3code 0.0.45-nightly.20260930 (Grove, Ocean, Ember, Iris, Rose / T3 Chat palettes) — Copyright (c) T3 Tools Inc.
+- Tokyo Night 1.1.2 — Copyright (c) Enkia / Tokyo Night contributors
+- Visual Studio Code Monokai and Solarized themes 1.105.1 — Copyright (c) Microsoft Corporation; Solarized by Ethan Schoonover
+
+Apache-2.0-licensed syntax highlight and injection queries (crates/gitcomet-syntax/src/queries/):
+- gpui-component (main, 2026-01; Rust, HTML, JavaScript, TypeScript queries) — Copyright (c) Longbridge / gpui-component contributors
+- nvim-treesitter (ca581c3, 692b051, master; Elm, Apex, Common Lisp, LaTeX, Vue, Go queries) — Copyright (c) nvim-treesitter contributors
+- tree-sitter-just injections — Copyright (c) Casey Rodarmor / tree-sitter-just contributors
+
+MIT-licensed syntax highlight queries (crates/gitcomet-syntax/src/queries/):
+- Adapted or copied from upstream tree-sitter grammar repositories (Ada, Assembly, Caddyfile, CMake, CoffeeScript, CSV, Devicetree, Dhall, EBNF, Emacs Lisp, Fish, Jinja, Julia, KDL, Nix, Objective-C, QML, Racket, RON, Ruby, Smali, SPIR-V, V, VHDL, Vue, Zig) as documented in each query file header.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Apache License, Version 2.0:
+See the full Apache-2.0 license text included in this notices file
+(third-party-licenses/tree-sitter-wat/Apache-2.0.txt and
+third-party-licenses/cargo-dependencies.txt).

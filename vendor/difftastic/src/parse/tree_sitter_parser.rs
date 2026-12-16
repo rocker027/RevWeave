@@ -763,23 +763,6 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 }],
             }
         }
-        Newick => {
-            let language_fn = tree_sitter_newick::LANGUAGE;
-            let language = tree_sitter::Language::new(language_fn);
-
-            TreeSitterConfig {
-                language: language.clone(),
-                atom_nodes: [].into_iter().collect(),
-                delimiter_tokens: vec![("(", ")")],
-                ignore_trailing_tokens: vec![],
-                highlight_query: ts::Query::new(
-                    &language,
-                    include_str!("../../vendored_parsers/highlights/newick.scm"),
-                )
-                .unwrap(),
-                sub_languages: vec![],
-            }
-        }
         Nix => {
             let language_fn = tree_sitter_nix::LANGUAGE;
             let language = tree_sitter::Language::new(language_fn);

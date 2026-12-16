@@ -220,6 +220,6 @@ RevWeave is released under the [GNU Affero General Public License v3.0 only](LIC
 
 RevWeave is based on [GitComet](https://github.com/Auto-Explore/GitComet) by AutoExplore Oy. Upstream code is Copyright (C) 2026 AutoExplore Oy; RevWeave's modifications are copyright rocker027. See [NOTICE](NOTICE) for the changes and their dates.
 
-Each release must provide its corresponding source alongside its installers. The app's **Links** section lists dependency names and license identifiers; it is not a complete collection of third-party copyright and license notices. Release preparation must also verify the notices included in each package.
+Each release must provide its corresponding source alongside its installers. The app's **About** dialog shows the copyright, no-warranty, and AGPL-3.0-only notice with direct access to `LICENSE-AGPL-3.0`, and each package includes `BUNDLED-LICENSE-NOTICES.txt` covering bundled fonts, embedded assets, vendored components, and `Cargo.lock` dependencies.
 
 Under AGPL-3.0 section 7(e), the AGPL grants no rights to the RevWeave name or logo. The AGPL also grants no trademark rights in the GitComet or AutoExplore Oy names and logos. RevWeave is an independently maintained fork and is not endorsed by AutoExplore Oy.

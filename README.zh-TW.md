@@ -209,6 +209,6 @@ RevWeave 依 [GNU Affero General Public License v3.0 only](LICENSE-AGPL-3.0)（A
 
 RevWeave 基於 AutoExplore Oy 開發的 [GitComet](https://github.com/Auto-Explore/GitComet)。上游著作權為 Copyright (C) 2026 AutoExplore Oy，RevWeave 的修改著作權屬 rocker027，修改內容與日期見 [NOTICE](NOTICE)。
 
-每個發行版本都須隨安裝包提供對應原始碼。App 設定視窗的「連結」區塊列出依賴名稱與授權代號，並非完整的第三方著作權及授權聲明。準備發行時仍須核對各安裝包內的聲明。
+每個發行版本都須隨安裝包提供對應原始碼。App 的「關於」對話框顯示著作權、無擔保與 AGPL-3.0-only 授權聲明並可開啟 `LICENSE-AGPL-3.0`，各平台安裝包亦隨附涵蓋內建字型、內嵌資源、vendored 元件與 `Cargo.lock` 依賴的 `BUNDLED-LICENSE-NOTICES.txt`。
 
 RevWeave 的名稱與圖示依 AGPL-3.0 第 7(e) 條不在授權範圍內。AGPL 也不授予 GitComet 或 AutoExplore Oy 名稱與圖示的商標權。RevWeave 是獨立維護的分支，未經 AutoExplore Oy 背書。

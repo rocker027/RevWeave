@@ -32,3 +32,5 @@ GitComet's tests.
 
 * Fix requirement labels to place their baseline below the top padding. Header
   and first body lines previously crossed the box border and divider.
+* RevWeave (2026-12-08): Set the default monospace font family in
+  `src/text_metrics.rs` to `gitcomet_fonts::OPENMONO_FONT_FAMILY`.

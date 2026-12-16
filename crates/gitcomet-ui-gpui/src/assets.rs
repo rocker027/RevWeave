@@ -3,7 +3,7 @@ use gpui::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
 /// Product artwork under neutral paths: the product's own (from its
-/// identity's branding) or GitComet's.
+/// identity's branding) or RevWeave's default artwork.
 pub const BRAND_ASSETS: [&str; 4] = [
     "brand/app-icon.png",
     "brand/window-icon.png",
@@ -17,19 +17,19 @@ fn brand_asset(path: &str) -> Option<&'static [u8]> {
     let (branded, default): (_, &'static [u8]) = match path {
         "brand/app-icon.png" => (
             branding.app_icon_png,
-            include_bytes!("../../../assets/gitcomet-512.png"),
+            include_bytes!("../../../assets/revweave-512.png"),
         ),
         "brand/window-icon.png" => (
             branding.window_icon_png,
-            include_bytes!("../../../assets/gitcomet-window-icon.png"),
+            include_bytes!("../../../assets/linux/hicolor/32x32/apps/revweave.png"),
         ),
         "brand/logo.svg" => (
             branding.logo_svg,
-            include_bytes!("../../../assets/gitcomet_logo.svg"),
+            include_bytes!("../../../assets/revweave.svg"),
         ),
         "brand/mark.svg" => (
             branding.mark_svg,
-            include_bytes!("../assets/gitcomet_mark.svg"),
+            include_bytes!("../../../assets/revweave.svg"),
         ),
         _ => return None,
     };

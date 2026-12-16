@@ -7,7 +7,6 @@ crates/gitcomet-app/src/cli/compat.rs identifier 3 argv encoding markers and scr
 crates/gitcomet-app/src/crashlog/report.rs display-name 1 legacy GitComet crash log headers the report parser still reads back
 crates/gitcomet-app/src/crashlog.rs identifier 4 crash report path encoding markers, issue template file name, and thread name
 crates/gitcomet-app/src/difftool_mode.rs identifier 1 temporary file prefix
-crates/gitcomet-app/src/launch.rs identifier 1 GitComet's default app icon, used unless the identity supplies one
 crates/gitcomet-core/src/auth/askpass.rs identifier 7 askpass helper script and prompt file names
 crates/gitcomet-core/src/conflict_session.rs identifier 1 in-memory merge block sentinel
 crates/gitcomet-base/src/fs_utils.rs identifier 1 temporary file prefix
@@ -38,7 +37,6 @@ crates/gitcomet-state/src/store/mod.rs identifier 2 store and repo-load worker t
 crates/gitcomet-state/src/store/repo_load_trace.rs identifier 1 diagnostic prefix
 crates/gitcomet-state/src/store/repo_monitor.rs identifier 3 diagnostic prefix and thread names
 crates/gitcomet-state/src/store/send_diagnostics.rs identifier 2 diagnostic prefixes
-crates/gitcomet-ui-gpui/src/assets.rs identifier 2 GitComet's default artwork files, served where the identity brings none
 crates/gitcomet-perf/src/bin/perf_budget_report/cli.rs identifier 1 benchmark tool name
 crates/gitcomet-ui-gpui/src/view/panes/diff/diff_cache/image_cache.rs identifier 2 temporary directory and file prefix
 crates/gitcomet-syntax/src/language.rs identifier 1 thread name

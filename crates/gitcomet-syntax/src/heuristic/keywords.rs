@@ -108,9 +108,8 @@ pub(super) fn is_keyword(language: DiffSyntaxLanguage, ident: &str) -> bool {
         DiffSyntaxLanguage::Makefile => matches!(ident, "if" | "else" | "endif"),
         // A `.gitignore` has no keywords: every line is a path.
         DiffSyntaxLanguage::Gitignore => false,
-        // A CSV field can be any text; an EBNF file is symbols and rule names; a
-        // Newick tree is taxon names and numbers.
-        DiffSyntaxLanguage::Csv | DiffSyntaxLanguage::Ebnf | DiffSyntaxLanguage::Newick => false,
+        // A CSV field can be any text; an EBNF file is symbols and rule names.
+        DiffSyntaxLanguage::Csv | DiffSyntaxLanguage::Ebnf => false,
         // Directives arrive as their bare tails (`.method` is looked up as
         // `method`), like Assembly's.
         DiffSyntaxLanguage::Smali => matches!(

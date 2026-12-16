@@ -391,10 +391,11 @@ pub struct ProductBranding {
     /// The line under the product name on the Home screen; `None` shows
     /// none. GitComet's identity sets its own.
     pub tagline: Option<&'static str>,
+    pub copyright: Option<&'static str>,
 }
 
 impl ProductBranding {
-    /// GitComet's artwork everywhere.
+    /// Default artwork everywhere.
     pub const fn new() -> Self {
         Self {
             app_icon_png: None,
@@ -404,6 +405,7 @@ impl ProductBranding {
             splash_backdrop_dark_png: None,
             splash_backdrop_light_png: None,
             tagline: None,
+            copyright: None,
         }
     }
 
@@ -424,6 +426,11 @@ impl ProductBranding {
 
     pub const fn with_tagline(mut self, tagline: &'static str) -> Self {
         self.tagline = Some(tagline);
+        self
+    }
+
+    pub const fn with_copyright(mut self, copyright: &'static str) -> Self {
+        self.copyright = Some(copyright);
         self
     }
 
@@ -521,7 +528,9 @@ impl ProductIdentity {
                 owner: Cow::Borrowed("Auto-Explore"),
                 repo: Cow::Borrowed("GitComet"),
             },
-            branding: ProductBranding::new().with_tagline("Fastest Open Source Git GUI"),
+            branding: ProductBranding::new()
+                .with_tagline("Fastest Open Source Git GUI")
+                .with_copyright("Copyright (C) 2026 AutoExplore Oy"),
             hidden_ref_prefixes: &[],
             history_ref_presets: GITCOMET_HISTORY_REF_PRESETS,
             overrides: StaticOverrides::EMPTY,
@@ -567,7 +576,10 @@ impl ProductIdentity {
                 ))
                 .with_logo_svg(LOGO)
                 .with_mark_svg(LOGO)
-                .with_tagline("Open-source desktop Git client"),
+                .with_tagline("Open-source desktop Git client")
+                .with_copyright(
+                    "Copyright (C) 2026 AutoExplore Oy\nModifications Copyright (C) 2026 rocker027",
+                ),
             hidden_ref_prefixes: &[],
             history_ref_presets: REVWEAVE_HISTORY_REF_PRESETS,
             overrides: StaticOverrides::EMPTY,
@@ -1177,5 +1189,9 @@ mod tests {
         );
         assert!(product.branding().logo_svg.is_some());
         assert!(product.branding().mark_svg.is_some());
+        assert_eq!(
+            product.branding().copyright,
+            Some("Copyright (C) 2026 AutoExplore Oy\nModifications Copyright (C) 2026 rocker027")
+        );
     }
 }

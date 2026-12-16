@@ -62,7 +62,6 @@ const SMALI_HIGHLIGHTS_QUERY: &str = include_str!("queries/smali_highlights.scm"
 const ELM_HIGHLIGHTS_QUERY: &str = include_str!("queries/elm_highlights.scm");
 const DEVICETREE_HIGHLIGHTS_QUERY: &str = include_str!("queries/devicetree_highlights.scm");
 const FISH_HIGHLIGHTS_QUERY: &str = include_str!("queries/fish_highlights.scm");
-const NEWICK_HIGHLIGHTS_QUERY: &str = include_str!("queries/newick_highlights.scm");
 const LATEX_HIGHLIGHTS_QUERY: &str = include_str!("queries/latex_highlights.scm");
 const APEX_HIGHLIGHTS_QUERY: &str = include_str!("queries/apex_highlights.scm");
 const QML_SUPPLEMENT_QUERY: &str = include_str!("queries/qml_supplement.scm");
@@ -432,8 +431,6 @@ pub enum DiffSyntaxLanguage {
     DeviceTree,
     /// `.fish` -- the fish shell.
     Fish,
-    /// Newick / New Hampshire X phylogenetic trees (`.nwk`, `.nh`, `.nhx`).
-    Newick,
     /// `.tex`, `.sty`, `.aux`. Not `.cls`, which is Apex's.
     Latex,
     /// Salesforce Apex (`.cls`, `.trigger`, `.apex`), with SOQL and SOSL inside

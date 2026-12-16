@@ -4,7 +4,7 @@
 
 RevWeave is licensed under AGPL-3.0-only. By submitting a contribution you agree that it is licensed under AGPL-3.0-only, the same license as the project (inbound = outbound). Contributors keep the copyright in their work.
 
-Every commit must carry a `Signed-off-by:` line. Add it with `git commit -s`. The line certifies the [Developer Certificate of Origin](https://developercertificate.org/): you wrote the contribution or otherwise have the right to submit it under the project's license.
+Every external contribution pull request must carry a `Signed-off-by:` line on its commits (add it with `git commit -s`; maintainers should also sign off commits going forward). The line certifies the [Developer Certificate of Origin](https://developercertificate.org/): you wrote the contribution or otherwise have the right to submit it under the project's license.
 
 #### Third-party material and employer-owned contributions
 
@@ -157,8 +157,8 @@ bash scripts/generate-open-source-licenses.sh --check
 python3 scripts/generate-bundled-license-notices.py --check
 ```
 
-After a dependency change, run `scripts/generate-open-source-licenses.sh` to refresh the open-source licence list the app shows.
-After changing a checked-in font or vendored license or notice, run `python3 scripts/generate-bundled-license-notices.py` to refresh the file included in packages. This file covers checked-in fonts and vendor notices only; it does not establish that every dependency or asset notice has been collected.
+After a dependency change, run `scripts/generate-open-source-licenses.sh` to refresh the open-source licence list the app shows, and run `python3 scripts/generate-bundled-license-notices.py --refresh-cargo` to refresh `third-party-licenses/cargo-dependencies.txt` and `BUNDLED-LICENSE-NOTICES.txt`.
+After changing a checked-in font, embedded asset notice, or vendored license or notice, run `python3 scripts/generate-bundled-license-notices.py` to refresh `BUNDLED-LICENSE-NOTICES.txt`.
 
 Coverage:
 
@@ -196,7 +196,7 @@ python3 scripts/generate-bundled-license-notices.py --check
 
 The source archive command needs Git, Cargo and network access to fetch the pinned fixture and any missing dependencies. It does not include uncommitted changes. Its extracted fixture is already present; do not run `git submodule update` inside the archive.
 
-The app's list contains license identifiers, not full notices. The bundled notice file covers the checked-in fonts and vendored component license files; review the remaining Cargo dependencies, other assets, and their applicable notices before releasing. Verify every binary's source commit and the contents of the actual platform packages. A source archive or a passing list check alone does not establish release compliance.
+The app's list contains license identifiers, while `BUNDLED-LICENSE-NOTICES.txt` collects third-party copyright attributions, upstream NOTICE files, and license texts for bundled fonts, embedded assets, vendored components, and `Cargo.lock` dependencies. Before releasing, verify every binary's source commit and the contents of the actual platform packages.
 
 ### Linux packages
 

@@ -433,11 +433,8 @@ pub(super) fn heuristic_comment_config(language: DiffSyntaxLanguage) -> Heuristi
         // of the line. Nix comments are `#` and `/* */` only.
         DiffSyntaxLanguage::Nix => HeuristicCommentConfig::hash_block(HEURISTIC_C_BLOCK_COMMENT),
         DiffSyntaxLanguage::VisualBasic => HeuristicCommentConfig::visual_basic(),
-        // CSV has no comment syntax at all -- every byte is data. Newick allows
-        // `[...]` comments but the grammar rejects them, and a `[`/`]` spec would
-        // grey every `[&&NHX ...]` annotation too.
+        // CSV has no comment syntax at all -- every byte is data.
         DiffSyntaxLanguage::Csv
-        | DiffSyntaxLanguage::Newick
         | DiffSyntaxLanguage::Markdown
         | DiffSyntaxLanguage::MarkdownInline
         | DiffSyntaxLanguage::Css

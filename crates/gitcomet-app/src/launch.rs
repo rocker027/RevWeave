@@ -472,7 +472,7 @@ fn install_configured_git_executable_preference(mode: &AppMode) {
 #[cfg(all(target_os = "macos", feature = "ui-gpui-runtime"))]
 const MACOS_BUNDLE_RELAUNCH_ENV: &str = "GITCOMET_SKIP_APP_BUNDLE_RELAUNCH";
 #[cfg(all(target_os = "macos", feature = "ui-gpui-runtime"))]
-const GITCOMET_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/gitcomet-512.png");
+const DEFAULT_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/revweave-512.png");
 
 #[cfg(all(target_os = "macos", feature = "ui-gpui-runtime"))]
 fn xml_text(value: &str) -> String {
@@ -630,7 +630,7 @@ fn ensure_macos_dev_app_bundle(
     let icon = identity
         .branding()
         .app_icon_png
-        .unwrap_or(GITCOMET_APP_ICON_PNG);
+        .unwrap_or(DEFAULT_APP_ICON_PNG);
     std::fs::write(&icon_png, icon).map_err(|e| format!("failed to write icon PNG: {e}"))?;
 
     let icon_output = std::process::Command::new("sips")

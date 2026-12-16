@@ -852,9 +852,10 @@ fn brand_mark(size: Pixels) -> AnyElement {
 }
 
 fn about_details(language: Language) -> String {
-    let version = gitcomet_core::identity::current().version();
+    let identity = gitcomet_core::identity::current();
+    let version = identity.version();
     let built = crate::view::build_timestamp();
-    match language {
+    let mut sections = vec![match language {
         Language::English => format!(
             "Version {version}\nBuilt {}",
             built.unwrap_or("not recorded (development build)")
@@ -863,7 +864,53 @@ fn about_details(language: Language) -> String {
             "版本 {version}\n打包時間 {}",
             built.unwrap_or("未記錄（開發建置）")
         ),
+    }];
+    if let Some(copyright) = identity.branding().copyright {
+        sections.push(copyright.to_owned());
     }
+    if let Some(license) = identity.links().license.as_ref() {
+        let license_name = license.name.as_ref();
+        sections.push(match language {
+            Language::English => format!(
+                "This program comes with ABSOLUTELY NO WARRANTY.\nYou may convey it under the terms of {license_name}.\nSee LICENSE-AGPL-3.0 or choose View License to read the full license."
+            ),
+            Language::TraditionalChinese => format!(
+                "本程式不提供任何擔保（ABSOLUTELY NO WARRANTY）。\n您可依 {license_name} 條款再散佈本程式。\n請參閱隨附的 LICENSE-AGPL-3.0，或點選「檢視授權條款」閱讀全文。"
+            ),
+        });
+    }
+    sections.join("\n\n")
+}
+
+fn bundled_license_path_for_executable(
+    exe: &std::path::Path,
+    executable_name: &str,
+) -> Option<std::path::PathBuf> {
+    let exe_dir = exe.parent()?;
+    let mut candidates = vec![exe_dir.join("LICENSE-AGPL-3.0")];
+    if let Some(parent_dir) = exe_dir.parent() {
+        candidates.push(parent_dir.join("Resources/LICENSE-AGPL-3.0"));
+        candidates.push(parent_dir.join("LICENSE-AGPL-3.0"));
+        candidates
+            .push(parent_dir.join(format!("share/licenses/{executable_name}/LICENSE-AGPL-3.0")));
+        candidates.push(parent_dir.join(format!("share/doc/{executable_name}/copyright")));
+    }
+    candidates.push(std::path::PathBuf::from(format!(
+        "/usr/share/licenses/{executable_name}/LICENSE-AGPL-3.0"
+    )));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn bundled_license_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let executable_name = gitcomet_core::identity::current().executable_name();
+    bundled_license_path_for_executable(&exe, executable_name)
+}
+
+#[derive(Clone, Copy)]
+enum AboutAction {
+    Releases(&'static str),
+    License(&'static str),
 }
 
 fn show_about_prompt(
@@ -877,12 +924,19 @@ fn show_about_prompt(
         Language::TraditionalChinese => format!("關於 {name}"),
     };
     let details = about_details(language);
-    let releases = crate::view::releases_url();
     let mut buttons = vec![gpui::PromptButton::ok(language.text("OK", "確定"))];
-    if releases.is_some() {
+    let mut actions = Vec::new();
+    if let Some(url) = crate::view::releases_url() {
         buttons.push(gpui::PromptButton::new(
             language.text("View Releases", "查看發行版本"),
         ));
+        actions.push(AboutAction::Releases(url));
+    }
+    if let Some(license) = gitcomet_core::identity::current().links().license.as_ref() {
+        buttons.push(gpui::PromptButton::new(
+            language.text("View License", "檢視授權條款"),
+        ));
+        actions.push(AboutAction::License(license.url.as_ref()));
     }
     let answer = window.prompt(
         gpui::PromptLevel::Info,
@@ -892,32 +946,82 @@ fn show_about_prompt(
         cx,
     );
     cx.spawn_in(window, async move |view, cx| {
-        if let (Ok(1), Some(url)) = (answer.await, releases) {
-            let _ = view.update(cx, |_, cx| {
-                crate::view::platform_open::open_url_later(url, cx);
-            });
-        }
+        let Ok(choice) = answer.await else {
+            return;
+        };
+        let Some(action) = choice
+            .checked_sub(1)
+            .and_then(|idx| actions.get(idx))
+            .copied()
+        else {
+            return;
+        };
+        let _ = view.update(cx, |_, cx| match action {
+            AboutAction::Releases(url) => crate::view::platform_open::open_url_later(url, cx),
+            AboutAction::License(url) => {
+                if let Some(path) = bundled_license_path() {
+                    crate::view::platform_open::open_path_later(path, cx);
+                } else {
+                    crate::view::platform_open::open_url_later(url, cx);
+                }
+            }
+        });
     })
     .detach();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{about_details, details_toggle_icon_path, sidebar_toggle_icon_path};
+    use super::{
+        about_details, bundled_license_path_for_executable, details_toggle_icon_path,
+        sidebar_toggle_icon_path,
+    };
     use crate::localization::Language;
 
     #[test]
-    fn about_details_name_the_version_and_the_build_time() {
-        let version = gitcomet_core::identity::current().version();
+    fn about_details_name_the_version_build_time_and_legal_notice() {
+        let identity = gitcomet_core::identity::current();
+        let version = identity.version();
         let english = about_details(Language::English);
         assert!(
             english.starts_with(&format!("Version {version}\nBuilt ")),
             "{english}"
         );
+        if let Some(copyright) = identity.branding().copyright {
+            assert!(english.contains(copyright), "{english}");
+        }
+        if let Some(license) = identity.links().license.as_ref() {
+            assert!(english.contains("ABSOLUTELY NO WARRANTY"), "{english}");
+            assert!(english.contains(license.name.as_ref()), "{english}");
+            assert!(english.contains("LICENSE-AGPL-3.0"), "{english}");
+        }
         let chinese = about_details(Language::TraditionalChinese);
         assert!(
             chinese.starts_with(&format!("版本 {version}\n打包時間 ")),
             "{chinese}"
+        );
+        if let Some(license) = identity.links().license.as_ref() {
+            assert!(chinese.contains("ABSOLUTELY NO WARRANTY"), "{chinese}");
+            assert!(chinese.contains(license.name.as_ref()), "{chinese}");
+            assert!(chinese.contains("LICENSE-AGPL-3.0"), "{chinese}");
+        }
+    }
+
+    #[test]
+    fn bundled_license_path_finds_macos_resources_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let macos = dir.path().join("RevWeave.app/Contents/MacOS");
+        let resources = dir.path().join("RevWeave.app/Contents/Resources");
+        std::fs::create_dir_all(&macos).expect("create MacOS dir");
+        std::fs::create_dir_all(&resources).expect("create Resources dir");
+        let license = resources.join("LICENSE-AGPL-3.0");
+        std::fs::write(&license, "AGPL").expect("write license");
+
+        let found = bundled_license_path_for_executable(&macos.join("revweave"), "revweave")
+            .expect("bundled license path");
+        assert_eq!(
+            found.canonicalize().expect("canonical found"),
+            license.canonicalize().expect("canonical license")
         );
     }
 

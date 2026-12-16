@@ -4,6 +4,7 @@ IBM Plex Sans	3.005	SIL OFL-1.1
 Noto Emoji	3.002	SIL OFL-1.1
 Lilex	2.621	SIL OFL-1.1
 OpenMono	1.001	SIL OFL-1.1
+Lucide Icons (UI SVG icons)	2022-2026	ISC
 Catppuccin for VSCode (theme colors)	3.19.0	MIT
 Eldritch (theme colors)	c14f4df	MIT
 GitHub VS Code Theme (theme colors)	6.3.5	MIT
@@ -767,7 +768,6 @@ tree-sitter-llvm	1.1.0	MIT
 tree-sitter-lua	0.5.0	MIT
 tree-sitter-make	1.1.1	MIT
 tree-sitter-md	0.3.2	MIT
-tree-sitter-newick	1.1.0	CECILL-C
 tree-sitter-nix	0.3.0	MIT
 tree-sitter-objc	3.0.2	MIT
 tree-sitter-ocaml	0.26.0	MIT

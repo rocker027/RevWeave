@@ -402,7 +402,6 @@ fn all_supported_languages() -> Vec<DiffSyntaxLanguage> {
         DiffSyntaxLanguage::Elm,
         DiffSyntaxLanguage::DeviceTree,
         DiffSyntaxLanguage::Fish,
-        DiffSyntaxLanguage::Newick,
         DiffSyntaxLanguage::Latex,
         DiffSyntaxLanguage::Apex,
         DiffSyntaxLanguage::Qml,
