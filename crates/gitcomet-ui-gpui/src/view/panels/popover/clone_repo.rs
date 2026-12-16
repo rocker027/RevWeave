@@ -90,7 +90,8 @@ impl CloneRemoteSearchState {
 
 fn to_auth_method(method: Option<IntegrationAuthMethod>) -> AuthMethod {
     match method {
-        Some(IntegrationAuthMethod::GitHubDeviceFlow) => AuthMethod::GitHubDeviceFlow,
+        Some(IntegrationAuthMethod::GitHubDeviceFlow)
+        | Some(IntegrationAuthMethod::GitHubOAuthPkce) => AuthMethod::GitHubOAuthPkce,
         Some(IntegrationAuthMethod::GitLabOAuthPkce) => AuthMethod::GitLabOAuthPkce,
         Some(IntegrationAuthMethod::PersonalAccessToken) | None => AuthMethod::PersonalAccessToken,
     }

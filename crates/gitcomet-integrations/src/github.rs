@@ -1,6 +1,7 @@
-//! GitHub REST API and OAuth Device Flow client.
+//! GitHub REST API and OAuth Authorization Code + PKCE client.
 
 use crate::http::{self, HttpConfig, HttpTransport};
+use crate::oauth_pkce::{self, PkceFlow, PkceSession};
 use crate::{
     IntegrationError, IntegrationUser, ProviderKind, RemoteRepository, SecretToken, UploadedSshKey,
     normalize_base_url,
@@ -13,10 +14,10 @@ use url::Url;
 
 pub const DEFAULT_GITHUB_WEB_BASE: &str = "https://github.com";
 pub const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
-pub const DEFAULT_GITHUB_DEVICE_SCOPE: &str = "repo read:user admin:public_key";
+pub const DEFAULT_GITHUB_OAUTH_SCOPE: &str = "repo read:user admin:public_key";
 pub const GITHUB_CLIENT_ID_ENV: &str = "REVWEAVE_GITHUB_OAUTH_CLIENT_ID";
+pub const GITHUB_CLIENT_SECRET_ENV: &str = "REVWEAVE_GITHUB_OAUTH_CLIENT_SECRET";
 
-/// Returns the configured GitHub OAuth App `client_id` if provided via environment.
 pub fn default_github_client_id() -> Option<String> {
     std::env::var(GITHUB_CLIENT_ID_ENV)
         .ok()
@@ -24,38 +25,18 @@ pub fn default_github_client_id() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-#[derive(Clone, Eq, PartialEq, Deserialize)]
-pub struct DeviceCodeResponse {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in: u64,
-    #[serde(default = "default_poll_interval")]
-    pub interval: u64,
-}
-
-impl std::fmt::Debug for DeviceCodeResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeviceCodeResponse")
-            .field("device_code", &"<redacted>")
-            .field("user_code", &self.user_code)
-            .field("verification_uri", &self.verification_uri)
-            .field("expires_in", &self.expires_in)
-            .field("interval", &self.interval)
-            .finish()
-    }
-}
-
-fn default_poll_interval() -> u64 {
-    5
+pub fn default_github_client_secret() -> Option<String> {
+    std::env::var(GITHUB_CLIENT_SECRET_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 #[derive(Deserialize)]
-struct DeviceTokenPayload {
+struct GitHubOAuthTokenPayload {
     access_token: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
-    interval: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,75 +148,87 @@ impl GitHubClient {
             .to_ascii_lowercase()
     }
 
-    pub fn start_device_flow(
+    pub fn start_pkce_loopback(
         &self,
         client_id: &str,
         scope: &str,
-    ) -> Result<DeviceCodeResponse, IntegrationError> {
+    ) -> Result<PkceSession, IntegrationError> {
         let client_id = client_id.trim();
         if client_id.is_empty() {
             return Err(IntegrationError::InvalidInput(
-                "GitHub OAuth Client ID is required for Device Flow.".to_string(),
+                "GitHub OAuth Client ID is required for browser sign-in.".to_string(),
             ));
         }
-        let url = self.web_url("login/device/code");
-        let resp =
-            self.transport
-                .post_form(&url, &[], &[("client_id", client_id), ("scope", scope)])?;
-        http::map_status_error(&resp)?;
-        let parsed: DeviceCodeResponse = resp.json()?;
-        self.validate_verification_uri(&parsed.verification_uri)?;
-        Ok(parsed)
+        let (listener, redirect_uri) = oauth_pkce::bind_loopback_callback()?;
+        let (state, code_verifier, code_challenge) = oauth_pkce::new_pkce_secrets();
+
+        let mut auth_url = Url::parse(&self.web_url("login/oauth/authorize"))
+            .map_err(|err| IntegrationError::InvalidUrl(err.to_string()))?;
+        auth_url
+            .query_pairs_mut()
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("response_type", "code")
+            .append_pair("state", &state)
+            .append_pair("scope", scope)
+            .append_pair("code_challenge", &code_challenge)
+            .append_pair("code_challenge_method", "S256");
+
+        Ok(PkceSession::from_parts(
+            PkceFlow {
+                authorization_url: auth_url.into(),
+                state,
+                code_verifier,
+                redirect_uri,
+            },
+            listener,
+        ))
     }
 
-    fn validate_verification_uri(&self, raw: &str) -> Result<(), IntegrationError> {
-        let uri = Url::parse(raw.trim()).map_err(|err| {
-            IntegrationError::InvalidUrl(format!("Invalid GitHub verification URI: {err}"))
-        })?;
-        if !uri.username().is_empty() || uri.password().is_some() {
-            return Err(IntegrationError::InvalidUrl(
-                "GitHub verification URI must not contain credentials.".to_string(),
-            ));
-        }
-        let same_origin = uri.scheme() == self.web_base.scheme()
-            && uri.host_str().map(|h| h.to_ascii_lowercase())
-                == self.web_base.host_str().map(|h| h.to_ascii_lowercase())
-            && uri.port_or_known_default() == self.web_base.port_or_known_default();
-        if !same_origin {
-            return Err(IntegrationError::InvalidUrl(
-                "GitHub verification URI origin does not match configured GitHub host.".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn poll_device_flow_once(
+    pub fn exchange_pkce_code(
         &self,
         client_id: &str,
-        device_code: &str,
+        client_secret: &SecretToken,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
     ) -> Result<SecretToken, IntegrationError> {
+        let client_id = client_id.trim();
+        let code = code.trim();
+        let code_verifier = code_verifier.trim();
+        if client_id.is_empty() {
+            return Err(IntegrationError::InvalidInput(
+                "GitHub OAuth Client ID is required for browser sign-in.".to_string(),
+            ));
+        }
+        if code.is_empty() || code_verifier.is_empty() {
+            return Err(IntegrationError::InvalidInput(
+                "GitHub OAuth authorization code and PKCE verifier are required.".to_string(),
+            ));
+        }
+        oauth_pkce::validate_loopback_redirect_uri(redirect_uri)?;
         let url = self.web_url("login/oauth/access_token");
         let resp = self.transport.post_form(
             &url,
             &[],
             &[
-                ("client_id", client_id.trim()),
-                ("device_code", device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("client_id", client_id),
+                ("client_secret", client_secret.expose_secret()),
+                ("code", code),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", code_verifier),
             ],
         )?;
         http::map_status_error(&resp)?;
-        let payload: DeviceTokenPayload = resp.json()?;
+        let payload: GitHubOAuthTokenPayload = resp.json()?;
         if let Some(token) = payload.access_token {
             return SecretToken::new(token);
         }
         match payload.error.as_deref() {
-            Some("authorization_pending") => Err(IntegrationError::DeviceFlowPending),
-            Some("slow_down") => Err(IntegrationError::DeviceFlowSlowDown {
-                interval_secs: payload.interval.unwrap_or(10),
-            }),
-            Some("expired_token") => Err(IntegrationError::DeviceFlowExpired),
-            Some("access_denied") => Err(IntegrationError::DeviceFlowAccessDenied),
+            Some("incorrect_client_credentials") | Some("bad_verification_code") => {
+                Err(IntegrationError::Unauthorized)
+            }
             Some(other) => {
                 let desc = payload
                     .error_description
@@ -243,8 +236,7 @@ impl GitHubClient {
                 Err(IntegrationError::Http(desc))
             }
             None => Err(IntegrationError::Json(
-                "GitHub device token response contained neither access_token nor error."
-                    .to_string(),
+                "GitHub token response contained neither access_token nor error.".to_string(),
             )),
         }
     }
@@ -412,6 +404,7 @@ mod tests {
         method: &'static str,
         url: String,
         headers: Vec<(String, String)>,
+        fields: Vec<(String, String)>,
     }
 
     struct FakeTransport {
@@ -440,11 +433,16 @@ mod tests {
             method: &'static str,
             url: &str,
             headers: &[(&str, &str)],
+            fields: &[(&str, &str)],
         ) -> Result<ApiResponse, IntegrationError> {
             self.requests.lock().unwrap().push(RecordedRequest {
                 method,
                 url: url.to_string(),
                 headers: headers
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+                fields: fields
                     .iter()
                     .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                     .collect(),
@@ -463,7 +461,7 @@ mod tests {
             url: &str,
             headers: &[(&str, &str)],
         ) -> Result<ApiResponse, IntegrationError> {
-            self.record_and_pop("GET", url, headers)
+            self.record_and_pop("GET", url, headers, &[])
         }
 
         fn post_json(
@@ -472,33 +470,22 @@ mod tests {
             headers: &[(&str, &str)],
             _body: &serde_json::Value,
         ) -> Result<ApiResponse, IntegrationError> {
-            self.record_and_pop("POST_JSON", url, headers)
+            self.record_and_pop("POST_JSON", url, headers, &[])
         }
 
         fn post_form(
             &self,
             url: &str,
             headers: &[(&str, &str)],
-            _fields: &[(&str, &str)],
+            fields: &[(&str, &str)],
         ) -> Result<ApiResponse, IntegrationError> {
-            self.record_and_pop("POST_FORM", url, headers)
+            self.record_and_pop("POST_FORM", url, headers, fields)
         }
     }
 
     #[test]
-    fn device_flow_handles_pending_slowdown_expired_denied_and_success() {
-        let transport = FakeTransport::new(vec![
-            (
-                200,
-                r#"{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
-            ),
-            (200, r#"{"error":"authorization_pending"}"#),
-            (200, r#"{"error":"slow_down","interval":10}"#),
-            (200, r#"{"error":"expired_token"}"#),
-            (200, r#"{"error":"access_denied"}"#),
-            (200, r#"{"access_token":"gho_test_token_123"}"#),
-        ]);
-
+    fn pkce_loopback_builds_github_authorize_url_and_redacts_debug() {
+        let transport = FakeTransport::new(vec![]);
         let client = GitHubClient::with_transport(
             DEFAULT_GITHUB_WEB_BASE,
             DEFAULT_GITHUB_API_BASE,
@@ -506,32 +493,129 @@ mod tests {
             false,
         )
         .unwrap();
-        let started = client
-            .start_device_flow("client-123", DEFAULT_GITHUB_DEVICE_SCOPE)
+        let session = client
+            .start_pkce_loopback("client-123", DEFAULT_GITHUB_OAUTH_SCOPE)
             .unwrap();
-        assert_eq!(started.user_code, "ABCD-1234");
-        assert!(!format!("{started:?}").contains("dev-1"));
+        let auth = Url::parse(&session.flow.authorization_url).unwrap();
+        assert_eq!(auth.scheme(), "https");
+        assert_eq!(auth.host_str(), Some("github.com"));
+        assert_eq!(auth.path(), "/login/oauth/authorize");
+        let pairs: Vec<(String, String)> = auth
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(
+            pairs
+                .iter()
+                .any(|(k, v)| k == "client_id" && v == "client-123")
+        );
+        assert!(
+            pairs
+                .iter()
+                .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+        );
+        assert!(pairs.iter().any(|(k, _)| k == "code_challenge"));
+        assert!(pairs.iter().any(|(k, v)| k == "redirect_uri"
+            && v.starts_with("http://127.0.0.1:")
+            && v.ends_with("/callback")));
+        let debug = format!("{:?}", session.flow);
+        assert!(!debug.contains(&session.flow.state));
+        assert!(!debug.contains(&session.flow.code_verifier));
+        assert!(
+            client
+                .start_pkce_loopback("  ", DEFAULT_GITHUB_OAUTH_SCOPE)
+                .is_err()
+        );
+    }
 
-        assert_eq!(
-            client.poll_device_flow_once("client-123", &started.device_code),
-            Err(IntegrationError::DeviceFlowPending)
+    #[test]
+    fn pkce_exchange_requires_secret_loopback_redirect_and_posts_verifier() {
+        let transport = FakeTransport::new(vec![
+            (200, r#"{"access_token":"gho_test_token_123"}"#),
+            (200, r#"{"error":"incorrect_client_credentials"}"#),
+            (302, ""),
+        ]);
+        let client = GitHubClient::with_transport(
+            DEFAULT_GITHUB_WEB_BASE,
+            DEFAULT_GITHUB_API_BASE,
+            transport.clone(),
+            false,
+        )
+        .unwrap();
+        let secret = SecretToken::new("gh_oauth_app_secret").unwrap();
+        let debug = format!("{secret:?}");
+        assert!(!debug.contains("gh_oauth_app_secret"));
+
+        assert!(
+            client
+                .exchange_pkce_code(
+                    "client-123",
+                    &secret,
+                    "code-1",
+                    "verifier-1",
+                    "http://evil.example/callback",
+                )
+                .is_err()
         );
-        assert_eq!(
-            client.poll_device_flow_once("client-123", &started.device_code),
-            Err(IntegrationError::DeviceFlowSlowDown { interval_secs: 10 })
-        );
-        assert_eq!(
-            client.poll_device_flow_once("client-123", &started.device_code),
-            Err(IntegrationError::DeviceFlowExpired)
-        );
-        assert_eq!(
-            client.poll_device_flow_once("client-123", &started.device_code),
-            Err(IntegrationError::DeviceFlowAccessDenied)
-        );
+        assert!(transport.requests.lock().unwrap().is_empty());
+
         let token = client
-            .poll_device_flow_once("client-123", &started.device_code)
+            .exchange_pkce_code(
+                "client-123",
+                &secret,
+                "code-1",
+                "verifier-1",
+                "http://127.0.0.1:4321/callback",
+            )
             .unwrap();
         assert_eq!(token.expose_secret(), "gho_test_token_123");
+        assert!(!format!("{token:?}").contains("gho_test_token_123"));
+
+        let recorded = transport.requests.lock().unwrap();
+        assert_eq!(
+            recorded[0].url,
+            "https://github.com/login/oauth/access_token"
+        );
+        assert!(
+            recorded[0]
+                .fields
+                .iter()
+                .any(|(k, v)| k == "client_secret" && v == "gh_oauth_app_secret")
+        );
+        assert!(
+            recorded[0]
+                .fields
+                .iter()
+                .any(|(k, v)| k == "code_verifier" && v == "verifier-1")
+        );
+        assert!(
+            recorded[0]
+                .fields
+                .iter()
+                .any(|(k, v)| k == "grant_type" && v == "authorization_code")
+        );
+        drop(recorded);
+
+        assert_eq!(
+            client.exchange_pkce_code(
+                "client-123",
+                &secret,
+                "code-2",
+                "verifier-1",
+                "http://127.0.0.1:4321/callback",
+            ),
+            Err(IntegrationError::Unauthorized)
+        );
+        let redirect_err = client
+            .exchange_pkce_code(
+                "client-123",
+                &secret,
+                "code-3",
+                "verifier-1",
+                "http://127.0.0.1:4321/callback",
+            )
+            .unwrap_err();
+        assert!(matches!(redirect_err, IntegrationError::Http(msg) if msg.contains("redirect")));
     }
 
     #[test]
@@ -620,21 +704,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_cross_origin_device_verification_uri() {
-        let transport = FakeTransport::new(vec![(
-            200,
-            r#"{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://evil.example/phish","expires_in":900,"interval":5}"#,
-        )]);
+    fn pkce_exchange_rejects_empty_code_without_http() {
+        let transport = FakeTransport::new(vec![]);
         let client = GitHubClient::with_transport(
             DEFAULT_GITHUB_WEB_BASE,
             DEFAULT_GITHUB_API_BASE,
-            transport,
+            transport.clone(),
             false,
         )
         .unwrap();
-        assert!(matches!(
-            client.start_device_flow("client-123", DEFAULT_GITHUB_DEVICE_SCOPE),
-            Err(IntegrationError::InvalidUrl(_))
-        ));
+        let secret = SecretToken::new("gh_oauth_app_secret").unwrap();
+        assert!(
+            client
+                .exchange_pkce_code(
+                    "client-123",
+                    &secret,
+                    "",
+                    "verifier-1",
+                    "http://127.0.0.1:4321/callback",
+                )
+                .is_err()
+        );
+        assert!(transport.requests.lock().unwrap().is_empty());
     }
 }

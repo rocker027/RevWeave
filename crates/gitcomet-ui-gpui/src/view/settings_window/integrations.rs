@@ -5,10 +5,11 @@
 
 use super::*;
 use gitcomet_integrations::{
-    AuthMethod, DEFAULT_GITHUB_DEVICE_SCOPE, DEFAULT_GITLAB_OAUTH_SCOPE, GitHubClient,
-    GitLabClient, HttpConfig, IntegrationError, OsKeychainStore, SecretStore as _, SecretToken,
-    default_github_client_id, default_ssh_directory, extract_ssh_host, generate_ed25519_keypair,
-    normalize_base_url, read_and_validate_public_key, validate_private_key_file,
+    AuthMethod, DEFAULT_GITHUB_OAUTH_SCOPE, DEFAULT_GITLAB_OAUTH_SCOPE, GitHubClient, GitLabClient,
+    HttpConfig, IntegrationError, OsKeychainStore, SecretStore as _, SecretToken,
+    default_github_client_id, default_github_client_secret, default_ssh_directory,
+    extract_ssh_host, generate_ed25519_keypair, normalize_base_url, read_and_validate_public_key,
+    validate_private_key_file,
 };
 use gitcomet_state::session::{
     DEFAULT_GITHUB_CONNECTION_ID, IntegrationAuthMethod, IntegrationChange, IntegrationConnection,
@@ -21,7 +22,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum GitHubLoginTab {
-    DeviceFlow,
+    OAuthPkce,
     PersonalAccessToken,
 }
 
@@ -35,13 +36,6 @@ enum GitLabLoginTab {
 struct IntegrationStatusBanner {
     is_error: bool,
     message: SharedString,
-}
-
-struct ActiveDeviceFlow {
-    connection_id: String,
-    user_code: String,
-    verification_uri: String,
-    _task: gpui::Task<()>,
 }
 
 struct ActivePkceFlow {
@@ -64,6 +58,7 @@ pub(super) struct IntegrationsSettingsState {
     github_login_tab: GitHubLoginTab,
     gitlab_login_tab: GitLabLoginTab,
     github_client_id_input: Entity<components::TextInput>,
+    github_client_secret_input: Entity<components::TextInput>,
     pat_input: Entity<components::TextInput>,
     gitlab_host_input: Entity<components::TextInput>,
     gitlab_label_input: Entity<components::TextInput>,
@@ -72,7 +67,6 @@ pub(super) struct IntegrationsSettingsState {
     gitlab_oauth_client_id_input: Entity<components::TextInput>,
     ssh_key_title_input: Entity<components::TextInput>,
     ssh_key_passphrase_input: Entity<components::TextInput>,
-    device_flow: Option<ActiveDeviceFlow>,
     pkce_flow: Option<ActivePkceFlow>,
     op_generation: u64,
     busy_connection_id: Option<String>,
@@ -107,6 +101,23 @@ impl IntegrationsSettingsState {
                 input.set_text(initial_github_client_id, cx);
                 input
             });
+
+        let github_client_secret_input = cx.new(|cx| {
+            let mut input = components::TextInput::new(
+                components::TextInputOptions {
+                    placeholder: "GitHub OAuth App Client Secret (or set REVWEAVE_GITHUB_OAUTH_CLIENT_SECRET)"
+                        .into(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            input.set_masked(true, cx);
+            if let Some(secret) = default_github_client_secret() {
+                input.set_text(secret, cx);
+            }
+            input
+        });
 
         let pat_input = cx.new(|cx| {
             let mut input = components::TextInput::new(
@@ -204,9 +215,10 @@ impl IntegrationsSettingsState {
             connections,
             selected_id: DEFAULT_GITHUB_CONNECTION_ID.to_string(),
             adding_gitlab: false,
-            github_login_tab: GitHubLoginTab::DeviceFlow,
+            github_login_tab: GitHubLoginTab::OAuthPkce,
             gitlab_login_tab: GitLabLoginTab::PersonalAccessToken,
             github_client_id_input,
+            github_client_secret_input,
             pat_input,
             gitlab_host_input,
             gitlab_label_input,
@@ -215,7 +227,6 @@ impl IntegrationsSettingsState {
             gitlab_oauth_client_id_input,
             ssh_key_title_input,
             ssh_key_passphrase_input,
-            device_flow: None,
             pkce_flow: None,
             op_generation: 0,
             busy_connection_id: None,
@@ -272,7 +283,8 @@ fn ensure_default_github_entry(connections: &mut Vec<IntegrationConnection>) {
 
 fn to_integration_auth_method(method: Option<IntegrationAuthMethod>) -> AuthMethod {
     match method {
-        Some(IntegrationAuthMethod::GitHubDeviceFlow) => AuthMethod::GitHubDeviceFlow,
+        Some(IntegrationAuthMethod::GitHubDeviceFlow)
+        | Some(IntegrationAuthMethod::GitHubOAuthPkce) => AuthMethod::GitHubOAuthPkce,
         Some(IntegrationAuthMethod::GitLabOAuthPkce) => AuthMethod::GitLabOAuthPkce,
         Some(IntegrationAuthMethod::PersonalAccessToken) | None => AuthMethod::PersonalAccessToken,
     }
@@ -777,7 +789,7 @@ impl SettingsWindowView {
 
         match conn.provider {
             IntegrationProviderKind::GitHub => {
-                let is_device = self.integrations.github_login_tab == GitHubLoginTab::DeviceFlow;
+                let is_pkce = self.integrations.github_login_tab == GitHubLoginTab::OAuthPkce;
                 box_div = box_div.child(
                     div()
                         .flex()
@@ -785,16 +797,16 @@ impl SettingsWindowView {
                         .gap_1()
                         .child(
                             components::Button::new(
-                                "settings_integrations_gh_tab_device",
-                                text(cx, "OAuth Device Flow", "OAuth 裝置驗證"),
+                                "settings_integrations_gh_tab_pkce",
+                                text(cx, "OAuth 2.0 PKCE", "OAuth 2.0 PKCE"),
                             )
-                            .style(if is_device {
+                            .style(if is_pkce {
                                 components::ButtonStyle::Filled
                             } else {
                                 components::ButtonStyle::Outlined
                             })
                             .on_click(theme, cx, |this, _e, _w, cx| {
-                                this.integrations.github_login_tab = GitHubLoginTab::DeviceFlow;
+                                this.integrations.github_login_tab = GitHubLoginTab::OAuthPkce;
                                 cx.notify();
                             }),
                         )
@@ -803,7 +815,7 @@ impl SettingsWindowView {
                                 "settings_integrations_gh_tab_pat",
                                 text(cx, "Personal Access Token", "個人存取權杖 (PAT)"),
                             )
-                            .style(if !is_device {
+                            .style(if !is_pkce {
                                 components::ButtonStyle::Filled
                             } else {
                                 components::ButtonStyle::Outlined
@@ -816,16 +828,14 @@ impl SettingsWindowView {
                         ),
                 );
 
-                if is_device {
+                if is_pkce {
                     if let Some(active) = self
                         .integrations
-                        .device_flow
+                        .pkce_flow
                         .as_ref()
                         .filter(|f| f.connection_id == conn.id)
                     {
-                        let user_code = active.user_code.clone();
-                        let copy_code = user_code.clone();
-                        let verify_url = active.verification_uri.clone();
+                        let auth_url = active.authorization_url.clone();
                         box_div = box_div
                             .child(
                                 div()
@@ -833,19 +843,9 @@ impl SettingsWindowView {
                                     .text_color(theme.colors.foreground.secondary)
                                     .child(text(
                                         cx,
-                                        "Enter this code on GitHub to finish connecting:",
-                                        "請在 GitHub 網頁輸入以下驗證碼以完成連線：",
+                                        "Waiting for browser authorization callback on 127.0.0.1...",
+                                        "正在等待瀏覽器回呼本機 127.0.0.1 完成授權...",
                                     )),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded(px(theme.radii.row))
-                                    .bg(theme.colors.surface.raised)
-                                    .text_size(theme.ui_text(18.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(user_code),
                             )
                             .child(
                                 div()
@@ -854,26 +854,8 @@ impl SettingsWindowView {
                                     .gap_2()
                                     .child(
                                         components::Button::new(
-                                            "settings_integrations_gh_copy_code",
-                                            text(cx, "Copy code", "複製驗證碼"),
-                                        )
-                                        .style(components::ButtonStyle::Outlined)
-                                        .on_click(
-                                            theme,
-                                            cx,
-                                            move |_this, _e, _w, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(
-                                                        copy_code.clone(),
-                                                    ),
-                                                );
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        components::Button::new(
-                                            "settings_integrations_gh_open_browser",
-                                            text(cx, "Open GitHub", "開啟 GitHub"),
+                                            "settings_integrations_gh_reopen_pkce",
+                                            text(cx, "Open browser again", "重新開啟瀏覽器"),
                                         )
                                         .style(components::ButtonStyle::Filled)
                                         .on_click(
@@ -881,15 +863,14 @@ impl SettingsWindowView {
                                             cx,
                                             move |_this, _e, _w, cx| {
                                                 crate::view::platform_open::open_url_later(
-                                                    &verify_url,
-                                                    cx,
+                                                    &auth_url, cx,
                                                 );
                                             },
                                         ),
                                     )
                                     .child(
                                         components::Button::new(
-                                            "settings_integrations_gh_cancel_device",
+                                            "settings_integrations_gh_cancel_pkce",
                                             text(cx, "Cancel", "取消"),
                                         )
                                         .style(components::ButtonStyle::Outlined)
@@ -897,7 +878,7 @@ impl SettingsWindowView {
                                             theme,
                                             cx,
                                             |this, _e, _w, cx| {
-                                                this.integrations.device_flow = None;
+                                                this.integrations.pkce_flow = None;
                                                 this.integrations.busy_connection_id = None;
                                                 this.integrations.busy_message = None;
                                                 cx.notify();
@@ -914,22 +895,23 @@ impl SettingsWindowView {
                                     .text_color(theme.colors.foreground.secondary)
                                     .child(text(
                                         cx,
-                                        "GitHub OAuth App Client ID (with Device Flow enabled):",
-                                        "GitHub OAuth App Client ID（須啟用 Device Flow）：",
+                                        "Register a GitHub OAuth App with callback http://127.0.0.1/callback. Client secret is required to exchange the code and is not stored.",
+                                        "請建立 GitHub OAuth App，回呼網址設為 http://127.0.0.1/callback。換發權杖需要 Client Secret，不會寫入設定檔。",
                                     )),
                             )
                             .child(self.integrations.github_client_id_input.clone())
+                            .child(self.integrations.github_client_secret_input.clone())
                             .child(
                                 components::Button::new(
-                                    "settings_integrations_gh_start_device",
-                                    text(cx, "Connect with GitHub", "以 GitHub 裝置驗證連線"),
+                                    "settings_integrations_gh_start_pkce",
+                                    text(cx, "Sign in via Browser", "開啟瀏覽器登入"),
                                 )
                                 .style(components::ButtonStyle::Filled)
                                 .on_click(
                                     theme,
                                     cx,
                                     move |this, _e, _w, cx| {
-                                        this.start_github_device_flow(conn_id.clone(), cx);
+                                        this.start_github_pkce_flow(conn_id.clone(), cx);
                                     },
                                 ),
                             );
@@ -1322,13 +1304,13 @@ impl SettingsWindowView {
         self.integrations.pat_input.update(cx, |input, cx| {
             input.set_text("", cx);
         });
-        if let Some(conn) = self.integrations.selected_connection().cloned() {
-            if conn.provider == IntegrationProviderKind::GitLabSelfManaged {
-                let cid = conn.oauth_client_id.unwrap_or_default();
-                self.integrations
-                    .gitlab_oauth_client_id_input
-                    .update(cx, |input, cx| input.set_text(cid, cx));
-            }
+        if let Some(conn) = self.integrations.selected_connection().cloned()
+            && conn.provider == IntegrationProviderKind::GitLabSelfManaged
+        {
+            let cid = conn.oauth_client_id.unwrap_or_default();
+            self.integrations
+                .gitlab_oauth_client_id_input
+                .update(cx, |input, cx| input.set_text(cid, cx));
         }
         cx.notify();
     }
@@ -1590,7 +1572,7 @@ impl SettingsWindowView {
         .detach();
     }
 
-    fn start_github_device_flow(&mut self, conn_id: String, cx: &mut gpui::Context<Self>) {
+    fn start_github_pkce_flow(&mut self, conn_id: String, cx: &mut gpui::Context<Self>) {
         let Some(mut conn) = self
             .integrations
             .connections
@@ -1603,6 +1585,13 @@ impl SettingsWindowView {
         let client_id = self
             .integrations
             .github_client_id_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let client_secret_raw = self
+            .integrations
+            .github_client_secret_input
             .read(cx)
             .text()
             .trim()
@@ -1620,6 +1609,22 @@ impl SettingsWindowView {
             cx.notify();
             return;
         }
+        let client_secret = match SecretToken::new(client_secret_raw) {
+            Ok(secret) => secret,
+            Err(_) => {
+                self.integrations.status = Some(IntegrationStatusBanner {
+                    is_error: true,
+                    message: text(
+                        cx,
+                        "Enter the GitHub OAuth App Client Secret (required to exchange the authorization code).",
+                        "請輸入 GitHub OAuth App Client Secret（換發授權碼時需要）。",
+                    )
+                    .into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
         conn.oauth_client_id = Some(client_id.clone());
         let _ = session::update_integrations(IntegrationChange::SetOAuthClientId {
             id: conn.id.clone(),
@@ -1627,158 +1632,131 @@ impl SettingsWindowView {
         });
         self.integrations.upsert_local(conn.clone());
 
+        let http = http_config_for(&conn);
+        let client = match GitHubClient::default_public(&http) {
+            Ok(client) => client,
+            Err(err) => {
+                self.integrations.status = Some(IntegrationStatusBanner {
+                    is_error: true,
+                    message: err.to_string().into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let pkce_session = match client.start_pkce_loopback(&client_id, DEFAULT_GITHUB_OAUTH_SCOPE)
+        {
+            Ok(session) => session,
+            Err(err) => {
+                self.integrations.status = Some(IntegrationStatusBanner {
+                    is_error: true,
+                    message: err.to_string().into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let auth_url = pkce_session.flow.authorization_url.clone();
+        let verifier = pkce_session.flow.code_verifier.clone();
+        let redirect_uri = pkce_session.flow.redirect_uri.clone();
+        crate::view::platform_open::open_url_later(&auth_url, cx);
+
         let generation = self.integrations.begin_operation(
             &conn.id,
             text(
                 cx,
-                "Starting GitHub Device Flow...",
-                "正在向 GitHub 取得裝置驗證碼...",
+                "Waiting for GitHub browser sign-in...",
+                "正在等待 GitHub 瀏覽器授權完成...",
             )
             .into(),
         );
-        cx.notify();
 
-        let start_client_id = client_id.clone();
-        let start_http = http_config_for(&conn);
-        let start_task = cx.background_spawn(async move {
-            let client = GitHubClient::default_public(&start_http)?;
-            client.start_device_flow(&start_client_id, DEFAULT_GITHUB_DEVICE_SCOPE)
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bg_cancel = Arc::clone(&cancel);
+        let wait_conn = conn.clone();
+        let bg_task = cx.background_spawn(async move {
+            let code = pkce_session.wait_for_code(Duration::from_secs(180), &bg_cancel)?;
+            if bg_cancel.load(Ordering::SeqCst) {
+                return Err(IntegrationError::DeviceFlowAccessDenied);
+            }
+            let token = client.exchange_pkce_code(
+                &client_id,
+                &client_secret,
+                &code,
+                &verifier,
+                &redirect_uri,
+            )?;
+            if bg_cancel.load(Ordering::SeqCst) {
+                return Err(IntegrationError::DeviceFlowAccessDenied);
+            }
+            let user = client.verify_token(&token)?;
+            if bg_cancel.load(Ordering::SeqCst) {
+                return Err(IntegrationError::DeviceFlowAccessDenied);
+            }
+            let store = OsKeychainStore::for_current_product();
+            store.store_secret(&wait_conn.id, &token)?;
+            if bg_cancel.load(Ordering::SeqCst) {
+                let _ = store.delete_secret(&wait_conn.id);
+                return Err(IntegrationError::DeviceFlowAccessDenied);
+            }
+            match session::update_integrations(IntegrationChange::SetConnected {
+                id: wait_conn.id.clone(),
+                auth_method: IntegrationAuthMethod::GitHubOAuthPkce,
+                username: user.username,
+                display_name: user.display_name,
+                email: user.email,
+                avatar_url: user.avatar_url,
+            }) {
+                Ok(config) => Ok(config),
+                Err(err) => {
+                    let _ = store.delete_secret(&wait_conn.id);
+                    Err(IntegrationError::Io(err.to_string()))
+                }
+            }
         });
 
-        cx.spawn(async move |this, cx| {
-            let started = start_task.await;
+        let ui_task = cx.spawn(async move |this, cx| {
+            let result = bg_task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.integrations.op_generation != generation {
-                    return;
-                }
+                this.integrations.pkce_flow = None;
+                let is_current = this.integrations.finish_operation(generation);
                 let lang = Language::current(cx);
-                let device = match started {
-                    Ok(device) => device,
-                    Err(err) => {
-                        this.integrations.finish_operation(generation);
-                        this.integrations.status = Some(IntegrationStatusBanner {
-                            is_error: true,
-                            message: sanitize_error_for_ui(&err, lang),
-                        });
-                        cx.notify();
-                        return;
-                    }
-                };
-
-                crate::view::platform_open::open_url_later(&device.verification_uri, cx);
-                this.integrations.busy_message = Some(
-                    lang.text(
-                        "Waiting for GitHub authorization...",
-                        "正在等待您在瀏覽器完成 GitHub 授權...",
-                    )
-                    .into(),
-                );
-
-                let poll_conn = conn.clone();
-                let poll_client_id = client_id.clone();
-                let poll_device = device.clone();
-                let poll_task = cx.spawn(async move |this, cx| {
-                    let mut interval = poll_device.interval.max(5);
-                    let deadline = std::time::Instant::now()
-                        + Duration::from_secs(poll_device.expires_in.min(900));
-                    loop {
-                        smol::Timer::after(Duration::from_secs(interval)).await;
-                        if std::time::Instant::now() >= deadline {
-                            let _ = this.update(cx, |this, cx| {
-                                this.integrations.device_flow = None;
-                                this.integrations.finish_operation(generation);
-                                this.integrations.status = Some(IntegrationStatusBanner {
-                                    is_error: true,
-                                    message: sanitize_error_for_ui(
-                                        &IntegrationError::DeviceFlowExpired,
-                                        Language::current(cx),
-                                    ),
-                                });
-                                cx.notify();
+                match result {
+                    Ok(config) => {
+                        this.integrations.replace_connections(config.connections);
+                        if is_current {
+                            this.integrations.status = Some(IntegrationStatusBanner {
+                                is_error: false,
+                                message: lang
+                                    .text(
+                                        "Connected to GitHub via OAuth PKCE.",
+                                        "已透過 OAuth PKCE 成功連線 GitHub。",
+                                    )
+                                    .into(),
                             });
-                            return;
-                        }
-
-                        let cid = poll_client_id.clone();
-                        let dcode = poll_device.device_code.clone();
-                        let conn_snapshot = poll_conn.clone();
-                        let step = cx
-                            .background_spawn(async move {
-                                let http = http_config_for(&conn_snapshot);
-                                let client = GitHubClient::default_public(&http)?;
-                                let token = client.poll_device_flow_once(&cid, &dcode)?;
-                                let user = client.verify_token(&token)?;
-                                let store = OsKeychainStore::for_current_product();
-                                store.store_secret(&conn_snapshot.id, &token)?;
-                                match session::update_integrations(
-                                    IntegrationChange::SetConnected {
-                                        id: conn_snapshot.id.clone(),
-                                        auth_method: IntegrationAuthMethod::GitHubDeviceFlow,
-                                        username: user.username,
-                                        display_name: user.display_name,
-                                        email: user.email,
-                                        avatar_url: user.avatar_url,
-                                    },
-                                ) {
-                                    Ok(config) => Ok(config),
-                                    Err(err) => {
-                                        let _ = store.delete_secret(&conn_snapshot.id);
-                                        Err(IntegrationError::Io(err.to_string()))
-                                    }
-                                }
-                            })
-                            .await;
-
-                        match step {
-                            Ok(config) => {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.integrations.device_flow = None;
-                                    this.integrations.finish_operation(generation);
-                                    this.integrations.replace_connections(config.connections);
-                                    this.integrations.status = Some(IntegrationStatusBanner {
-                                        is_error: false,
-                                        message: Language::current(cx)
-                                            .text(
-                                                "Connected to GitHub via Device Flow.",
-                                                "已透過裝置驗證成功連線 GitHub。",
-                                            )
-                                            .into(),
-                                    });
-                                    cx.notify();
-                                });
-                                return;
-                            }
-                            Err(IntegrationError::DeviceFlowPending) => continue,
-                            Err(IntegrationError::DeviceFlowSlowDown { interval_secs }) => {
-                                interval = interval_secs.max(interval + 5);
-                                continue;
-                            }
-                            Err(err) => {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.integrations.device_flow = None;
-                                    this.integrations.finish_operation(generation);
-                                    this.integrations.status = Some(IntegrationStatusBanner {
-                                        is_error: true,
-                                        message: sanitize_error_for_ui(&err, Language::current(cx)),
-                                    });
-                                    cx.notify();
-                                });
-                                return;
-                            }
                         }
                     }
-                });
-
-                this.integrations.device_flow = Some(ActiveDeviceFlow {
-                    connection_id: conn.id,
-                    user_code: device.user_code,
-                    verification_uri: device.verification_uri,
-                    _task: poll_task,
-                });
+                    Err(err) => {
+                        if is_current {
+                            this.integrations.status = Some(IntegrationStatusBanner {
+                                is_error: true,
+                                message: sanitize_error_for_ui(&err, lang),
+                            });
+                        }
+                    }
+                }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+
+        self.integrations.pkce_flow = Some(ActivePkceFlow {
+            connection_id: conn.id,
+            authorization_url: auth_url,
+            cancel,
+            _task: ui_task,
+        });
+        cx.notify();
     }
 
     fn start_gitlab_pkce_flow(&mut self, conn_id: String, cx: &mut gpui::Context<Self>) {
@@ -1876,6 +1854,10 @@ impl SettingsWindowView {
             }
             let store = OsKeychainStore::for_current_product();
             store.store_secret(&wait_conn.id, &token)?;
+            if bg_cancel.load(Ordering::SeqCst) {
+                let _ = store.delete_secret(&wait_conn.id);
+                return Err(IntegrationError::DeviceFlowAccessDenied);
+            }
             match session::update_integrations(IntegrationChange::SetConnected {
                 id: wait_conn.id.clone(),
                 auth_method: IntegrationAuthMethod::GitLabOAuthPkce,
@@ -1936,7 +1918,6 @@ impl SettingsWindowView {
     }
 
     fn disconnect_integration(&mut self, conn_id: String, cx: &mut gpui::Context<Self>) {
-        self.integrations.device_flow = None;
         self.integrations.pkce_flow = None;
         let generation = self.integrations.begin_operation(
             &conn_id,
@@ -2005,14 +1986,6 @@ impl SettingsWindowView {
     fn remove_integration_connection(&mut self, conn_id: String, cx: &mut gpui::Context<Self>) {
         if conn_id == DEFAULT_GITHUB_CONNECTION_ID {
             return;
-        }
-        if self
-            .integrations
-            .device_flow
-            .as_ref()
-            .is_some_and(|f| f.connection_id == conn_id)
-        {
-            self.integrations.device_flow = None;
         }
         if self
             .integrations

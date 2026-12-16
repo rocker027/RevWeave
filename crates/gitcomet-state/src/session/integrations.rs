@@ -27,6 +27,7 @@ pub enum IntegrationProviderKind {
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationAuthMethod {
     GitHubDeviceFlow,
+    GitHubOAuthPkce,
     PersonalAccessToken,
     GitLabOAuthPkce,
 }
@@ -454,6 +455,23 @@ mod tests {
 
         let loaded = load_from_path(&file).integrations;
         assert_eq!(loaded, saved);
+        assert_eq!(
+            loaded.connections[0].auth_method,
+            Some(IntegrationAuthMethod::GitHubDeviceFlow)
+        );
+
+        let mut gh_pkce = loaded.connections[0].clone();
+        gh_pkce.auth_method = Some(IntegrationAuthMethod::GitHubOAuthPkce);
+        let saved_pkce =
+            update_integrations_to_path(IntegrationChange::Upsert(Box::new(gh_pkce)), &file)
+                .unwrap();
+        let pkce_json = std::fs::read_to_string(&file).unwrap();
+        assert!(!pkce_json.contains("gho_"));
+        assert!(!pkce_json.contains("client_secret"));
+        assert_eq!(
+            saved_pkce.connections[0].auth_method,
+            Some(IntegrationAuthMethod::GitHubOAuthPkce)
+        );
 
         let disconnected = update_integrations_to_path(
             IntegrationChange::Disconnect {

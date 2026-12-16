@@ -6,6 +6,7 @@
 pub mod github;
 pub mod gitlab;
 pub mod http;
+pub mod oauth_pkce;
 pub mod secret_store;
 pub mod ssh_keygen;
 
@@ -14,14 +15,16 @@ use std::fmt;
 use url::Url;
 
 pub use github::{
-    DEFAULT_GITHUB_API_BASE, DEFAULT_GITHUB_DEVICE_SCOPE, DEFAULT_GITHUB_WEB_BASE,
-    DeviceCodeResponse, GITHUB_CLIENT_ID_ENV, GitHubClient, default_github_client_id,
+    DEFAULT_GITHUB_API_BASE, DEFAULT_GITHUB_OAUTH_SCOPE, DEFAULT_GITHUB_WEB_BASE,
+    GITHUB_CLIENT_ID_ENV, GITHUB_CLIENT_SECRET_ENV, GitHubClient, default_github_client_id,
+    default_github_client_secret,
 };
 pub use gitlab::{
     DEFAULT_GITLAB_OAUTH_SCOPE, GitLabClient, GitLabPkceFlow, GitLabPkceSession,
     build_pkce_challenge,
 };
 pub use http::HttpConfig;
+pub use oauth_pkce::{PkceFlow, PkceSession};
 pub use secret_store::{InMemorySecretStore, OsKeychainStore, SecretStore};
 pub use ssh_keygen::{
     GeneratedSshKeyPair, default_ssh_directory, generate_ed25519_keypair,
@@ -48,6 +51,7 @@ impl ProviderKind {
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
     GitHubDeviceFlow,
+    GitHubOAuthPkce,
     PersonalAccessToken,
     GitLabOAuthPkce,
 }
