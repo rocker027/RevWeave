@@ -406,7 +406,7 @@ fn show_commit_image(
 }
 
 const PNG: &[u8] =
-    include_bytes!("../../../../../../../assets/linux/hicolor/32x32/apps/gitcomet.png");
+    include_bytes!("../../../../../../../assets/linux/hicolor/32x32/apps/revweave.png");
 
 #[gpui::test]
 fn deleted_image_shows_one_picture(cx: &mut gpui::TestAppContext) {

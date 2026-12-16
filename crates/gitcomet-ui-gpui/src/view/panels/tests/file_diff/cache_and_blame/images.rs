@@ -16,7 +16,7 @@ fn file_image_diff_cache_does_not_rebuild_when_rev_changes_with_identical_payloa
     ));
     let path = std::path::PathBuf::from("assets/gitcomet.png");
     let image_bytes =
-        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/gitcomet.png")
+        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/revweave.png")
             .to_vec();
 
     seed_file_image_diff_state_with_rev(
@@ -89,7 +89,7 @@ fn file_image_diff_decodes_an_image_named_without_an_extension(cx: &mut gpui::Te
     ));
     let path = std::path::PathBuf::from("assets/gitcomet");
     let image_bytes =
-        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/gitcomet.png");
+        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/revweave.png");
 
     seed_file_image_diff_state_with_rev(
         cx,
@@ -122,7 +122,7 @@ fn an_untracked_image_named_without_an_extension_shows_as_an_image(cx: &mut gpui
     ));
     let path = std::path::PathBuf::from("logo");
     let image_bytes =
-        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/gitcomet.png");
+        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/revweave.png");
     std::fs::create_dir_all(&workdir).unwrap();
     std::fs::write(workdir.join(&path), image_bytes).unwrap();
 
@@ -168,9 +168,9 @@ fn replacing_file_image_diff_cache_releases_old_sprite_atlas_tiles(cx: &mut gpui
     ));
     let path = std::path::PathBuf::from("assets/gitcomet.png");
     let first_bytes =
-        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/gitcomet.png");
+        include_bytes!("../../../../../../../../assets/linux/hicolor/32x32/apps/revweave.png");
     let second_bytes =
-        include_bytes!("../../../../../../../../assets/linux/hicolor/48x48/apps/gitcomet.png");
+        include_bytes!("../../../../../../../../assets/linux/hicolor/48x48/apps/revweave.png");
 
     seed_file_image_diff_state_with_rev(
         cx,

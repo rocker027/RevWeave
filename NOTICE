@@ -34,10 +34,11 @@ commits and worktrees, integrated the Finish plan into the Worktrees page,
 refined quick search and narrow history layouts, and bumped the version to
 1.1.10.
 2026-12-16: The fork removed the CeCILL-C `tree-sitter-newick` dependency,
-removed embedded upstream GitComet brand artwork fallbacks, added AGPL-3.0
-Appropriate Legal Notices to the About dialog, and expanded
-`BUNDLED-LICENSE-NOTICES.txt` to include `Cargo.lock` dependency attributions,
-upstream NOTICE files, omitted vendored MIT grammar notices, and bundled theme,
-query, and Lucide icon notices.
+removed embedded upstream GitComet brand artwork fallbacks and leftover Linux
+GitComet desktop/icon assets, redesigned the dark and light splash/home
+backdrops for RevWeave, added AGPL-3.0 Appropriate Legal Notices to the About
+dialog, and expanded `BUNDLED-LICENSE-NOTICES.txt` to include `Cargo.lock`
+dependency attributions, upstream NOTICE files, omitted vendored MIT grammar
+notices, and bundled theme, query, and Lucide icon notices.
 
 Source and release downloads: https://github.com/rocker027/RevWeave/releases

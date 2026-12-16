@@ -31,7 +31,7 @@ fn main_content_card_radius(theme: AppTheme) -> f32 {
 }
 
 /// The splash backdrop for the theme's appearance: the product's own, else
-/// GitComet's.
+/// RevWeave's default backdrop.
 pub(in crate::view) fn load_splash_backdrop_image(is_dark: bool) -> Arc<gpui::Image> {
     let branding = gitcomet_core::identity::current().branding();
     let (cache, bytes) = if is_dark {
@@ -131,11 +131,11 @@ fn card_left_corner_caps(radius: Pixels, color: gpui::Rgba) -> AnyElement {
 impl GitCometView {
     pub(super) fn splash_backdrop_base(&self) -> gpui::Background {
         if self.theme.is_dark {
-            gpui::rgba(0x0d0f13ff).into()
+            gpui::rgba(0x0f0d16ff).into()
         } else {
             gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(gpui::rgba(0xe7f3fdff), 0.0),
+                gpui::linear_color_stop(gpui::rgba(0xf5f1fcff), 0.0),
                 gpui::linear_color_stop(gpui::rgba(0xffffffff), 0.7),
             )
         }

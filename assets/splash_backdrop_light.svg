@@ -1,58 +1,122 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-  width="1600" height="900" viewBox="0 0 1600 900" aria-hidden="true" focusable="false">
-  <!-- Static website light hero: main.css light body/hero decorations.
-       The rounded triangle is the website's decor-triangle.svg path. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" aria-hidden="true" focusable="false">
+  <!-- RevWeave light splash and home backdrop: soft lavender-ivory canvas with woven branch ribbons. -->
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="900" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e7f3fd" />
-      <stop offset="70%" stop-color="#ffffff" />
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f1fc" />
+      <stop offset="68%" stop-color="#fdfcff" />
+      <stop offset="100%" stop-color="#ffffff" />
     </linearGradient>
-    <radialGradient id="top-sky" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(1360 -90) scale(1923 1400)">
-      <stop offset="0%" stop-color="#5ac1fe" stop-opacity="0.25" />
-      <stop offset="55%" stop-color="#5ac1fe" stop-opacity="0" />
+
+    <radialGradient id="lavender-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(1390 120) scale(780 460)">
+      <stop offset="0%" stop-color="#c6a7fa" stop-opacity="0.24" />
+      <stop offset="52%" stop-color="#c6a7fa" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#c6a7fa" stop-opacity="0" />
     </radialGradient>
-    <radialGradient id="blue-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(1475 26) scale(754 379)">
-      <stop offset="0%" stop-color="#5ac1fe" stop-opacity="0.2" />
-      <stop offset="70%" stop-color="#5ac1fe" stop-opacity="0" />
+
+    <radialGradient id="cream-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(200 170) scale(720 420)">
+      <stop offset="0%" stop-color="#fde8c8" stop-opacity="0.30" />
+      <stop offset="52%" stop-color="#fde8c8" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#fde8c8" stop-opacity="0" />
     </radialGradient>
-    <radialGradient id="lilac-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(-33 338) scale(595 312)">
-      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.14" />
-      <stop offset="70%" stop-color="#a78bfa" stop-opacity="0" />
+
+    <radialGradient id="plum-tint" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(220 790) scale(640 340)">
+      <stop offset="0%" stop-color="#d8c4fc" stop-opacity="0.20" />
+      <stop offset="56%" stop-color="#d8c4fc" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#d8c4fc" stop-opacity="0" />
     </radialGradient>
-    <radialGradient id="peach-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(1633 718) scale(675 335)">
-      <stop offset="0%" stop-color="#fdba74" stop-opacity="0.13" />
-      <stop offset="70%" stop-color="#fdba74" stop-opacity="0" />
+
+    <radialGradient id="warm-corner" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(1410 780) scale(660 340)">
+      <stop offset="0%" stop-color="#f9e2c1" stop-opacity="0.24" />
+      <stop offset="56%" stop-color="#f9e2c1" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#f9e2c1" stop-opacity="0" />
     </radialGradient>
-    <radialGradient id="mint-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(46 896) scale(556 290)">
-      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.13" />
-      <stop offset="70%" stop-color="#6ee7b7" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="gold-wash" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(919 517) scale(476 246)">
-      <stop offset="0%" stop-color="#facc15" stop-opacity="0.07" />
-      <stop offset="70%" stop-color="#facc15" stop-opacity="0" />
-    </radialGradient>
-    <path id="triangle" d="M52 18H188Q225 18 207 51L141 195Q120 232 99 195L33 51Q15 18 52 18Z" />
+
+    <linearGradient id="ribbon-lavender-left" x1="-40" y1="680" x2="620" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b63e6" stop-opacity="0.03" />
+      <stop offset="30%" stop-color="#8b63e6" stop-opacity="0.16" />
+      <stop offset="72%" stop-color="#a78bfa" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="ribbon-cream-left" x1="-40" y1="220" x2="640" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d49a56" stop-opacity="0.03" />
+      <stop offset="32%" stop-color="#d49a56" stop-opacity="0.15" />
+      <stop offset="70%" stop-color="#e3b67c" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#e3b67c" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="ribbon-lavender-right" x1="1640" y1="210" x2="980" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b63e6" stop-opacity="0.03" />
+      <stop offset="28%" stop-color="#8b63e6" stop-opacity="0.16" />
+      <stop offset="72%" stop-color="#a78bfa" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="ribbon-cream-right" x1="1640" y1="690" x2="960" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d49a56" stop-opacity="0.03" />
+      <stop offset="30%" stop-color="#d49a56" stop-opacity="0.14" />
+      <stop offset="70%" stop-color="#e3b67c" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#e3b67c" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="ribbon-hairline-top" x1="140" y1="90" x2="1460" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b63e6" stop-opacity="0" />
+      <stop offset="25%" stop-color="#8b63e6" stop-opacity="0.10" />
+      <stop offset="50%" stop-color="#d49a56" stop-opacity="0.08" />
+      <stop offset="75%" stop-color="#8b63e6" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#8b63e6" stop-opacity="0" />
+    </linearGradient>
   </defs>
-  <rect width="1600" height="900" fill="url(#sky)" />
-  <rect width="1600" height="900" fill="url(#top-sky)" />
-  <rect width="1600" height="900" fill="url(#gold-wash)" />
-  <rect width="1600" height="900" fill="url(#mint-wash)" />
-  <rect width="1600" height="900" fill="url(#peach-wash)" />
-  <rect width="1600" height="900" fill="url(#lilac-wash)" />
-  <rect width="1600" height="900" fill="url(#blue-wash)" />
-  <g fill="none" stroke-width="2">
-    <circle cx="80" cy="522" r="13" stroke="#5ac1fe" stroke-opacity="0.28" />
-    <circle cx="1520" cy="306" r="16" stroke="#fdba74" stroke-opacity="0.28" />
+
+  <rect width="1600" height="900" fill="url(#bg)" />
+  <rect width="1600" height="900" fill="url(#lavender-wash)" />
+  <rect width="1600" height="900" fill="url(#cream-wash)" />
+  <rect width="1600" height="900" fill="url(#plum-tint)" />
+  <rect width="1600" height="900" fill="url(#warm-corner)" />
+
+  <!-- Subtle top horizon weave thread -->
+  <path d="M 120 112 C 420 56, 620 148, 800 108 C 980 68, 1180 156, 1480 96"
+    fill="none" stroke="url(#ribbon-hairline-top)" stroke-width="1.5" stroke-linecap="round" />
+
+  <!-- Left woven branch motif (lavender under with clean crossing gap, warm gold-cream over) -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M -60.0 720.0 C 70.5 720.0, 148.0 636.7, 221.9 529.5"
+      stroke="url(#ribbon-lavender-left)" stroke-width="26" />
+    <path d="M 284.6 435.0 C 359.0 324.8, 451.6 215.9, 610.0 186.0"
+      stroke="url(#ribbon-lavender-left)" stroke-width="26" />
+    <path d="M -60 778 C 120 778, 212 652, 300 518 C 382 392, 476 266, 650 232"
+      stroke="url(#ribbon-lavender-left)" stroke-width="2" />
+    <path d="M -60 224 C 100 224, 185 338, 274 472 C 360 602, 464 720, 636 744"
+      stroke="url(#ribbon-cream-left)" stroke-width="22" />
+    <path d="M -60 176 C 122 176, 218 296, 310 434 C 398 566, 496 676, 668 702"
+      stroke="url(#ribbon-cream-left)" stroke-width="1.5" />
   </g>
-  <use xlink:href="#triangle" fill="#eee6f5" transform="translate(120 72) scale(1.2) rotate(-24 120 120)" />
-  <use xlink:href="#triangle" fill="#fbe5eb" transform="translate(1273 684) scale(0.864) rotate(16 120 120)" />
-  <circle cx="192" cy="738" r="13" fill="#d5edf9" />
-  <circle cx="1408" cy="162" r="18" fill="#fbe5eb" />
-  <circle cx="352" cy="819" r="19" fill="#fbefd8" />
+
+  <!-- Right woven branch motif (warm gold-cream under with clean crossing gap, lavender over) -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M 1660.0 698.0 C 1520.8 698.0, 1440.6 611.7, 1362.9 501.0"
+      stroke="url(#ribbon-cream-right)" stroke-width="24" />
+    <path d="M 1296.8 405.0 C 1218.1 296.0, 1119.4 198.4, 968.0 172.0"
+      stroke="url(#ribbon-cream-right)" stroke-width="24" />
+    <path d="M 1660 752 C 1476 752, 1384 628, 1292 490 C 1208 364, 1106 248, 938 218"
+      stroke="url(#ribbon-cream-right)" stroke-width="1.5" />
+    <path d="M 1660 198 C 1506 198, 1420 314, 1334 446 C 1252 572, 1152 706, 976 740"
+      stroke="url(#ribbon-lavender-right)" stroke-width="24" />
+    <path d="M 1660 148 C 1480 148, 1388 272, 1296 410 C 1212 538, 1114 662, 944 694"
+      stroke="url(#ribbon-lavender-right)" stroke-width="2" />
+  </g>
+
+  <!-- Understated commit node markers near branch joins -->
+  <g fill="#fcfaff" stroke-width="2.5">
+    <circle cx="148" cy="274" r="7" stroke="#d49a56" stroke-opacity="0.38" />
+    <circle cx="176" cy="642" r="6" stroke="#8b63e6" stroke-opacity="0.34" />
+    <circle cx="404" cy="316" r="5" stroke="#8b63e6" stroke-opacity="0.22" />
+    <circle cx="1444" cy="256" r="7" stroke="#8b63e6" stroke-opacity="0.36" />
+    <circle cx="1418" cy="616" r="6" stroke="#d49a56" stroke-opacity="0.36" />
+    <circle cx="1194" cy="596" r="5" stroke="#8b63e6" stroke-opacity="0.22" />
+  </g>
 </svg>

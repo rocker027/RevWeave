@@ -155,27 +155,27 @@ impl GitCometView {
 
                         const DESKTOP_TEMPLATE: &str = include_str!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/gitcomet.desktop"
+                            "/../../assets/linux/revweave.desktop"
                         ));
                         const ICON_32_PNG: &[u8] = include_bytes!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/hicolor/32x32/apps/gitcomet.png"
+                            "/../../assets/linux/hicolor/32x32/apps/revweave.png"
                         ));
                         const ICON_48_PNG: &[u8] = include_bytes!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/hicolor/48x48/apps/gitcomet.png"
+                            "/../../assets/linux/hicolor/48x48/apps/revweave.png"
                         ));
                         const ICON_128_PNG: &[u8] = include_bytes!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/hicolor/128x128/apps/gitcomet.png"
+                            "/../../assets/linux/hicolor/128x128/apps/revweave.png"
                         ));
                         const ICON_256_PNG: &[u8] = include_bytes!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/hicolor/256x256/apps/gitcomet.png"
+                            "/../../assets/linux/hicolor/256x256/apps/revweave.png"
                         ));
                         const ICON_512_PNG: &[u8] = include_bytes!(concat!(
                             env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/linux/hicolor/512x512/apps/gitcomet.png"
+                            "/../../assets/linux/hicolor/512x512/apps/revweave.png"
                         ));
                         const ICON_ASSETS: &[(u32, &[u8])] = &[
                             (32, ICON_32_PNG),
@@ -269,7 +269,7 @@ mod tests {
     fn desktop_entry_names_the_installed_product() {
         let template = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/linux/gitcomet.desktop"
+            "/../../assets/linux/revweave.desktop"
         ));
         let gitcomet = gitcomet_core::identity::ProductIdentity::gitcomet();
         let entry = super::desktop_entry_for_identity(template, &gitcomet, "\"/usr/bin/gitcomet\"");
