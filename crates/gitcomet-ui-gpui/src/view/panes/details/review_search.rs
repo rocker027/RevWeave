@@ -229,6 +229,7 @@ impl DetailsPaneView {
             }
         };
         let bar = components::QuickSearchBar::new("review_search", &self.review_search_bar, status)
+            .status_label(components::quick_search_label(status, cx))
             .input(self.review_search_input.clone())
             .options(
                 components::search_toggles(options),

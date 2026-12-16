@@ -321,6 +321,14 @@ impl ItemPhase {
     }
 }
 
+/// The first delegated snapshot stays fixed across rechecks of one stop.
+/// This evidence is display-only and never authorizes Continue or cleanup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentReview {
+    pub before: std::sync::Arc<FinishSnapshot>,
+    pub report: Option<std::sync::Arc<super::RepairReport>>,
+}
+
 /// One source worktree entry inside a [`WorktreeFinishRun`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinishSource {
@@ -343,6 +351,7 @@ pub struct FinishSource {
     pub conflict_stops: u32,
     pub user_reviewed_resolution: bool,
     pub dispatched_agent: bool,
+    pub agent_review: Option<AgentReview>,
     /// F5: true when a prior agent launch returned an uncertain/missing receipt or switched away
     /// from an already-launched agent; blocks fresh duplicate launches on this item.
     pub agent_receipt_unknown: bool,

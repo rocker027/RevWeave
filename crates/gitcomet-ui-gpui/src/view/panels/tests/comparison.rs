@@ -25,6 +25,9 @@ enum Files {
     Loading,
     Failed(&'static str),
     Loaded(usize),
+    /// The test supplies every Store completion itself. Installing the
+    /// unconfigured repository would race those completions with errors.
+    Controlled(usize),
 }
 
 impl Files {
@@ -32,7 +35,7 @@ impl Files {
         match self {
             Files::Loading => Loadable::Loading,
             Files::Failed(message) => Loadable::Error(message.to_string()),
-            Files::Loaded(count) => Loadable::Ready(Arc::new(
+            Files::Loaded(count) | Files::Controlled(count) => Loadable::Ready(Arc::new(
                 (0..count)
                     .map(|ix| {
                         CommitFileChange::new(
@@ -137,12 +140,17 @@ fn draw_details<'a>(
                 ..Default::default()
             };
             repo.history_state.range_selection = range;
+            let controlled = matches!(files, Files::Controlled(_));
             repo.history_state.range_files = files.into_loadable();
 
             let next_state = app_state_with_repo(repo, repo_id);
             this.store
                 .replace_snapshot_for_test(Arc::clone(&next_state));
-            push_test_state(this, next_state, cx);
+            if controlled {
+                crate::view::test_support::push_test_state(this, next_state, cx);
+            } else {
+                push_test_state(this, next_state, cx);
+            }
         });
     });
 
@@ -626,7 +634,7 @@ fn live_comparison_keeps_rendered_patch_until_the_latest_file_list_reconciles_it
     let repo_id = RepoId(114);
     let from = CommitId(sha(1).into());
     let range = RangeSelection::new(from.clone(), None, "source".into(), "Working tree".into());
-    let (view, cx) = draw_details(cx, repo_id, 2, &[], Some(range), Files::Loaded(1));
+    let (view, cx) = draw_details(cx, repo_id, 2, &[], Some(range), Files::Controlled(1));
     let store = cx.update(|_, app| view.read(app).store.clone());
     store.disable_repo_monitors_for_test();
     set_diff_content_mode_for_test(cx, &view, DiffContentMode::Collapsed);
@@ -637,7 +645,7 @@ fn live_comparison_keeps_rendered_patch_until_the_latest_file_list_reconciles_it
             .expect("queued Store reductions completed");
         cx.update(|_, app| {
             view.update(app, |this, cx| {
-                push_test_state(this, store.snapshot(), cx);
+                crate::view::test_support::push_test_state(this, store.snapshot(), cx);
             })
         });
         crate::test_support::refresh_and_draw(cx);
@@ -1868,4 +1876,191 @@ fn incremental_review_only_shows_marks_for_resolved_commit_files(cx: &mut gpui::
         assert!(std::time::Instant::now() < limit, "review was not saved");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+#[gpui::test]
+fn incremental_review_opens_exact_blobs_and_keeps_mark_until_explicitly_changed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::{git, refresh_and_draw};
+    use gitcomet_core::domain::{DiffTarget, FileMode, ObjectHash};
+    use gitcomet_core::services::GitBackend;
+    use gitcomet_state::model::{
+        RepositoryKey, RepositoryPreferencesSnapshot, SharedRepositoryPreferences,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let blob = |contents| {
+        std::fs::write(dir.path().join("text"), contents).unwrap();
+        String::from_utf8(git(dir.path(), &["hash-object", "-w", "text"]))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let old = blob("reviewed\n");
+    let new = blob("current\n");
+    let id = RepoId(973);
+    let (view, cx) = draw_comparison_view(cx, id, 3, 0, Files::Loaded(2));
+    let backend = gitcomet_git_gix::GixBackend.open(dir.path()).unwrap();
+    cx.update(|_, app| view.read(app).store.insert_repo_for_test(id, backend));
+    let update = |cx: &mut gpui::VisualTestContext, previous: &str, path: &str, revision| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                let mut state = this.store.snapshot();
+                let repo = &mut Arc::make_mut(&mut state).repos[0];
+                let history = &mut repo.history_state;
+                let Loadable::Ready(files) = &mut history.range_files else {
+                    panic!()
+                };
+                let f = &mut Arc::make_mut(files)[0];
+                f.old_mode = Some(FileMode::Regular);
+                f.new_mode = Some(FileMode::Regular);
+                f.old_id = Some(ObjectHash(sha(4).into()));
+                f.new_id = Some(ObjectHash(new.clone().into()));
+                history.range_files_rev = revision;
+                repo.shared_preferences = Some(RepositoryPreferencesSnapshot {
+                    key: RepositoryKey::Worktree(repo.spec.workdir.clone()),
+                    revision,
+                    preferences: Arc::new(SharedRepositoryPreferences {
+                        reviewed_files: vec![(
+                            format!("v1:{}:usrc/file_0.rs", sha(2)),
+                            format!("m:f{}:f{previous}", sha(4)),
+                        )],
+                        ..Default::default()
+                    }),
+                });
+                repo.diff_state.diff_target = Some(DiffTarget::commit_range(
+                    log_commit(2).id,
+                    Some(log_commit(0).id),
+                    Some(path.into()),
+                ));
+                this.store.replace_snapshot_for_test(state.clone());
+                push_test_state(this, state, cx);
+            })
+        });
+        refresh_and_draw(cx);
+    };
+    let click = |cx: &mut gpui::VisualTestContext, button: &'static str| {
+        let bounds = cx
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("{button}"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        refresh_and_draw(cx);
+    };
+    update(cx, &old, "src/file_0.rs", 1);
+    click(cx, "review_since");
+    if cx.debug_bounds("review_snapshot").is_none() {
+        let open = cx.update(|_, app| view.read(app).review_preview.is_some());
+        let fallback = cx.debug_bounds("review_fallback").is_some();
+        let loading = cx.debug_bounds("review_loading").is_some();
+        panic!(
+            "expected the saved blob comparison, open={open} loading={loading} fallback={fallback}"
+        );
+    }
+    click(cx, "review_full");
+    assert!(cx.debug_bounds("review_snapshot").is_none());
+    assert!(cx.debug_bounds("review_since").is_some());
+    update(cx, &sha(9), "src/file_0.rs", 2);
+    click(cx, "review_since");
+    assert!(cx.debug_bounds("review_fallback").is_some());
+    update(cx, &old, "src/file_1.rs", 3);
+    assert!(cx.debug_bounds("review_full").is_none());
+    assert!(cx.debug_bounds("review_since").is_none());
+    update(cx, "bad", "src/file_0.rs", 4);
+    assert!(cx.debug_bounds("review_incompatible").is_some());
+}
+
+#[gpui::test]
+fn review_comments_edit_selected_file_copy_and_cancel_before_dispatch(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::refresh_and_draw;
+    use gitcomet_core::domain::DiffTarget;
+    let (view, cx) = draw_comparison_view(cx, RepoId(1151), 3, 0, Files::Loaded(2));
+    cx.update(|window, app| {
+        window.activate();
+        app.clear_key_bindings();
+        crate::app::bind_app_keys_for_test(app);
+        crate::app::bind_text_input_keys_for_test(app);
+    });
+    let select = |cx: &mut gpui::VisualTestContext, file: usize, tip| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                let mut state = this.store.snapshot();
+                let repo = &mut Arc::make_mut(&mut state).repos[0];
+                let range = repo.history_state.range_selection.as_mut().unwrap();
+                range.to = Some(log_commit(tip).id);
+                repo.diff_state.diff_target = Some(DiffTarget::commit_range(
+                    range.from.clone(),
+                    range.to.clone(),
+                    Some(format!("src/file_{file}.rs").into()),
+                ));
+                this.store.replace_snapshot_for_test(state.clone());
+                push_test_state(this, state, cx);
+            })
+        });
+        refresh_and_draw(cx);
+    };
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let button = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        refresh_and_draw(cx);
+    };
+    select(cx, 0, 1);
+    click(cx, "review_notes");
+    click(cx, "review_input");
+    cx.simulate_input("first");
+    refresh_and_draw(cx);
+    click(cx, "review_save");
+    let notice = cx.debug_bounds("review_notice").is_some();
+    assert!(
+        cx.debug_bounds("review_edit_0").is_some(),
+        "save failed, notice={notice}"
+    );
+    select(cx, 1, 1);
+    click(cx, "review_notes");
+    click(cx, "review_input");
+    cx.simulate_input("second");
+    refresh_and_draw(cx);
+    click(cx, "review_save");
+    click(cx, "review_edit_0");
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("updated");
+    click(cx, "review_save");
+    click(cx, "review_preview_request");
+    assert!(cx.debug_bounds("review_send").is_none());
+    let files_revision = crate::clipboard::files_revision();
+    click(cx, "review_copy");
+    assert_ne!(
+        crate::clipboard::files_revision(),
+        files_revision,
+        "copying the request must invalidate any earlier file clipboard"
+    );
+    let copied = cx.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap());
+    assert!(
+        copied.contains("updated") && copied.contains("second"),
+        "{copied}"
+    );
+    assert!(copied.contains("file_0.rs") && copied.contains("file_1.rs"));
+    click(cx, "review_prepare");
+    assert!(cx.debug_bounds("review_send").is_some());
+    click(cx, "review_back");
+    assert!(cx.debug_bounds("review_send").is_none());
+    click(cx, "review_back");
+    click(cx, "review_delete_0");
+    click(cx, "review_preview_request");
+    click(cx, "review_copy");
+    let copied = cx.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap());
+    assert!(
+        !copied.contains("updated") && copied.contains("second"),
+        "{copied}"
+    );
+    select(cx, 0, 3);
+    assert!(cx.debug_bounds("review_prompt").is_none());
+    click(cx, "review_notes");
+    assert!(cx.debug_bounds("review_edit_0").is_none());
 }

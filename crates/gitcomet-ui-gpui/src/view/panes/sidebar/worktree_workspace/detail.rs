@@ -2,48 +2,6 @@ use super::super::worktree_workspace_sync::CommitList;
 use super::*;
 
 impl SidebarPaneView {
-    pub(super) fn open_workspace_batch(
-        &mut self,
-        repo_id: RepoId,
-        window: &mut Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        let Some(repo) = self.active_repo().filter(|repo| repo.id == repo_id) else {
-            return;
-        };
-        let Some(trees) = repo.worktrees.ready() else {
-            return;
-        };
-        let sources: Vec<_> = self
-            .workspace_selected
-            .iter()
-            .filter(|path| {
-                trees
-                    .iter()
-                    .skip(1)
-                    .any(|tree| &tree.path == *path && finish_branch(tree).is_some())
-                    && self
-                        .worktree_workspace_status
-                        .get(*path)
-                        .is_some_and(|s| s.available)
-                    && !self.state.worktree_finish_protects_worktree(repo_id, path)
-            })
-            .cloned()
-            .collect();
-        if sources.is_empty() || sources.len() != self.workspace_selected.len() {
-            return;
-        }
-        let target = trees.first().and_then(finish_branch).map(str::to_owned);
-        let kind = WorktreePopoverKind::FinishSetup {
-            preselected: sources,
-            target,
-            mode: None,
-        };
-        let _ = self.root_view.update(cx, |root, cx| {
-            root.open_popover_centered(PopoverKind::worktree(repo_id, kind), window, cx);
-        });
-    }
-
     pub(super) fn workspace_detail(
         &self,
         repo_id: RepoId,

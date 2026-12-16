@@ -1,6 +1,7 @@
 //! Local suggestions. No staging is dispatched from here. The user can review
 //! individual diffs, then pass a selection to the normal status controls.
 use super::*;
+use crate::kit::interaction as controls;
 use gitcomet_core::domain::{FileStatus, FileStatusKind};
 use gitcomet_core::edit_signature::EditSignature;
 use std::collections::BTreeMap;
@@ -316,21 +317,30 @@ impl DetailsPaneView {
                     .px_1()
                     .py_0p5()
                     .truncate()
-                    .cursor_pointer()
+                    .control_interaction(
+                        controls::InteractionStyle::new(theme),
+                        controls::InteractionState::default(),
+                    )
                     .debug_selector(move || format!("commit_split_file_{i}"))
-                    .hover_style(move |d| d.bg(theme.colors.interaction.hover_background))
                     .child(label)
                     .gitcomet_tooltip(theme, name.into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.split_stamp() == Some(stamp) {
-                            this.clear_status_multi_selection(stamp.repo);
-                            this.store.dispatch(Msg::SelectDiff {
-                                repo_id: stamp.repo,
-                                target: DiffTarget::working_tree(path.clone(), DiffArea::Unstaged),
-                            });
-                            cx.notify();
-                        }
-                    })),
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::Action,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.split_stamp() == Some(stamp) {
+                                this.clear_status_multi_selection(stamp.repo);
+                                this.store.dispatch(Msg::SelectDiff {
+                                    repo_id: stamp.repo,
+                                    target: DiffTarget::working_tree(
+                                        path.clone(),
+                                        DiffArea::Unstaged,
+                                    ),
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    ),
             );
         }
         let mut panel = div()

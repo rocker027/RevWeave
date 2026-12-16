@@ -1,8 +1,9 @@
 use super::GixRepo;
+use crate::refs::RootRef;
 use crate::util::{
     command_output, git_command_failed_error, git_command_timeout, path_buf_from_git_bytes,
-    run_command_with_timeout, run_git_capture_bytes_cancellable, run_git_with_output,
-    validate_hex_commit_id, validate_ref_like_arg,
+    push_literal_paths, run_command_with_timeout, run_git_capture_bytes_cancellable,
+    run_git_with_output, validate_hex_commit_id, validate_ref_like_arg,
 };
 use gitcomet_core::conflict_session::reader_has_conflict_markers;
 use gitcomet_core::domain::{CommitId, RepositoryMode};
@@ -41,8 +42,15 @@ impl GixRepo {
         cancellation: &CancellationToken,
     ) -> Result<IntegrationPreview> {
         cancellation.check_cancelled()?;
-        validate_hex_commit_id(target)?;
-        validate_hex_commit_id(source)?;
+        let kind = self.repo().object_hash();
+        if [target, source]
+            .into_iter()
+            .any(|id| super::object_id_from_commit_id(id, kind).is_none())
+        {
+            return Err(Error::new(ErrorKind::Unsupported(
+                "Merge previews require full commit IDs.",
+            )));
+        }
 
         let (behind, ahead) = self.rev_list_left_right_count(target, source, cancellation)?;
         cancellation.check_cancelled()?;
@@ -54,7 +62,7 @@ impl GixRepo {
         cancellation.check_cancelled()?;
 
         let target_tree = self.commit_tree_id(target, cancellation)?;
-        let (tree, conflicts) = self.merge_tree_result(target.as_ref(), source, cancellation)?;
+        let (tree, conflicts) = self.merge_tree_result(target, source, cancellation)?;
         let merged_tree = conflicts.is_none().then_some(tree);
         let conflict_paths = conflicts.unwrap_or_default();
         cancellation.check_cancelled()?;
@@ -107,7 +115,7 @@ impl GixRepo {
         cancellation.check_cancelled()?;
 
         let repo = self.repo();
-        let git_dir = repo.path().to_path_buf();
+        let git_dir = repo.git_dir();
         // Ref-dependent state goes through the refs storage adapter. A rebase or cherry-pick
         // outranks a merge there, and `classify_operation` reports those first as well.
         let repo_operation = crate::refs::operation_state(&repo)?;
@@ -147,7 +155,7 @@ impl GixRepo {
 
         let conflict_stop = head
             .as_ref()
-            .and_then(|head| finish_conflict_stop(&git_dir, head, &operation, has_squash_msg));
+            .and_then(|head| finish_conflict_stop(&repo, head, &operation, has_squash_msg));
 
         let conflict_marker_paths = if operation != FinishOperation::None || has_squash_msg {
             let mut paths = scan_conflict_markers(workdir, &status_summary.candidate_marker_paths);
@@ -172,14 +180,7 @@ impl GixRepo {
         )?);
         cancellation.check_cancelled()?;
 
-        let untracked_fingerprint = if matches!(
-            conflict_stop.as_ref().map(|stop| &stop.operation),
-            Some(
-                ConflictOperation::Rebase { .. }
-                    | ConflictOperation::CherryPick { .. }
-                    | ConflictOperation::Revert { .. }
-            )
-        ) {
+        let untracked_fingerprint = if conflict_stop.is_some() {
             Some(compute_ignored_fingerprint(
                 workdir,
                 &status_summary.untracked_paths,
@@ -317,15 +318,48 @@ impl GixRepo {
         Ok(output)
     }
 
-    fn literal_pathspec_git_cmd(&self) -> std::process::Command {
+    fn check_squash_restore_target(&self) -> Result<()> {
+        // Git -C sets the working directory, but inherited repository settings
+        // can still send the restore to a different worktree or index.
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+        ] {
+            if std::env::var_os(key).is_some() {
+                return Err(Error::new(ErrorKind::Backend(format!(
+                    "Scoped squash abort refused: {key} can redirect Git. Check the worktree and retry without this environment variable."
+                ))));
+            }
+        }
+
+        if super::bare::native_path(&self.spec.workdir, "--show-toplevel")? != self.spec.workdir {
+            return Err(Error::new(ErrorKind::Backend(
+                "Scoped squash abort refused: Git resolves a different worktree. Check core.worktree before retrying."
+                    .to_string(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn squash_restore_command(&self, args: &[&str], paths: &[PathBuf]) -> std::process::Command {
         let mut cmd = self.git_workdir_cmd();
-        // Git rejects `--literal-pathspecs` if any conflicting global pathspec env var is inherited.
+        // Pin all four commands to the checkout used for the filesystem checks,
+        // even if core.worktree changes between the preflight and a write.
+        cmd.env("GIT_DIR", self.repo().path())
+            .env("GIT_WORK_TREE", &self.spec.workdir);
+        // These inherited settings conflict with Git's literal path mode.
         cmd.env_remove("GIT_GLOB_PATHSPECS")
             .env_remove("GIT_NOGLOB_PATHSPECS")
             .env_remove("GIT_ICASE_PATHSPECS");
-        cmd.args(NO_COLOR_CONFIG)
-            .arg("--no-pager")
-            .arg("--literal-pathspecs");
+        cmd.args(NO_COLOR_CONFIG).arg("--no-pager").args(args);
+        push_literal_paths(&mut cmd, paths);
         cmd
     }
 
@@ -348,6 +382,7 @@ impl GixRepo {
                 ))));
             }
         }
+        self.check_squash_restore_target()?;
         let unique_paths: Vec<PathBuf> = unique_path_set.iter().cloned().collect();
 
         let mut combined_stdout = String::new();
@@ -355,19 +390,10 @@ impl GixRepo {
 
         // F4: every query and write MUST use literal pathspecs so filenames such as `*`, `?`,
         // `[...]`, `:(glob)*`, `:(icase)...`, or `:!...` never expand to unrelated files.
-        let mut ls_cmd = self.literal_pathspec_git_cmd();
-        ls_cmd
-            .arg("ls-tree")
-            .arg("-r")
-            .arg("-z")
-            .arg("HEAD")
-            .arg("--");
-        for path in &unique_paths {
-            ls_cmd.arg(path);
-        }
+        let ls_cmd = self.squash_restore_command(&["ls-tree", "-r", "-z", "HEAD"], &unique_paths);
         let ls_bytes = run_git_capture_bytes_cancellable(
             ls_cmd,
-            "git --literal-pathspecs ls-tree -r -z HEAD",
+            "git ls-tree -r -z HEAD",
             &CancellationToken::new(),
         )?;
         let mut in_head_set = BTreeSet::new();
@@ -408,14 +434,10 @@ impl GixRepo {
         }
 
         // Verify the index query matches ONLY exact owned literal file paths before any write.
-        let mut ls_files_cmd = self.literal_pathspec_git_cmd();
-        ls_files_cmd.arg("ls-files").arg("-z").arg("--");
-        for path in &unique_paths {
-            ls_files_cmd.arg(path);
-        }
+        let ls_files_cmd = self.squash_restore_command(&["ls-files", "-z"], &unique_paths);
         let ls_files_bytes = run_git_capture_bytes_cancellable(
             ls_files_cmd,
-            "git --literal-pathspecs ls-files -z",
+            "git ls-files -z",
             &CancellationToken::new(),
         )?;
         for raw in ls_files_bytes.split(|b| *b == 0) {
@@ -487,13 +509,9 @@ impl GixRepo {
         }
 
         if !not_in_head.is_empty() {
-            let mut rm_cmd = self.literal_pathspec_git_cmd();
-            rm_cmd.arg("rm").arg("-f").arg("--ignore-unmatch").arg("--");
-            for path in &not_in_head {
-                rm_cmd.arg(path);
-            }
-            let out =
-                run_git_with_output(rm_cmd, "git --literal-pathspecs rm -f -- <squash-added>")?;
+            let rm_cmd =
+                self.squash_restore_command(&["rm", "-f", "--ignore-unmatch"], &not_in_head);
+            let out = run_git_with_output(rm_cmd, "git rm -f --ignore-unmatch -- <squash-added>")?;
             if !out.stdout.is_empty() {
                 combined_stdout.push_str(&out.stdout);
             }
@@ -503,15 +521,8 @@ impl GixRepo {
         }
 
         if !in_head.is_empty() {
-            let mut checkout_cmd = self.literal_pathspec_git_cmd();
-            checkout_cmd.arg("checkout").arg("HEAD").arg("--");
-            for path in &in_head {
-                checkout_cmd.arg(path);
-            }
-            let out = run_git_with_output(
-                checkout_cmd,
-                "git --literal-pathspecs checkout HEAD -- <owned>",
-            )?;
+            let checkout_cmd = self.squash_restore_command(&["checkout", "HEAD"], &in_head);
+            let out = run_git_with_output(checkout_cmd, "git checkout HEAD -- <owned>")?;
             if !out.stdout.is_empty() {
                 combined_stdout.push_str(&out.stdout);
             }
@@ -803,43 +814,17 @@ impl GixRepo {
         Ok((!sha.is_empty()).then(|| TreeId::from(sha)))
     }
 
-    pub(super) fn merge_tree_result(
-        &self,
-        target: &str,
-        source: &CommitId,
-        cancellation: &CancellationToken,
-    ) -> Result<(TreeId, Option<Vec<PathBuf>>)> {
-        let mut cmd = self.git_workdir_cmd();
-        cmd.arg("merge-tree")
-            .arg("--write-tree")
-            .arg("-z")
-            .arg("--name-only")
-            .arg(target)
-            .arg(source.as_ref());
-        let output = run_command_with_timeout(
-            cmd,
-            "git merge-tree --write-tree -z --name-only",
-            git_command_timeout(),
-            Some(cancellation),
-        )?;
-        let conflicts = match output.status.code() {
-            Some(0) => None,
-            Some(1) => Some(parse_merge_tree_conflict_paths(&output.stdout)?),
-            _ => {
-                return Err(git_command_failed_error(
-                    "git merge-tree --write-tree",
-                    output,
-                ));
-            }
-        };
-        let first = output.stdout.split(|b| *b == 0).next().unwrap_or_default();
-        let tree = gix::ObjectId::from_hex(first).map_err(|err| {
-            Error::new(ErrorKind::Backend(format!("invalid merge tree ID: {err}")))
-        })?;
-        Ok((TreeId::from(tree.to_string()), conflicts))
+    pub(super) fn check_merge_ignored_collisions_impl(&self, source: &CommitId) -> Result<()> {
+        // The guard immediately before a real Git operation must use the same
+        // checkout, attributes and options as the operation itself.
+        self.check_ignored_destinations(source, false)
     }
 
-    pub(super) fn check_merge_ignored_collisions_impl(&self, source: &CommitId) -> Result<()> {
+    pub(super) fn preview_merge_ignored_collisions(&self, source: &CommitId) -> Result<()> {
+        self.check_ignored_destinations(source, true)
+    }
+
+    fn check_ignored_destinations(&self, source: &CommitId, preview: bool) -> Result<()> {
         validate_hex_commit_id(source)?;
         let token = CancellationToken::new();
         let mut cmd = self.git_workdir_cmd();
@@ -859,8 +844,15 @@ impl GixRepo {
         // --no-overwrite-ignore. Its result tree accounts for directory renames
         // and paths relocated by file/directory conflicts. Use the same ref
         // spellings as the merge so the conflict filenames match.
-        let (tree, _) = self.merge_tree_result("HEAD", source, &token)?;
-        let mut cmd = self.git_workdir_cmd();
+        let scratch = preview
+            .then(|| super::merge_preview::MergeSandbox::at_head(self, &token))
+            .transpose()?;
+        let command = || match &scratch {
+            Some(dir) => dir.command(),
+            None => self.git_workdir_cmd(),
+        };
+        let (tree, _) = super::merge_preview::merge_tree(command(), "HEAD", source, &token)?;
+        let mut cmd = command();
         cmd.args([
             "diff",
             "--no-ext-diff",
@@ -911,6 +903,7 @@ impl GixRepo {
         let range = format!("{}..{}", target.as_ref(), source.as_ref());
         let mut cmd = self.git_workdir_cmd();
         cmd.arg("log")
+            .arg("--no-show-signature")
             .arg("--reverse")
             .arg(format!("--max-count={MAX_PREVIEW_SUBJECTS}"))
             .arg("--format=%s")
@@ -933,7 +926,15 @@ impl GixRepo {
     ) -> Result<Vec<PathBuf>> {
         let range = format!("{}...{}", target.as_ref(), source.as_ref());
         let mut cmd = self.git_workdir_cmd();
-        cmd.arg("diff").arg("--name-only").arg("-z").arg(&range);
+        cmd.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "-z",
+            &range,
+            "--",
+        ]);
         let bytes =
             run_git_capture_bytes_cancellable(cmd, "git diff --name-only -z", cancellation)?;
         let mut paths = Vec::new();
@@ -1228,10 +1229,8 @@ pub(super) fn refuse_hidden_index_paths(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// MERGE_HEAD is a per-worktree pseudoref, including with reftable. Reject missing,
-/// malformed or multi-head metadata because a finish step merges exactly one source.
 fn finish_conflict_stop(
-    git_dir: &Path,
+    repo: &gix::Repository,
     head: &CommitId,
     operation: &FinishOperation,
     has_squash_msg: bool,
@@ -1254,15 +1253,16 @@ fn finish_conflict_stop(
         let oid = gix::ObjectId::from_hex(bytes.trim_ascii()).ok()?;
         Some(CommitId(oid.to_string().into()))
     }
+    let git_dir = repo.git_dir();
     let operation = match operation {
         FinishOperation::Other(SequencerState::CherryPick) => ConflictOperation::CherryPick {
-            source: read_oid(&git_dir.join("CHERRY_PICK_HEAD"))?,
+            source: RootRef::CherryPick.conflict_source(repo)?,
         },
         FinishOperation::Other(SequencerState::Revert) => ConflictOperation::Revert {
-            source: read_oid(&git_dir.join("REVERT_HEAD"))?,
+            source: RootRef::Revert.conflict_source(repo)?,
         },
         FinishOperation::Merge => ConflictOperation::Merge {
-            source: read_oid(&git_dir.join("MERGE_HEAD"))?,
+            source: RootRef::Merge.conflict_source(repo)?,
         },
         FinishOperation::Rebase => {
             let (state_dir, stopped) = if git_dir.join("rebase-merge").is_dir() {
@@ -1350,7 +1350,7 @@ fn run_step_preserving_auth_error(
     Ok(FinishStepCommandOutput::from_output(cmd_out))
 }
 
-fn parse_merge_tree_conflict_paths(stdout: &[u8]) -> Result<Vec<PathBuf>> {
+pub(super) fn parse_merge_tree_conflict_paths(stdout: &[u8]) -> Result<Vec<PathBuf>> {
     // Format of `git merge-tree --write-tree -z --name-only` on conflict (exit 1):
     // <tree-oid>\0<conflict-path-1>\0<conflict-path-2>\0\0<informational-messages...>
     let mut fields = stdout.split(|b| *b == 0);

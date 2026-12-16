@@ -308,7 +308,7 @@ fn close_button(
         language.text("Return to workspace", "返回工作區"),
     )
     .style(components::ButtonStyle::Outlined)
-    .on_click(theme, cx, |this, _, _, cx| this.close(cx))
+    .on_click(theme, cx, |this, _, _, cx| this.close_to_worktrees(cx))
     .gitcomet_tooltip(
         theme,
         language
@@ -877,6 +877,7 @@ pub(super) fn panel(
                         && let ItemPhase::PausedConflict { stops, .. } = &src.phase
                     {
                         let file = super::conflict_file::ConflictFile {
+                            review: None,
                             run: run.id,
                             item: ix,
                             stop: *stops,
@@ -914,6 +915,69 @@ pub(super) fn panel(
         }
 
         if run.phase == (RunPhase::Paused { current: ix }) {
+            if let Some(evidence) = &src.agent_review {
+                let run_id = run.id;
+                if let ItemPhase::PausedConflict { stops, .. }
+                | ItemPhase::AwaitingReview { stops, .. } = &src.phase
+                {
+                    let stop = *stops;
+                    let heading = div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(language.text("Conflict report", "衝突報告")),
+                        )
+                        .when(
+                            matches!(src.phase, ItemPhase::AwaitingReview { .. }),
+                            |el| {
+                                el.child(
+                                    components::Button::new(
+                                        "repair_recheck",
+                                        language.text("Recheck Git", "重新檢查 Git"),
+                                    )
+                                    .style(components::ButtonStyle::Subtle)
+                                    .disabled(run.pending_recheck_id.is_some())
+                                    .on_click(theme, cx, move |this, _, _, _| {
+                                        this.store.dispatch(Msg::WorktreeFinish(
+                                            WorktreeFinishMsg::Recheck { run_id },
+                                        ));
+                                    })
+                                    .debug_selector(|| "repair_recheck".into()),
+                                )
+                            },
+                        );
+                    card = card.child(heading);
+                    if run.pending_recheck_id.is_some() {
+                        card = card.child(language.text("Checking Git…", "正在檢查 Git…"));
+                    } else if let Some(report) = &evidence.report {
+                        card = card.child(crate::view::repair_report::render(
+                            report.clone(),
+                            theme,
+                            language,
+                            cx,
+                            move |_, open, _, cx| {
+                                let Some(file) = open.file() else { return };
+                                cx.emit(super::conflict_file::ConflictFile {
+                                    run: run_id,
+                                    item: ix,
+                                    stop,
+                                    path: file.path.clone(),
+                                    review: Some(open),
+                                });
+                            },
+                        ));
+                    } else {
+                        card = card.child(language.text(
+                            "Git changes unverified. Recheck the current stop.",
+                            "無法確認 Git 異動，請重新檢查目前停點。",
+                        ));
+                    }
+                }
+            }
             card = render_paused_item_actions(card, run, ix, theme, language, cx);
             if this.agent_poll.as_ref().is_some_and(|poll| poll.exhausted) {
                 card = card.child(div().text_size(theme.ui_text(12.0)).child(language.text(
@@ -1172,7 +1236,7 @@ pub(super) fn panel(
                                 .dispatch(Msg::WorktreeFinish(WorktreeFinishMsg::Dismiss {
                                     run_id,
                                 }));
-                            this.close(cx);
+                            this.close_to_worktrees(cx);
                         })
                         .debug_selector(|| "worktree_finish_dismiss_run".to_string()),
                     )

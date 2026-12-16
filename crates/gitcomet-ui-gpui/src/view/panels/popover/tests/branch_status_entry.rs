@@ -90,6 +90,14 @@ fn open_branch_status_follows_shared_base_after_a_local_pick(cx: &mut gpui::Test
 }
 
 fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<AppState> {
+    branch_status_with_name(repo_id, extra_contained, "contained-topic")
+}
+
+fn branch_status_with_name(
+    repo_id: RepoId,
+    extra_contained: usize,
+    contained: &str,
+) -> Arc<AppState> {
     use gitcomet_core::branch_status::BranchBaseStatus;
     use gitcomet_core::domain::{Branch, CommitId, RefMetadata, RemoteBranch};
     use gitcomet_state::model::{BranchStatusState, Loadable};
@@ -105,7 +113,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             divergence: None,
         },
         Branch {
-            name: "contained-topic".into(),
+            name: contained.into(),
             target: commit('b'),
             upstream: None,
             divergence: None,
@@ -124,7 +132,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     }]));
     let mut statuses = vec![
         BranchBaseStatus {
-            name: "contained-topic".into(),
+            name: contained.into(),
             tip: commit('b'),
             ahead: 0,
             behind: 3,
@@ -168,6 +176,8 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
             local_activity: None,
         });
     }
+    // Measurements are returned in the same name order as the requested tips.
+    statuses.sort_by(|a, b| a.name.cmp(&b.name));
     repo.branches = Loadable::Ready(Arc::new(branches));
     repo.branch_status = Some(BranchStatusState {
         base_ref: "refs/remotes/origin/main".into(),
@@ -178,7 +188,7 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     });
     let mut metadata = FxHashMap::default();
     metadata.insert(
-        "contained-topic".to_owned(),
+        contained.to_owned(),
         RefMetadata {
             author: "Rune".to_owned(),
             committed_at: 1_700_000_000,
@@ -187,6 +197,123 @@ fn measured_branch_status_state(repo_id: RepoId, extra_contained: usize) -> Arc<
     );
     repo.ref_metadata = Loadable::Ready(Arc::new(metadata));
     app_state_with_repo(repo, repo_id)
+}
+
+#[gpui::test]
+fn branch_status_copy_replaces_file_payload_with_exact_name_or_full_commit(
+    cx: &mut gpui::TestAppContext,
+) {
+    let name = "feature/審查+fix";
+    let (view, cx) = open_view(cx, branch_status_with_name(RepoId(1), 0, name));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx)
+        });
+    });
+    redraw(cx);
+    let row = cx
+        .debug_bounds("branch_status_row_feature/審查+fix")
+        .unwrap()
+        .center();
+    cx.simulate_click(row, Default::default());
+    redraw(cx);
+    let sha = "b".repeat(40);
+    for (id, expected) in [
+        ("branch_status_copy_name", name),
+        ("branch_status_copy_sha", sha.as_str()),
+        ("branch_status_menu_copy", name),
+    ] {
+        cx.update(|_, app| {
+            view.update(app, |_, cx| {
+                crate::clipboard::write_files(
+                    cx,
+                    vec!["prior.txt".into()],
+                    gpui::FileTransferOperation::Copy,
+                );
+                assert!(crate::clipboard::read_files(cx).is_some());
+            })
+        });
+        let revision = crate::clipboard::files_revision();
+        if id == "branch_status_menu_copy" {
+            cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+            redraw(cx);
+        }
+        let target = cx.debug_bounds(id).expect(id).center();
+        cx.simulate_click(target, Default::default());
+        redraw(cx);
+        assert_ne!(crate::clipboard::files_revision(), revision, "{id}");
+        cx.update(|_, app| {
+            view.update(app, |_, cx| {
+                assert!(crate::clipboard::read_files(cx).is_none());
+                assert_eq!(
+                    crate::clipboard::read_text(cx).as_deref(),
+                    Some(expected),
+                    "{id}"
+                );
+            })
+        });
+        assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    }
+}
+
+#[gpui::test]
+fn branch_status_nested_checks_and_context_actions_wait_for_a_completed_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = open_view(cx, measured_branch_status_state(RepoId(1), 0));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx)
+        });
+    });
+    redraw(cx);
+    let check = cx
+        .debug_bounds("branch_status_check_contained-topic")
+        .unwrap()
+        .center();
+    let row = cx
+        .debug_bounds("branch_status_row_contained-topic")
+        .unwrap()
+        .center();
+    let other = cx
+        .debug_bounds("branch_status_row_diverged-topic")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(check, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(other, gpui::MouseButton::Left, Default::default());
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert!(draft.checked.is_empty());
+        assert_eq!(draft.selected.as_deref(), Some("main"));
+    });
+    cx.simulate_click(check, Default::default());
+    redraw(cx);
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert!(draft.checked.contains("contained-topic"));
+        assert_eq!(draft.selected.as_deref(), Some("main"));
+    });
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    cx.simulate_mouse_up(other, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_none());
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("branch_status_menu_copy").is_some());
+    cx.update(|_, app| {
+        let workspace = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        let draft = workspace.branch_status.as_ref().unwrap();
+        assert_eq!(draft.selected.as_deref(), Some("contained-topic"));
+        assert!(draft.checked.contains("contained-topic"));
+        assert!(!draft.confirm_open);
+    });
 }
 
 #[gpui::test]
@@ -285,6 +412,47 @@ fn redesigned_branch_status_supports_auto_select_search_keyboard_and_direct_conf
     cx.simulate_click(clean_center, gpui::Modifiers::default());
     redraw(cx);
     assert!(cx.debug_bounds("branch_status_confirm").is_some());
+}
+
+#[gpui::test]
+fn branch_status_check_slots_follow_zoom_and_title_bar_controls_stay_fixed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = open_view(cx, measured_branch_status_state(RepoId(1), 0));
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(1000.0)));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.execute_command("branch-status", Some(window), cx);
+        });
+    });
+    redraw(cx);
+    let profile = cx.debug_bounds("commit_profile_button").unwrap().size;
+    for zoom in [80, 100, 150] {
+        crate::view::panels::tests::set_ui_scale_percent_for_test(cx, &view, zoom);
+        redraw(cx);
+        let scale = crate::ui_scale::UiScale::from_percent(zoom);
+        let check = cx
+            .debug_bounds("branch_status_check_contained-topic")
+            .unwrap();
+        let row = cx
+            .debug_bounds("branch_status_row_contained-topic")
+            .unwrap();
+        // Each edge is snapped to the nearest device pixel by layout.
+        let pixel = cx.update(|window, _| gpui::px(1.0 / window.scale_factor()));
+        assert!(
+            (check.size.width - scale.px(20.0)).abs() <= pixel,
+            "zoom {zoom}"
+        );
+        assert!(
+            (check.size.height - scale.px(18.0)).abs() <= pixel,
+            "zoom {zoom}"
+        );
+        assert!(row.contains(&check.center()));
+        assert_eq!(
+            cx.debug_bounds("commit_profile_button").unwrap().size,
+            profile
+        );
+    }
 }
 
 #[gpui::test]

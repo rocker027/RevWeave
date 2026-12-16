@@ -1,3 +1,4 @@
+mod batch;
 mod interaction;
 mod layout;
 
@@ -186,12 +187,22 @@ pub(super) fn open_repository_window<'a>(
     &'a mut gpui::VisualTestContext,
 ) {
     // Independent of any Orca installation on the machine running the tests.
+    open_window_with_orca(cx, primary, primary.join("no-test-agent"))
+}
+
+fn open_window_with_orca<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    primary: &Path,
+    executable: PathBuf,
+) -> (
+    AppStore,
+    gpui::Entity<GitCometView>,
+    &'a mut gpui::VisualTestContext,
+) {
     let (store, events) = AppStore::new_test_with_agent_dispatcher(
         Arc::new(gitcomet_git_gix::GixBackend),
         Arc::new(
-            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(
-                primary.join("no-test-agent"),
-            ),
+            gitcomet_state::store::orca_dispatcher::OrcaCliDispatcher::with_executable(executable),
         ),
     );
     store.disable_repo_monitors_for_test();
@@ -755,6 +766,140 @@ fn worktree_workspace_refresh_picks_up_external_members_commits_and_edits(
         sync_view_snapshot(cx, &view);
         shows(cx, "worktree_workspace_row_0") && !shows(cx, "worktree_workspace_row_1")
     });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn worktree_overview_queries_local_sessions_and_expires_negative_results(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gitcomet_core::test_support::script::write_executable;
+    let (_dir, root, primary) = primary_repo();
+    git(
+        &primary,
+        &["worktree", "add", "-qb", "topic", "../linked space"],
+    );
+    let cli = root.join("test-orca");
+    write_executable(
+        &cli,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.calls"
+[ "$#" = 7 ] && [ "$1 $2 $3 $5 $6 $7" = 'agent list --worktree --json --environment local' ] || exit 12
+if [ -e "$0.partial" ]; then
+    echo '{"ok":true,"result":{"agents":[],"partial":true}}'
+elif [ "$4" = "path:$(dirname "$0")/linked space" ]; then
+    echo '{"ok":true,"result":{"agents":[{"sessionId":"a","agent":"claude","state":"waiting"},{"sessionId":"b","agent":"codex","state":"blocked"}]}}'
+else
+    echo '{"ok":true,"result":{"agents":[{"sessionId":"old","agent":"codex","state":"done"}]}}'
+fi
+"#,
+    );
+    let (_store, view, cx) = open_window_with_orca(cx, &primary, cli.clone());
+    cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    assert!(!cli.with_extension("calls").exists());
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_activity_active_1", cx, &view);
+    assert!(shows(cx, "worktree_activity_none_0"));
+    click(cx, "worktree_overview_active");
+    assert!(shows(cx, "worktree_activity_active_0"));
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_agent");
+    assert!(!shows(cx, "worktree_overview_row_0"));
+    click(cx, "worktree_overview_all");
+    let calls = || {
+        std::fs::read_to_string(cli.with_extension("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(calls(), 2);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(61));
+    wait_for_sync_control("worktree_activity_expired_0", cx, &view);
+    assert!(!shows(cx, "worktree_activity_none_0"));
+    click(cx, "worktree_overview_unknown");
+    assert!(shows(cx, "worktree_activity_expired_1"));
+    std::fs::write(cli.with_extension("partial"), b"1").unwrap();
+    click(cx, "worktree_activity_refresh");
+    wait_for_sync_control("worktree_activity_unknown_1", cx, &view);
+    assert!(shows(cx, "worktree_activity_unknown_0"));
+    assert_eq!(calls(), 4);
+    assert!(git(&primary, &["status", "--porcelain"]).is_empty());
+}
+
+#[gpui::test]
+fn worktree_overview_retries_one_repository_without_losing_search_or_other_results(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_first, root, primary) = primary_repo();
+    let (_second, other_root, other) = primary_repo();
+    git(&other, &["branch", "-m", "unique-branch-417"]);
+    std::fs::write(primary.join("pending"), b"keep").unwrap();
+    std::fs::write(other.join("draft"), b"edit").unwrap();
+    let (store, view, cx) = open_repository_window(cx, &primary);
+    cx.simulate_resize(gpui::size(px(1350.), px(900.)));
+    store.dispatch(Msg::OpenRepo(other.clone()));
+    pump_until(cx, "two repositories", |cx| {
+        sync_view_snapshot(cx, &view);
+        let state = store.snapshot();
+        cx.update(|_, app| {
+            view.read(app).active_repo().is_some_and(|r| {
+                r.spec.workdir == other && r.open.ready().is_some() && r.worktrees.ready().is_some()
+            })
+        }) && state.repos.len() == 2
+            && state
+                .repos
+                .iter()
+                .all(|r| r.open.ready().is_some() && r.common_dir.is_some())
+            && state
+                .repos
+                .iter()
+                .any(|r| Some(r.id) == state.active_repo && r.spec.workdir == other)
+    });
+    click(cx, "repository_view_worktrees");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    // Simulate an unavailable inactive checkout. Only this fixture moves.
+    std::fs::rename(primary.join(".git"), root.join("saved-git")).unwrap();
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("worktree_overview_row_0", cx, &view);
+    wait_for_sync_control("overview_retry_0", cx, &view);
+    assert!(shows(cx, "overview_loaded_1"));
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_changes");
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("unique-branch-417");
+    std::fs::rename(root.join("saved-git"), primary.join(".git")).unwrap();
+    std::fs::rename(other.join("draft"), other_root.join("saved-draft")).unwrap();
+    click(cx, "overview_retry_0");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    assert!(
+        shows(cx, "worktree_overview_row_0"),
+        "the other snapshot was refreshed too"
+    );
+    assert!(
+        !shows(cx, "worktree_overview_row_1"),
+        "search was lost on retry"
+    );
+    assert!(shows(cx, "overview_updated_0"));
+    click(cx, "worktree_overview_refresh");
+    click(cx, "worktree_overview_refresh");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    wait_for_sync_control("overview_loaded_1", cx, &view);
+    assert!(
+        !shows(cx, "worktree_overview_row_0"),
+        "changes filter or search was lost"
+    );
+    click(cx, "worktree_workspace_search");
+    cx.simulate_keystrokes("escape");
+    pump_until(cx, "clear only the query", |cx| {
+        shows(cx, "worktree_overview_row_0")
+    });
+    assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_overview_all");
+    assert!(shows(cx, "worktree_overview_row_1"));
+    assert_eq!(std::fs::read(primary.join("pending")).unwrap(), b"keep");
 }
 
 #[gpui::test]

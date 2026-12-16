@@ -1603,6 +1603,9 @@ fn with_checked_ai_conflict_site<T>(
         || current.conflict_marker_paths != reviewed.conflict_marker_paths
         || reviewed.dirty_entries.is_none()
         || current.dirty_entries != reviewed.dirty_entries
+        || current.untracked_paths != reviewed.untracked_paths
+        || current.untracked_fingerprint != reviewed.untracked_fingerprint
+        || current.ignored_fingerprint != reviewed.ignored_fingerprint
     {
         return Err(Error::new(ErrorKind::Backend(
             "Conflict files or Git state changed. Recheck Git before starting AI.".into(),

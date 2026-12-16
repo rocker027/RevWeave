@@ -43,14 +43,11 @@ fn mark(id: &str, label: &str) -> ComparisonMark {
 fn mount(
     cx: &mut gpui::TestAppContext,
     mark: Option<ComparisonMark>,
-    width: Option<Pixels>,
+    message_width: Option<Pixels>,
 ) -> (gpui::Entity<GitCometView>, &mut gpui::VisualTestContext) {
     let (store, events) = AppStore::new_test(Arc::new(BlockingBackend));
     let (view, cx) =
         cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
-    if let Some(width) = width {
-        cx.simulate_resize(size(width, px(900.0)));
-    }
     let page = Arc::new(log_page(
         (0..4)
             .map(|ix| commit(&format!("c{ix:02}"), &[], &format!("commit {ix:02}")))
@@ -80,6 +77,35 @@ fn mount(
     wait_until(cx, "first history row", |cx| {
         cx.debug_bounds("history_row_0").is_some()
     });
+    if let Some(target) = message_width {
+        // The responsive table no longer squeezes the subject to a few
+        // pixels. Mount the real pane alone to exercise those cell sizes.
+        struct CellProbe(Entity<HistoryView>, Pixels);
+        impl Render for CellProbe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(self.1)
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.0.clone())
+            }
+        }
+        cx.update(|window, app| {
+            let history = view.read(app).main_pane.read(app).history_view.clone();
+            let width = target + window.rem_size() + history_scrollbar_gutter();
+            history.update(app, |history, cx| {
+                history.set_history_branch_names(HistoryBranchNamesMode::Inline, cx);
+                history.set_history_column_preferences(false, false, false, false, cx);
+                history.set_history_content_width(width);
+            });
+            window.replace_root(app, |_, _| CellProbe(history, width));
+        });
+        crate::view::test_support::redraw(cx);
+        let message = cx.debug_bounds("history_message_header_cell").unwrap();
+        assert_eq!(message.size.width, target);
+        assert!(cx.debug_bounds("history_row_0").is_some());
+    }
     (view, cx)
 }
 
@@ -217,13 +243,12 @@ fn a_narrow_message_cell_shows_the_chip_as_its_icon(cx: &mut gpui::TestAppContex
         find_chip(cx, &view)
             .map(|(on_chip, tooltip)| (*on_chip.last().unwrap() - on_chip[0], tooltip.is_some()))
     };
-    let (labelled, _) = chip(cx, 1400.0).expect("a wide cell shows the labelled chip");
-    let (icon, tooltip) = chip(cx, 1100.0).expect("a narrow cell keeps the icon");
+    let (labelled, _) = chip(cx, 320.0).expect("a wide cell shows the labelled chip");
+    let (icon, tooltip) = chip(cx, 120.0).expect("a narrow cell keeps the icon");
     assert!(labelled > px(60.0), "labelled chip spans {labelled:?}");
     assert!(icon < px(30.0), "icon-only chip spans {icon:?}");
     assert!(tooltip);
-    // A ~45px cell: the icon fits half of it only without the gap after it.
-    assert_eq!(chip(cx, 1015.0), None);
-    // The message column is still there, about 30px wide.
-    assert_eq!(chip(cx, 1000.0), None);
+    // At 45px the icon fits half the cell only without the gap after it.
+    assert_eq!(chip(cx, 45.0), None);
+    assert_eq!(chip(cx, 30.0), None);
 }

@@ -3,6 +3,7 @@
 pub enum CopySource {
     CommitDetailsDiff,
     CommitRangeDiff,
+    ReviewRequest,
     StagedDiff,
     UnstagedDiff,
     DiffContextMenu,
@@ -29,6 +30,7 @@ impl CopySource {
         match self {
             Self::CommitDetailsDiff => "commit-details-diff",
             Self::CommitRangeDiff => "commit-range-diff",
+            Self::ReviewRequest => "review-request",
             Self::StagedDiff => "staged-diff",
             Self::UnstagedDiff => "unstaged-diff",
             Self::DiffContextMenu => "diff-context-menu",

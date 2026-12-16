@@ -78,16 +78,16 @@ impl HistoryView {
         } else {
             0.0
         };
-        let col_branch = this.history_ref_column_width();
-        let branch_names = this.history_branch_names;
-        let col_graph = this.history_col_graph;
-        let col_author = this.history_col_author;
-        let col_date = this.history_col_date;
-        let col_sha = this.history_col_sha;
+        let layout = this.history_column_layout();
+        let col_branch = layout.branch_w;
+        let branch_names = layout.branch_names();
+        let col_graph = layout.graph_w;
+        let col_author = layout.author_w;
+        let col_date = layout.date_w;
+        let col_sha = layout.sha_w;
         let ui_scale = this.ui_scale();
-        let (show_graph, show_author, show_date, show_sha) = this.history_visible_columns();
-        let message_width =
-            this.history_message_content_width((show_graph, show_author, show_date, show_sha));
+        let (show_graph, show_author, show_date, show_sha) = layout.visibility();
+        let message_width = this.history_message_content_width(layout);
         let display_key = HistoryDisplayKey::new(
             this.date_time_format,
             this.timezone,
@@ -442,7 +442,8 @@ impl HistoryView {
         row_top: Option<Pixels>,
     ) -> AnyElement {
         let scale = self.ui_scale();
-        let (graph, author, date, sha) = self.history_visible_columns();
+        let layout = self.history_column_layout();
+        let (graph, author, date, sha) = layout.visibility();
         let pad = scale.px(HISTORY_COL_HANDLE_PX / 2.0);
         let message_pad = scale.px(history_message_text_left_px(
             self.active_repo().is_some_and(|repo| {
@@ -471,10 +472,8 @@ impl HistoryView {
             .flex()
             .items_center()
             .px_2()
-            .child(div().w(self.history_ref_column_width()).flex_none())
-            .when(graph, |row| {
-                row.child(div().w(self.history_col_graph).flex_none())
-            })
+            .child(div().w(layout.branch_w).flex_none())
+            .when(graph, |row| row.child(div().w(layout.graph_w).flex_none()))
             .child(
                 div()
                     .flex_1()
@@ -484,9 +483,9 @@ impl HistoryView {
                     .overflow_hidden()
                     .child(bar(scale.px(220.0))),
             )
-            .when(author, |row| row.child(cell(self.history_col_author, 80.0)))
-            .when(date, |row| row.child(cell(self.history_col_date, 64.0)))
-            .when(sha, |row| row.child(cell(self.history_col_sha, 48.0)));
+            .when(author, |row| row.child(cell(layout.author_w, 80.0)))
+            .when(date, |row| row.child(cell(layout.date_w, 64.0)))
+            .when(sha, |row| row.child(cell(layout.sha_w, 48.0)));
         place_history_row(row, row_top).into_any_element()
     }
 }

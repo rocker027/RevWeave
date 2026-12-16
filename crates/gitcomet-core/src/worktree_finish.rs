@@ -54,6 +54,18 @@ pub enum FinishOperation {
     Other(SequencerState),
 }
 
+/// Advisory result for a single step in a pinned ordinary merge sequence.
+/// A prediction is never proof that a source can be integrated or removed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergePrediction {
+    AlreadyIncluded,
+    FastForward,
+    MergeCommit,
+    Conflict(Vec<PathBuf>),
+    Unknown(String),
+    NotRun,
+}
+
 /// Read-only preview of integrating `source` into/onto `target`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IntegrationPreview {
@@ -164,7 +176,7 @@ pub struct FinishSnapshot {
     pub unstaged_count: usize,
     pub untracked_count: usize,
     pub untracked_paths: Vec<PathBuf>,
-    /// Captured at sequencer stops for external repair, using the same bounded
+    /// Captured at conflict stops for external repair, using the same bounded
     /// file-tree digest as ignored entries. Other previews do not read these files.
     pub untracked_fingerprint: Option<IgnoredFilesFingerprint>,
     pub ignored_count: usize,
@@ -307,6 +319,15 @@ pub trait AgentDispatcher: Send + Sync {
         workspace: &Path,
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentSession>>;
+
+    /// A point-in-time observation for display only. Never authorizes cleanup.
+    fn sessions_for_overview(
+        &self,
+        workspace: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<AgentSession>> {
+        self.sessions_for_cleanup(workspace, cancellation)
+    }
 
     /// Directory removal requires a complete inventory, including sessions without usable IDs.
     fn sessions_for_cleanup(

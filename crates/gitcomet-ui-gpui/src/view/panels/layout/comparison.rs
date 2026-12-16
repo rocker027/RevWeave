@@ -960,6 +960,7 @@ impl DetailsPaneView {
                                     .child(range_filters)
                             })
                             .children(self.review_bar(cx))
+                            .children(self.review_notes_button(cx))
                             .child(
                                 self.review_file_container(
                                     crate::view::rows::FileListId::RangeFiles,

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 pub(super) const MAIN_WT: &str = "/tmp/ws-finish/main";
 pub(super) const FEAT_A_WT: &str = "/tmp/ws-finish/wt-a";
-const FEAT_B_WT: &str = "/tmp/ws-finish/wt-b";
+pub(super) const FEAT_B_WT: &str = "/tmp/ws-finish/wt-b";
 
 fn wt(path: &str, branch: Option<&str>) -> Worktree {
     Worktree {
@@ -90,7 +90,7 @@ pub(super) fn open_popover(
     redraw(cx);
 }
 
-fn click_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+pub(super) fn click_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     let center = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_mouse_move(center, None, gpui::Modifiers::default());
     cx.simulate_click(center, gpui::Modifiers::default());
@@ -147,6 +147,7 @@ pub(super) fn sample_run(
             conflict_stop: None,
             user_reviewed_resolution: false,
             dispatched_agent: false,
+            agent_review: None,
             agent_receipt_unknown: false,
             pending_retry_operation_id: None,
             conflict_baseline_entries: None,
@@ -324,11 +325,7 @@ fn t_u1_u2_u3_setup_defaults_unchecked_and_renders_mode_and_summary(cx: &mut gpu
         );
     });
 
-    assert!(
-        cx.debug_bounds("worktree_finish_sources_list").is_none(),
-        "one source opens the compact preview"
-    );
-    click_control(cx, "worktree_finish_batch_mode");
+    // The plan list shows from the start, also for a single source.
     let source_list = cx
         .debug_bounds("worktree_finish_sources_list")
         .expect("source list");
@@ -1385,12 +1382,13 @@ fn finish_sources_follow_selection_and_append_in_click_order(cx: &mut gpui::Test
         })
     };
     assert!(cx.debug_bounds("worktree_finish_src_remove_1").is_none());
-    assert!(cx.debug_bounds("worktree_finish_batch_mode").is_none());
-    click_control(cx, "worktree_finish_src_select_2");
+    // Choosing Finish in a row's menu adds it to the end of the plan.
+    click_control(cx, "worktree_finish_src_verb_2");
+    click_control(cx, "worktree_finish_verb_finish");
     assert!(cx.debug_bounds("worktree_finish_src_squash_2").is_some());
-    assert!(cx.debug_bounds("worktree_finish_src_up_2").is_none());
     click_control(cx, "worktree_finish_src_remove_2");
-    click_control(cx, "worktree_finish_src_select_1");
+    click_control(cx, "worktree_finish_src_verb_1");
+    click_control(cx, "worktree_finish_verb_finish");
     assert_eq!(selection(cx), ["feat/b", "feat/a"]);
     cx.update(|window, app| {
         let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
@@ -1452,42 +1450,47 @@ fn finish_layout_keeps_preview_and_confirmation_visible(cx: &mut gpui::TestAppCo
         let workspace = bounds("worktree_finish_workspace");
         let detail = bounds("worktree_finish_source_detail");
         let confirm = bounds("worktree_finish_confirm_go");
-        let add = bounds("worktree_finish_batch_mode");
         let direction = bounds("worktree_finish_direction");
         let cancel = bounds("worktree_finish_setup_cancel");
         let target = bounds("worktree_finish_target_picker");
-        assert!(target.right() <= workspace.right() && target.bottom() <= detail.top());
+        let list = bounds("worktree_finish_sources_list");
+        // The target is the plan list's anchor row.
+        assert!(target.left() >= list.left() && target.right() <= list.right());
         assert!(cancel.right() <= confirm.left() && cancel.left() >= workspace.left());
-        assert!(
-            direction.right() <= add.left()
-                && direction.top() < add.bottom()
-                && add.top() < direction.bottom()
-        );
+        assert!(direction.left() >= workspace.left() && direction.right() <= workspace.right());
         assert!(detail.size.height >= px(150.), "{detail:?}");
         assert!(detail.bottom() <= confirm.top() && confirm.bottom() <= workspace.bottom());
         assert!(confirm.right() <= workspace.right());
     }
-    click_control(cx, "worktree_finish_batch_mode");
-    assert!(cx.debug_bounds("worktree_finish_batch_mode").is_none());
+    click_control(cx, "worktree_finish_src_inspect_2");
     click_control(cx, "worktree_finish_add_source_2");
     cx.simulate_resize(gpui::size(px(820.), px(620.)));
     redraw(cx);
     let list = cx.debug_bounds("worktree_finish_sources_list").unwrap();
     let detail = cx.debug_bounds("worktree_finish_source_detail").unwrap();
     assert!(list.right() <= detail.left() && list.size.height >= px(150.));
+    // Order and the folder option sit on the plan row; the detail column
+    // keeps the focused source's own options.
     for id in [
         "worktree_finish_src_up_2",
         "worktree_finish_src_down_2",
-        "worktree_finish_src_remove_2",
+        "worktree_finish_src_folder_2",
     ] {
         let button = cx.debug_bounds(id).expect(id);
         assert!(
-            button.left() >= detail.left()
-                && button.right() <= detail.right()
-                && button.bottom() <= detail.bottom(),
-            "{id} outside {detail:?}: {button:?}"
+            button.left() >= list.left() && button.right() <= list.right(),
+            "{id} outside {list:?}: {button:?}"
         );
     }
+    let remove = cx
+        .debug_bounds("worktree_finish_src_remove_2")
+        .expect("remove option");
+    assert!(
+        remove.left() >= detail.left()
+            && remove.right() <= detail.right()
+            && remove.bottom() <= detail.bottom(),
+        "remove option outside {detail:?}: {remove:?}"
+    );
     assert!(
         cx.debug_bounds("worktree_finish_src_inspect_2")
             .unwrap()
@@ -1497,9 +1500,7 @@ fn finish_layout_keeps_preview_and_confirmation_visible(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
-fn compact_finish_uses_primary_target_and_preserves_options_in_batch(
-    cx: &mut gpui::TestAppContext,
-) {
+fn finish_uses_primary_target_and_keeps_options_when_adding_sources(cx: &mut gpui::TestAppContext) {
     let repo_id = RepoId(1);
     let mut repo = repo_with_worktrees(repo_id);
     repo.head_branch = Loadable::Ready("feat/b".into());
@@ -1516,13 +1517,10 @@ fn compact_finish_uses_primary_target_and_preserves_options_in_batch(
             },
         ),
     );
-    assert!(cx.debug_bounds("worktree_finish_sources_list").is_none());
+    assert!(cx.debug_bounds("worktree_finish_sources_list").is_some());
     click_control(cx, "worktree_finish_src_squash_1");
     click_control(cx, "worktree_finish_src_remove_1");
-    click_control(cx, "worktree_finish_batch_mode");
-    click_control(cx, "worktree_finish_single_mode");
-    assert!(cx.debug_bounds("worktree_finish_sources_list").is_none());
-    click_control(cx, "worktree_finish_batch_mode");
+    click_control(cx, "worktree_finish_src_inspect_2");
     click_control(cx, "worktree_finish_add_source_2");
     cx.update(|_, app| {
         let editor = view.read(app).main_pane.read(app).worktree_finish.read(app);
@@ -1609,7 +1607,7 @@ fn batch_finish_preserves_preselected_execution_order(cx: &mut gpui::TestAppCont
 fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpui::TestAppContext) {
     let repo_id = RepoId(1);
     let state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
-    let (view, cx) = open_view(cx, state);
+    let (view, cx) = open_view(cx, state.clone());
     let setup = |preselected| {
         PopoverKind::worktree(
             repo_id,
@@ -1633,7 +1631,7 @@ fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpu
     second.locked_head = Some(CommitId("3".repeat(40).into()));
     run.sources.push(second);
     let show = |run: &WorktreeFinishRun, cx: &mut gpui::VisualTestContext| {
-        let mut state = app_state_with_repo(repo_with_worktrees(repo_id), repo_id);
+        let mut state = state.clone();
         Arc::make_mut(&mut state)
             .worktree_finish_runs
             .push(run.clone());
@@ -1668,23 +1666,21 @@ fn worktree_finish_shared_paths_compare_only_matching_merge_sources(cx: &mut gpu
     click_control(cx, "finish_shared_path_0");
     assert!(cx.debug_bounds("finish_shared_source_0").is_some());
     assert!(cx.debug_bounds("finish_shared_source_1").is_some());
-    click_control(cx, "finish_compare_0_1");
-    cx.update(|_, app| {
-        assert!(
-            view.read(app)
-                .main_pane
-                .read(app)
-                .worktree_finish
-                .read(app)
-                .route
-                .is_none()
-        )
-    });
-    open_popover(&view, cx, setup(vec![]));
+    click_control(cx, "finish_shared_side_0_1");
+    assert!(cx.debug_bounds("finish_compare_1_0").is_some());
+    assert!(cx.debug_bounds("finish_compare_0_1").is_none());
+    // The synthetic view has no registered repository to verify. Full
+    // navigation and return are exercised against real worktrees in batch.rs.
+    click_control(cx, "finish_compare_1_0");
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds("finish_shared_stale").is_some());
+    click_control(cx, "finish_shared_back");
     cx.update(|_, app| {
         let finish = view.read(app).main_pane.read(app).worktree_finish.read(app);
+        assert!(finish.route.is_some());
         let draft = finish.worktree_finish_setup.as_ref().unwrap();
         assert_eq!(draft.selected_requests().len(), 2);
-        assert!(!draft.matches_run(&run));
+        assert!(draft.matches_run(&run));
     });
 }

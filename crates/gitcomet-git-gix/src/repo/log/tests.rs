@@ -2540,3 +2540,56 @@ fn branch_lifecycle_distinguishes_missing_tracking_ref_from_unconfigured_and_cha
         "moved branch must not inherit fresh activity"
     );
 }
+
+#[test]
+fn agent_checkpoints_only_tag_identical_single_parent_snapshots() {
+    use gitcomet_core::services::{CancellationToken, GitRepository};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    init_test_repo(path);
+    let record = |name: &str| {
+        git_success(
+            path,
+            &["update-ref", &format!("refs/claude/{name}"), "HEAD"],
+        )
+    };
+    git_success(path, &["commit", "--allow-empty", "-m", "root"]);
+    record("root");
+    git_success(path, &["branch", "side"]);
+    git_success(path, &["commit", "--allow-empty", "-m", "no change"]);
+    record("copy");
+    record("alias");
+    git_success(path, &["checkout", "side"]);
+    git_success(path, &["commit", "--allow-empty", "-m", "other"]);
+    git_success(path, &["checkout", "-"]);
+    git_success(path, &["merge", "--no-ff", "-m", "join", "side"]);
+    record("merge");
+    write_file(path, "file", "different");
+    git_success(path, &["add", "file"]);
+    git_success(path, &["commit", "-m", "new tree"]);
+    record("changed");
+    git_success(
+        path,
+        &["replace", "refs/claude/changed", "refs/claude/root"],
+    );
+    let refs = git_stdout(path, &["show-ref"]);
+    let entries = open_repo(path)
+        .agent_checkpoints(500, &CancellationToken::new())
+        .unwrap();
+    let entry = |name: &str| {
+        entries
+            .iter()
+            .find(|e| e.reference == format!("refs/claude/{name}"))
+            .unwrap()
+    };
+    assert!(entry("root").tree.is_some());
+    assert_eq!(entry("copy").tree, entry("root").tree);
+    assert_eq!(entry("copy").tree, entry("merge").tree);
+    assert_eq!(entry("copy").commit, entry("alias").commit);
+    assert_ne!(entry("copy").tree, entry("changed").tree);
+    for name in ["root", "merge", "changed"] {
+        assert!(!entry(name).unchanged_parent);
+    }
+    assert!(entry("alias").unchanged_parent && entry("copy").unchanged_parent);
+    assert_eq!(refs, git_stdout(path, &["show-ref"]));
+}

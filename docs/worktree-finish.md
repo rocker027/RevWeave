@@ -4,13 +4,15 @@ Worktree Finish lets you integrate one or more feature/issue worktrees into a si
 
 ## Entry points
 
-- **Worktrees tab**: click **Finish…** (`收尾…`) on a feature worktree's row. RevWeave selects that source and uses the primary worktree's current local branch as the default target. During an active run, **View finish queue** (`查看收尾佇列`) reopens the queue from another checkout of the same repository in the same window.
+- **Worktrees tab**: click **Finish…** (`收尾…`) on a feature worktree's row. RevWeave adds that source to the finish plan. The default target is the primary worktree's current local branch, unless a kept plan already names one. A banner above the list shows a running finish with its progress, and **View queue** (`查看佇列`) reopens it from another checkout of the same repository in the same window. When a plan is kept for the repository, the banner shows its size, and **Resume** (`繼續`) opens it.
 - **Worktree row context menu**: **Finish into…** (`收尾到…`) pre-selects that worktree.
 - **Worktrees section menu**: **Finish worktrees…** (`收尾工作樹…`) opens the workspace with all worktrees listed.
 - **Command palette**: `Finish Worktrees…` (`finish-worktrees` / `收尾工作樹…`).
 - **Sidebar branch drag-and-drop**: dropping a local branch checked out in another worktree onto another local branch offers cross-worktree **Finish … into …** and **Rebase … onto …** entries.
 
-The toolbar opens the source list without checking any worktrees. Opening Finish while a run is active takes you back to its queue. An explicitly chosen target takes precedence. Otherwise the initial target is the primary checkout's branch. If the primary checkout is bare, detached or itself selected as a source, choose a local target in the header. Changing the target refreshes the preview and unchecks that branch if it was a source.
+The toolbar resumes the repository's plan or opens an empty one. Opening Finish while a run is active takes you back to its queue. An entry with an explicit target or mode, such as a branch drop, adds its source to the existing plan and applies that choice to the **whole batch**. Review all sources before confirming. A new plan defaults to the primary checkout's branch. If the primary checkout is bare, detached or itself selected as a source, choose a local target in the header. Changing the target refreshes the preview and takes that branch out of the plan if it was a source.
+
+While the plan or the queue is open, the **Worktrees** tab stays selected and shows the plan's size or the queue's progress, for example `Worktrees · Plan 3` or `Worktrees · 2/5`. The plan is kept when you choose another tab or switch to another checkout of the same repository. The next Finish in any checkout of that repository resumes it with its target, mode, order and options. With no menu or inspection open, `Esc` or Back returns to the worktree list and keeps the plan. **Cancel** discards it. Closing the queue returns to the list without stopping the run.
 
 ## Reviewing worktrees
 
@@ -18,14 +20,24 @@ Search by branch or folder and filter the list by changes, commits behind the pr
 
 Select a recent commit or an incoming commit in the sync preview to open it in the graph. The checkout stays active and the sync preview closes without running Git writes. Press `.` in the graph to return to this checkout’s HEAD. Wider message headers also offer **HEAD** and **Go to…** for navigating by branch, tag or commit.
 
-With focus in the worktree list, type `/` to search. Use `↓` from the search field to focus the first available result. Use `↑`, `↓`, `Home` and `End` to navigate visible checkouts, then `Enter` to switch. In batch setup and the queue, the same navigation keys change the item being inspected. In batch setup, `Option+↑/↓` on macOS or `Alt+↑/↓` elsewhere changes the order of selected sources.
+With focus in the worktree list, type `/` to search. Use `↓` from the search field to focus the first available result. Use `↑`, `↓`, `Home` and `End` to navigate visible checkouts, then `Enter` to switch. In the finish plan and the queue, the same navigation keys change the item being inspected. In the plan, `Option+↑/↓` on macOS or `Alt+↑/↓` elsewhere changes the order of planned sources.
 
-1. Choose **Finish…** on a worktree to preview it directly. Use **+ Add sources** to expand the list, or start with several checked rows on the Worktrees page.
-2. Click a branch name to inspect it. Check the box or press **Space** with the list focused to include or exclude it. New sources go to the end of the batch. With one source checked, **Hide list** returns to the compact preview without changing its options.
-3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Use **Move up** or **Move down** in the selected source's details to adjust execution order. Each merge preview compares against the initial target. Earlier merges may affect later fast-forwards or conflicts.
+1. Choose **Finish…** on a worktree to open the finish plan with that source. The plan lists the target first. The sources follow in execution order, then the other worktrees, then those that cannot be finished, each with its reason.
+2. Each row's action menu sets **Finish**, **Squash** or **Skip**. With the list focused, **Space** adds or skips the focused row and **S** toggles squash. New sources go to the end of the plan. Click a branch name to inspect it. **Open worktree** in its details returns to the worktree list and requests that checkout. Use **Resume** to review a fresh preview there. Opening a linked checkout does not uncheck **Remove folder**.
+3. Review **Merge** or **Rebase** and the target branch. The preview shows up to three commit subjects. Expand the counts to inspect more commits and changed paths. Drag a row by ⠿, or use **Move up** and **Move down** on the row, to adjust execution order. **Remove folder** on a planned row removes that folder after the whole finish, once its checks pass. Each source row compares against the initial target. Use **Simulate merge order** to see how earlier merges affect the next steps.
 4. Check the folder paths and confirm the operation. A single source opens directly in the result pane. In a batch, **Return to paused item** takes you back to the step that needs attention after inspecting another source.
 
-When several sources in a **Merge** preview change the same path, expand **Paths changed by multiple sources**. Choose a path to see the source branches and compare their previewed commits directly. The comparison covers the two tips. Identical paths can still merge cleanly. Reopen Finish from the toolbar to return to the setup and refresh the preview before confirming.
+When several sources in a **Merge** preview change the same path, expand
+**Paths changed by multiple sources**. Choose a path, then pick a **Left**
+and **Right** source. Selecting the opposite side swaps them. This leaves the
+merge order unchanged.
+
+**Compare file** reads that literal path at both pinned commits. It shows
+UTF-8 text files up to 2 MiB per side and reports identical or missing
+files separately. **Full comparison** opens the usual comparison of both
+tips. **Back to Finish** returns to the original order and refreshes the
+preview after a full comparison. If a checkout or target has moved, refresh
+the preview first. Sharing a path alone does not predict a conflict.
 
 ## Previewing a sync
 
@@ -40,11 +52,19 @@ Use `←` and `→` in the strategy picker to choose among the available strateg
 | **Merge** | Runs `git merge --ff --no-edit -m <message> -- <locked-source-sha>` in the target host worktree (fast-forward, merge commit, or nothing new). | Runs `git merge --squash --no-commit -- <locked-source-sha>` in the target host worktree and commits one single-parent commit through RevWeave. Git does not consider the source branch merged. |
 | **Rebase** | Runs `git rebase --no-rebase-merges --no-update-refs --no-autosquash --no-autostash -- <locked-target-sha>` in each source worktree. Rewrites source history; the target branch **does not move** and is not merged into yet. | Rebases onto `<locked-target-sha>` first to flatten history, then compresses `<locked-target-sha>..HEAD` into a single commit on top of target via `squash_commits_with_output`. Target branch still does not move. |
 
-Both per-source checkboxes (**Squash** and **Remove folder after finish**) default to unchecked.
+Both per-source options (**Squash** and **Remove folder after finish**) start unchecked.
 
 Before confirming, the summary shows the source order, which branches will change, and the full path of each folder selected for removal. If the preview is blocked, fix the reported issue and click **Refresh preview**.
 
 For a merge, the preview identifies ignored files in the target checkout that incoming changes would overwrite. RevWeave checks again before merging. Move the reported local file aside before retrying.
+
+### Simulate merge order
+
+Select **Merge** and two or more sources with **Squash** off. When the individual previews are ready, choose **Simulate merge order** in the details pane. The list starts at the displayed target commit and shows each source in order. A fast-forward advances the projected tip. A clean non-fast-forward merge creates a temporary commit with both parents. An already included source leaves the projected tip unchanged.
+
+At the first predicted conflict, review the listed paths. A conflict or an unknown result stops the simulation, and later steps are marked **Not simulated**. Use **Move up** or **Move down** and run the simulation again to compare another order. You can cancel a running simulation. If a branch or worktree has changed, refresh the preview first.
+
+This is an estimate using local commits and the projected target's committed attributes. Git runs in a private temporary repository and discards the synthesized objects. It does not include uncommitted edits or machine-specific attribute overrides. Configured custom merge drivers make the preview unavailable. The result never authorizes an operation. Confirmation, per-step checks and cleanup checks still run independently.
 
 ## Target host & temporary worktrees
 
@@ -68,6 +88,12 @@ For a merge, the preview identifies ignored files in the target checkout that in
   - Source or target HEAD moved → **Refresh preview** re-runs preview and requires a fresh confirmation with the new fingerprint before any write executes.
   - Unexpected HEAD, branch switch (even at the same SHA), or dirty state → **Paused** with cleanup cancelled for that source.
 
+### Inspect changes after agent assistance
+
+After a delegated conflict, **Recheck Git** compares the current checkout with the first request at this stop. The same report is available for ordinary cherry-pick, revert and rebase requests. It separates the original conflict paths, remaining markers or unmerged entries, staged edits and other paths that changed. An edit may have come from any application or person with access to the checkout.
+
+Choose a file's **Staged**, **Working tree** or **Conflict** action to inspect its current state. A path that returned to a clean state may have no diff left. Changes inside ignored or untracked files may only be identifiable as a group. An incomplete snapshot or a different Git stop requires manual inspection. Rechecking never resends a request or advances the operation.
+
 ## Batch-end cleanup
 
 - Cleanup runs only at the end of the batch, only for verified completed items where **Remove folder** was checked, and **never** passes `--force` or deletes local branches.
@@ -86,12 +112,24 @@ For a merge, the preview identifies ignored files in the target checkout that in
 In the main **Worktrees** page, select **All repositories** to inspect this
 window's open repositories. A shared Git directory appears once, even when
 several of its checkouts are open. Search by branch or path and filter by
-local changes, commits behind the primary checkout, conflicts, or the last
-observed agent reports from active Finish queues in this window. A missing
-report gives no information about agents running elsewhere.
+local changes, commits behind the primary checkout, conflicts or agent activity.
 
-This is a point-in-time scan. Select **Refresh** to repeat it. A checkout
-with unknown status may still have changes. Selecting a row verifies its Git
+On opening this overview, RevWeave asks the local Orca CLI for sessions at
+each registered checkout, one checkout at a time. **Active Orca** includes
+working, waiting and blocked sessions. **Finish reports** shows the last report
+from active Finish queues in this window, separately from that lookup.
+**Unverified** includes pending, failed, unavailable, incomplete and expired
+lookups. A complete list with no active sessions means only that none were
+observed by Orca at that moment. **Recheck Orca** refreshes the observations
+without rescanning Git. Results expire after 60 seconds or on leaving the
+overview. Cleanup always runs its own checks.
+
+The overview checks up to two repositories at once. Each result appears as
+soon as it arrives. The progress list shows the most recent successful update
+in local time. Choose **Retry** on a failed repository or **Refresh** on a
+single repository to keep the other results. The toolbar **Refresh** starts a
+new scan of the window. Both preserve the search and filter. A checkout with
+unknown status may still have changes. Selecting a row verifies its Git
 registration again and opens the checkout, reusing an existing tab when possible.
 
 ### Retained targets

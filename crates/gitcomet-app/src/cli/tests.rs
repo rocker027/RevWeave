@@ -1332,6 +1332,60 @@ fn clap_parses_path_argument() {
 }
 
 #[test]
+fn directed_browser_accepts_a_range_and_rejects_ambiguous_input() {
+    let parse = |args: &[&str]| {
+        parse_mode_for_test(
+            std::iter::once("gitcomet")
+                .chain(args.iter().copied())
+                .map(OsString::from)
+                .collect(),
+            &TestEnv::new(),
+        )
+    };
+    for args in [
+        &[".", "--pending"][..],
+        &[".", "--compare", "..HEAD"],
+        &[".", "--compare", "a...b"],
+        &[".", "--compare", "a..b..c"],
+        &[".", "--compare", "HEAD.."],
+        &["--compare=-a..HEAD"],
+        &["--commit=--all"],
+        &["--commit", "HEAD~1"],
+        &["--commit", "abc:file"],
+        &["--commit", "main", "--worktrees"],
+        &["--worktrees", "setup"],
+        &["--compare", "a..b", "--commit", "a"],
+        &["--worktrees", "--compare", "a..b"],
+        &["https://example.invalid/team/repository", "--worktrees"],
+    ] {
+        assert!(parse(args).is_err(), "invalid browser input: {args:?}");
+    }
+    for (args, expected) in [
+        (
+            &[".", "--compare", "main..HEAD", "--pending"][..],
+            BrowserAction::Compare {
+                from: "main".into(),
+                to: "HEAD".into(),
+                pending: true,
+            },
+        ),
+        (
+            &["--commit", "a1234567"],
+            BrowserAction::Commit {
+                reference: "a1234567".into(),
+            },
+        ),
+        (&["--foreground", "--worktrees"], BrowserAction::Worktrees),
+    ] {
+        let AppMode::Navigate { path, action } = parse(args).expect("directed browser mode") else {
+            panic!("Expected navigation for {args:?}");
+        };
+        assert_eq!(path, Path::new("."));
+        assert_eq!(action, expected);
+    }
+}
+
+#[test]
 fn clap_parses_foreground_flag() {
     let parsed = parse_launch(
         vec!["gitcomet".into(), "--foreground".into()],

@@ -477,6 +477,12 @@ fn filter_chip(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = this.theme;
     let id = format!("branch_status_filter_{filter:?}");
+    let muted = count == 0 && !selected;
+    let foreground = if selected {
+        theme.colors.interaction.selected_foreground
+    } else {
+        theme.disabled_color_if(muted, theme.colors.foreground.secondary)
+    };
     let debug_id = id.clone();
     let count_bg = crate::theme::with_alpha(
         theme.colors.foreground.secondary,
@@ -495,9 +501,8 @@ fn filter_chip(
         .border_color(if selected {
             theme.colors.interaction.selected_indicator
         } else {
-            theme.colors.stroke.subtle
+            theme.disabled_color_if(muted, theme.colors.stroke.subtle)
         })
-        .when(count == 0 && !selected, |d| d.opacity(0.5))
         .control_interaction(
             controls::InteractionStyle::new(theme).resting_background(theme.colors.surface.panel),
             controls::InteractionState::default()
@@ -519,7 +524,7 @@ fn filter_chip(
                 div()
                     .size(px(6.0))
                     .rounded_full()
-                    .bg(rows::state_color(theme, state)),
+                    .bg(theme.disabled_color_if(muted, rows::state_color(theme, state))),
             )
         })
         .child(
@@ -530,24 +535,16 @@ fn filter_chip(
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if selected {
-                    theme.colors.interaction.selected_foreground
-                } else {
-                    theme.colors.foreground.secondary
-                })
+                .text_color(foreground)
                 .child(label),
         )
         .child(
             div()
                 .px_1p5()
                 .rounded_full()
-                .bg(count_bg)
+                .bg(theme.disabled_color_if(muted, count_bg))
                 .text_size(theme.ui_text(10.5))
-                .text_color(if selected {
-                    theme.colors.interaction.selected_foreground
-                } else {
-                    theme.colors.foreground.secondary
-                })
+                .text_color(foreground)
                 .child(count.to_string()),
         )
 }
@@ -688,7 +685,10 @@ fn unmerged_switch(
         .flex()
         .items_center()
         .gap_1p5()
-        .cursor_pointer()
+        .control_interaction(
+            controls::InteractionStyle::new(theme),
+            controls::InteractionState::default(),
+        )
         .text_size(theme.ui_text(12.0))
         .text_color(if on {
             theme.colors.status.warning.foreground
@@ -697,7 +697,7 @@ fn unmerged_switch(
         })
         .child(track)
         .child(language.text("Allow unmerged", "允許勾選未併入分支"))
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+        .on_activate(false, controls::ControlActivation::Action, cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             super::set_allow_unmerged(this, repo_id, !on);
             cx.notify();
         }))
@@ -770,23 +770,27 @@ fn clean_contained_button(
         .justify_center()
         .rounded(px(theme.radii.control))
         .border_1()
-        .border_color(theme.colors.status.danger.border)
-        .bg(theme.colors.status.danger.background)
+        .border_color(theme.disabled_color_if(disabled, theme.colors.status.danger.border))
+        .control_interaction(
+            controls::InteractionStyle::new(theme)
+                .resting_background(theme.colors.status.danger.background)
+                .dim_when_disabled(true),
+            controls::InteractionState::default().disabled(disabled),
+        )
         .text_size(theme.ui_text(12.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.colors.status.danger.foreground)
-        .when(disabled, |d| d.opacity(0.42))
-        .when(!disabled, |d| {
-            d.cursor_pointer().on_click(cx.listener(
-                move |this, _: &gpui::ClickEvent, _, cx| {
-                    if let Some(draft) = this.branch_status.as_mut() {
-                        draft.checked = deletable.iter().cloned().collect();
-                        draft.confirm_open = true;
-                    }
-                    cx.notify();
-                },
-            ))
-        })
+        .text_color(theme.disabled_color_if(disabled, theme.colors.status.danger.foreground))
+        .on_activate(
+            disabled,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                if let Some(draft) = this.branch_status.as_mut() {
+                    draft.checked = deletable.iter().cloned().collect();
+                    draft.confirm_open = true;
+                }
+                cx.notify();
+            }),
+        )
         .gitcomet_tooltip(
             theme,
             language

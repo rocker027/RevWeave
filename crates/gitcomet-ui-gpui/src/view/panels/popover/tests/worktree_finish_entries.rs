@@ -60,7 +60,10 @@ fn b2_command_palette_entry_opens_finish_setup_inside_root_view_update(
     cx.simulate_keystrokes("escape");
     redraw(cx);
     assert!(cx.debug_bounds("worktree_finish_workspace").is_none());
-    assert!(cx.debug_bounds("sidebar_pane").is_some());
+    assert!(
+        cx.debug_bounds("worktree_workspace_page").is_some(),
+        "leaving the plan lands on the worktree list"
+    );
 }
 
 #[gpui::test]

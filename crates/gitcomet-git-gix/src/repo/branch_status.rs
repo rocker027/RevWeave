@@ -168,8 +168,13 @@ impl GixRepo {
         base_tree: Option<&gitcomet_core::worktree_finish::TreeId>,
         cancellation: &CancellationToken,
     ) -> Result<bool> {
-        let (merged_tree, conflicts) = self.merge_tree_result(base.as_ref(), tip, cancellation)?;
-        Ok(conflicts.is_none() && base_tree == Some(&merged_tree))
+        match self.merge_tree_result(base, tip, cancellation) {
+            Ok((tree, conflicts)) => Ok(conflicts.is_none() && base_tree == Some(&tree)),
+            // A custom merge driver disables the optional squash hint. Keep
+            // the independent ancestry and tracking measurements available.
+            Err(error) if matches!(error.kind(), ErrorKind::Unsupported(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

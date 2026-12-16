@@ -1110,6 +1110,7 @@ pub struct GitCometView {
     pub(super) window_gates: Option<super::window_gates::WindowGates>,
     pub(super) window_gated: bool,
     pub(super) extension_window: Option<super::extension_host::ExtensionWindow>,
+    pub(super) diff_environment: super::hosted::environment::DiffPaneEnvironment,
     /// Scopes the active extension view, so the diff keys can find the
     /// hosted pane inside it (see `diff_shortcut_target`).
     pub(super) repository_view_focus: FocusHandle,
@@ -1139,12 +1140,16 @@ pub struct GitCometView {
     /// closes. Shared by the command palette and the Reveal Commit dialog.
     pub(super) pre_palette_focus: Option<FocusHandle>,
     pub(super) focused_diff_pane: Option<FocusedDiffPane>,
+    pub(super) repair_reports: FxHashMap<(RepoId, u64), super::repair_report::Panel>,
+    pub(super) review_preview: Option<super::incremental_review::Preview>,
+    pub(super) review_notes: super::incremental_review::Notebook,
     pub(super) focused_mergetool_bootstrap: Option<FocusedMergetoolBootstrap>,
     pub(super) submodule_diff_bootstrap: Option<SubmoduleDiffBootstrap>,
     pub(super) deferred_repo_bootstrap: Option<DeferredRepoBootstrap>,
     pub(super) startup_repo_runtime_adoption: Option<gitcomet_core::process::GitRuntimeState>,
     pub(super) pending_repo_open_reservations: FxHashMap<std::path::PathBuf, PendingRepoOpen>,
     pub(super) worktree_switch_task: Option<gpui::Task<()>>,
+    pub(super) browser_action: Option<super::browser_action::Pending>,
     pub(super) worktree_action: Option<Arc<super::worktree_actions::PendingAction>>,
     pub(super) pending_finish_file:
         Option<super::panes::worktree_finish::conflict_file::PendingFile>,

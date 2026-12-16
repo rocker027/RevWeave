@@ -162,6 +162,7 @@ pub(super) fn action(source: &str) -> Option<&'static str> {
         "Save the edited file" => "儲存編輯過的檔案",
         "Scroll terminal history" => "捲動終端機歷史",
         "Scroll the diff by one page" => "捲動差異一頁",
+        "Search code changes" => "搜尋程式碼變更",
         "Search the current diff" => "搜尋目前的差異",
         "Select all" => "全選",
         "Select all diff text" => "全選差異文字",
@@ -280,6 +281,9 @@ pub(super) fn note(source: &str) -> Option<&'static str> {
         }
         "Disabled/no-op without a terminal selection." => "未選取終端機內容時無法執行。",
         "Discards the edited message." => "捨棄已編輯的訊息。",
+        "Enter searches the exact text on changed lines or looks for a change in its occurrence count. Choose HEAD or all local branches and an optional repository-relative path. Click a result to open the commit." => {
+            "在搜尋列選「程式碼…」，按 Enter 比對變更行中的完整文字，或找出文字出現次數有變化的提交。可搜尋 HEAD 或所有本機分支，並指定儲存庫內的相對路徑。點選結果即可開啟提交。"
+        }
         "Escape restores terminal focus. Plain Ctrl-/ reaches the shell." => {
             "按 Escape 將焦點還給終端機。單獨按 Ctrl-/ 會交給 Shell。"
         }

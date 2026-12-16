@@ -112,9 +112,10 @@ fn worktree_workspace_two_columns_keep_list_actions_and_checkout_details_visible
             assert!(search.right() <= list.right() && search.bottom() <= list.top());
             assert!(sync.left() >= detail.left() && sync.top() >= detail.bottom());
             assert!(sync.bottom() <= px(height));
+            // Finish sources are chosen in the finish plan, not on this page.
+            assert!(!shows(cx, "worktree_workspace_select_1"));
             for name in [
                 "worktree_workspace_branch_1",
-                "worktree_workspace_select_1",
                 "worktree_workspace_finish_1",
                 "worktree_workspace_finish_3",
             ] {
@@ -163,10 +164,6 @@ fn worktree_workspace_resizing_keeps_filter_focus_selection_and_current_checkout
     let refs = git(&primary, &["show-ref", "--heads"]);
     let (view, cx) = mount_page(cx, &linked);
     resize(cx, 960., 1048.);
-    click(cx, "worktree_workspace_select_1");
-    let list = bounds(cx, "worktree_workspace_list");
-    let batch = bounds(cx, "worktree_workspace_batch_finish");
-    assert!(batch.top() >= list.bottom() && batch.right() <= list.right());
     click(cx, "worktree_workspace_filter_sync");
     pump_until(cx, "only worktrees behind the primary remain", |cx| {
         !shows(cx, "worktree_workspace_row_0")
@@ -200,7 +197,6 @@ fn worktree_workspace_resizing_keeps_filter_focus_selection_and_current_checkout
             "{width} at {percent}%"
         );
         assert_visible(cx, "worktree_workspace_detail_branch", detail);
-        assert!(shows(cx, "worktree_workspace_batch_finish"));
         assert!(!shows(cx, "worktree_workspace_row_14"));
         assert!(!shows(cx, "worktree_workspace_row_0"));
         cx.update(|window, app| {
@@ -216,7 +212,6 @@ fn worktree_workspace_resizing_keeps_filter_focus_selection_and_current_checkout
     pump_until(cx, "the filter still hides the primary worktree", |cx| {
         shows(cx, "worktree_workspace_row_14") && !shows(cx, "worktree_workspace_row_0")
     });
-    click(cx, "worktree_workspace_clear_selection");
     assert!(!shows(cx, "worktree_workspace_batch_finish"));
     click(cx, "worktree_sync_open");
     wait_for_sync_control("worktree_sync_direction", cx, &view);
@@ -237,12 +232,7 @@ fn worktree_workspace_finish_button_stays_put_while_status_arrives(cx: &mut gpui
     click(cx, "repository_view_worktrees");
     wait_for_sync_control("worktree_workspace_changes_1", cx, &view);
     let actions = |cx: &mut gpui::VisualTestContext| {
-        [
-            "worktree_workspace_menu_1",
-            "worktree_workspace_select_1",
-            "worktree_workspace_finish_1",
-        ]
-        .map(|name| bounds(cx, name))
+        ["worktree_workspace_menu_1", "worktree_workspace_finish_1"].map(|name| bounds(cx, name))
     };
     let ready = actions(cx);
     let list = bounds(cx, "worktree_workspace_list");

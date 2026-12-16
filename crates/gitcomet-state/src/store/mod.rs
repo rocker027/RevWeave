@@ -22,6 +22,7 @@ mod fetch_guard;
 pub mod finish_temporary;
 pub(crate) mod finish_windows;
 mod mutation_gate;
+pub mod orca_activity;
 pub mod orca_commit_message;
 pub mod orca_dispatcher;
 pub mod orca_merge_repair;

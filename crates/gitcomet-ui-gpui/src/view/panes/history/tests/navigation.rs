@@ -823,13 +823,14 @@ fn worktree_row_menus_use_live_paths(cx: &mut gpui::TestAppContext, indexed: boo
             });
         });
         crate::test_support::refresh_and_draw(cx);
-        if matches!(
+        let finish = matches!(
             &dialog,
             PopoverKind::Repo {
                 kind: RepoPopoverKind::Worktree(WorktreePopoverKind::FinishSetup { .. }),
                 ..
             }
-        ) {
+        );
+        if finish {
             assert_eq!(menu_kind(cx), None);
             assert!(cx.debug_bounds("worktree_finish_workspace").is_some());
         } else {
@@ -838,15 +839,32 @@ fn worktree_row_menus_use_live_paths(cx: &mut gpui::TestAppContext, indexed: boo
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(menu_kind(cx), None);
-        cx.update(|window, app| {
-            assert!(
-                fixture
-                    .history
-                    .read(app)
-                    .history_panel_focus_handle
-                    .is_focused(window)
-            )
-        });
+        if finish {
+            // Leaving the finish plan lands on the worktree list, which
+            // takes focus. The next menu opens from the graph again.
+            cx.update(|window, app| {
+                let root = fixture.root.read(app);
+                assert!(root.worktree_page_selected());
+                assert!(root.sidebar_pane.read(app).sidebar_focus.is_focused(window));
+                let focus = fixture.history.read(app).history_panel_focus_handle.clone();
+                fixture.root.update(app, |root, cx| {
+                    assert!(root.leave_worktree_page(window, cx));
+                });
+                window.focus(&focus, app);
+            });
+            cx.run_until_parked();
+        } else {
+            // Other dialogs hand focus back to the graph row's panel.
+            cx.update(|window, app| {
+                assert!(
+                    fixture
+                        .history
+                        .read(app)
+                        .history_panel_focus_handle
+                        .is_focused(window)
+                )
+            });
+        }
         cx.simulate_keystrokes("shift-f10");
         cx.run_until_parked();
         crate::test_support::refresh_and_draw(cx);

@@ -760,21 +760,27 @@ impl GitCometView {
             preferences: super::hosted::environment::DiffPreferences::Window(ui_model.downgrade()),
             window: window.window_handle(),
         };
-        let extension_window = super::extension_host::ExtensionWindow::new(
-            window,
-            &store,
-            Arc::clone(&initial_state),
-            initial_theme,
-            diff_environment.clone(),
-            if view_mode == GitCometViewMode::FocusedMergetool {
-                gitcomet_core::identity::WindowKind::FocusedMergetool
-            } else if view_mode == GitCometViewMode::FocusedDiff {
-                gitcomet_core::identity::WindowKind::FocusedDiff
-            } else {
-                gitcomet_core::identity::WindowKind::Main
-            },
-            cx,
-        );
+        let extension_window = super::extension_host::registry(cx)
+            .or_else(|| (view_mode == GitCometViewMode::FocusedDiff).then(Default::default))
+            .map(|registry| {
+                super::extension_host::ExtensionWindow::new(
+                    registry,
+                    &store,
+                    Arc::clone(&initial_state),
+                    initial_theme,
+                    diff_environment.clone(),
+                    match view_mode {
+                        GitCometViewMode::FocusedMergetool => {
+                            gitcomet_core::identity::WindowKind::FocusedMergetool
+                        }
+                        GitCometViewMode::FocusedDiff => {
+                            gitcomet_core::identity::WindowKind::FocusedDiff
+                        }
+                        GitCometViewMode::Normal => gitcomet_core::identity::WindowKind::Main,
+                    },
+                    cx,
+                )
+            });
         let focused_diff_pane = focused_diff.and_then(|config| {
             let host = extension_window.as_ref()?.host();
             let path = config
@@ -932,14 +938,30 @@ impl GitCometView {
                 cx,
             )
         });
-        cx.subscribe(
-            &main_pane.read(cx).worktree_finish.clone(),
-            |this, _, _: &panes::worktree_finish::VisibilityChanged, cx| {
+        let worktree_finish = main_pane.read(cx).worktree_finish.clone();
+        cx.subscribe_in(
+            &worktree_finish,
+            window,
+            |this, finish, _: &panes::worktree_finish::VisibilityChanged, window, cx| {
                 this.pending_finish_file = None;
+                // Leaving the plan or the queue lands on the worktree list.
+                let back = finish.update(cx, |finish, _| {
+                    std::mem::take(&mut finish.return_to_worktrees)
+                });
+                if back {
+                    this.open_worktree_page(window, cx);
+                }
                 this.sync_extension_navigation(cx);
                 cx.notify();
             },
         )
+        .detach();
+        // The Worktrees tab names the plan's size and the queue's progress.
+        cx.observe(&worktree_finish, |this, finish, cx| {
+            if finish.read(cx).shows_plan_or_queue() {
+                this.sync_extension_navigation(cx);
+            }
+        })
         .detach();
         cx.subscribe(
             &main_pane.read(cx).worktree_finish.clone(),
@@ -1299,6 +1321,7 @@ impl GitCometView {
             state: Arc::clone(&initial_state),
             window_handle: window.window_handle(),
             worktree_switch_task: None,
+            browser_action: None,
             worktree_action: None,
             worktree_sync_handoff: None,
             pending_finish_file: None,
@@ -1342,6 +1365,7 @@ impl GitCometView {
             window_gates: super::window_gates::WindowGates::new(cx),
             window_gated: false,
             extension_window,
+            diff_environment,
             repository_view_focus: cx.focus_handle(),
             canvas_overlay_focus: cx.focus_handle(),
             repository_views: Self::repository_view_router(cx),
@@ -1359,6 +1383,9 @@ impl GitCometView {
             reveal_commit_open: false,
             pre_palette_focus: None,
             focused_diff_pane,
+            repair_reports: Default::default(),
+            review_preview: None,
+            review_notes: Default::default(),
             focused_mergetool_bootstrap,
             submodule_diff_bootstrap: None,
             deferred_repo_bootstrap,
@@ -2582,6 +2609,8 @@ impl GitCometView {
             return None;
         }
         let scope = match self.main_slot() {
+            MainSlot::History if self.review_notes.is_open() => return None,
+            MainSlot::History if self.review_snapshot_visible() => &self.repository_view_focus,
             MainSlot::Document | MainSlot::History => return Some(self.diff_renderer.clone()),
             MainSlot::Worktrees => return None,
             MainSlot::Overlay(_) => &self.canvas_overlay_focus,
@@ -2822,7 +2851,7 @@ impl GitCometView {
                     .read(cx)
                     .worktree_finish
                     .clone()
-                    .update(cx, |view, cx| view.close(cx));
+                    .update(cx, |view, cx| view.back(cx));
             }
             return;
         }

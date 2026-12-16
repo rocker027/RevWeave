@@ -259,3 +259,88 @@ fn files_operation_state_does_not_dwim_root_refs_to_branches() {
         }
     }
 }
+
+#[test]
+fn conflict_stop_requires_a_direct_operation_head_in_the_active_store() {
+    use gitcomet_core::services::CancellationToken;
+    use gitcomet_core::worktree_finish::{ConflictOperation, FinishConflictStop};
+
+    for storage in ["files", "reftable"] {
+        if storage == "reftable" && !formats::reftable_available() {
+            continue;
+        }
+        for hash in ["sha1", "sha256"] {
+            let dir = fixture(hash, storage);
+            let path = dir.path();
+            let source = CommitId(commit_file(path).into());
+            git(path, &["commit", "--allow-empty", "-m", "target"]);
+            let head = CommitId(git(path, &["rev-parse", "HEAD"]).into());
+            let repo = GixBackend.open(path).unwrap();
+            let stop = || {
+                repo.finish_snapshot(&CancellationToken::new())
+                    .unwrap()
+                    .conflict_stop
+            };
+
+            for (name, operation) in [
+                (
+                    "CHERRY_PICK_HEAD",
+                    ConflictOperation::CherryPick {
+                        source: source.clone(),
+                    },
+                ),
+                (
+                    "REVERT_HEAD",
+                    ConflictOperation::Revert {
+                        source: source.clone(),
+                    },
+                ),
+            ] {
+                git(path, &["update-ref", name, source.as_ref()]);
+                assert_eq!(
+                    stop(),
+                    Some(FinishConflictStop {
+                        head: head.clone(),
+                        operation
+                    }),
+                    "{storage} {hash} {name}"
+                );
+                git(path, &["update-ref", "-d", name]);
+                git(path, &["symbolic-ref", name, "refs/heads/main"]);
+                assert!(stop().is_none(), "must not follow symbolic {name}");
+                git(path, &["symbolic-ref", "--delete", name]);
+            }
+
+            // MERGE_HEAD remains file-backed with either reference format.
+            let merge = path.join(".git/MERGE_HEAD");
+            fs::write(&merge, format!("{source}\n")).unwrap();
+            assert_eq!(
+                stop(),
+                Some(FinishConflictStop {
+                    head: head.clone(),
+                    operation: ConflictOperation::Merge {
+                        source: source.clone()
+                    }
+                })
+            );
+            for invalid in [
+                format!("{source}\n{head}\n"),
+                "not-an-oid\n".to_owned(),
+                "a".repeat(if hash == "sha1" { 64 } else { 40 }),
+                "0".repeat(source.as_ref().len()),
+                " ".repeat(129),
+            ] {
+                fs::write(&merge, invalid).unwrap();
+                assert!(stop().is_none(), "ambiguous or invalid merge source");
+            }
+            #[cfg(unix)]
+            {
+                let outside = path.join(".git/another-head");
+                fs::write(&outside, format!("{source}\n")).unwrap();
+                fs::remove_file(&merge).unwrap();
+                std::os::unix::fs::symlink(&outside, &merge).unwrap();
+                assert!(stop().is_none(), "must not follow filesystem symlinks");
+            }
+        }
+    }
+}

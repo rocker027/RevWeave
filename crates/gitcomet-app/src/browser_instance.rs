@@ -1,3 +1,4 @@
+use gitcomet_state::browser_action::BrowserAction;
 use gitcomet_ui_gpui::{BrowserOpenRequest, BrowserOpenTarget};
 use gitcomet_ui_gpui::{BrowserRequestReceiver, BrowserRequestSender, browser_request_channel};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,18 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const PROTOCOL_VERSION: u32 = 1;
+// Keep descriptors and plain opens compatible. A v1 receiver must reject
+// navigation instead of accepting the path and silently dropping the action.
+const NAVIGATION_VERSION: u32 = 2;
+
+fn request_version(action: &Option<BrowserAction>) -> u32 {
+    if action.is_some() {
+        NAVIGATION_VERSION
+    } else {
+        PROTOCOL_VERSION
+    }
+}
+
 const PORT_BASE: u16 = 42_000;
 const PORT_SPAN: u16 = 20_000;
 const PORT_CANDIDATES: u16 = 16;
@@ -135,6 +148,8 @@ struct WireRequest {
     product: String,
     path: Option<WirePath>,
     target: WireTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<BrowserAction>,
 }
 
 pub(crate) enum StartResult {
@@ -470,7 +485,7 @@ fn enqueue_request(
 
     let request: WireRequest = serde_json::from_str(&line)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    if request.version != PROTOCOL_VERSION
+    if request.version != request_version(&request.action)
         || descriptor.version != PROTOCOL_VERSION
         || request.token != descriptor.token
         || request.product != descriptor.product
@@ -489,10 +504,25 @@ fn enqueue_request(
         })?),
         None => None,
     };
+    if let Some(action) = &request.action {
+        let path = path
+            .as_deref()
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "navigation requires an absolute repository path",
+                )
+            })?;
+        action
+            .validate(path)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    }
     if requests
         .try_send(BrowserOpenRequest {
             path,
             target: request.target.into(),
+            action: request.action,
         })
         .is_err()
     {
@@ -540,11 +570,12 @@ fn send_request(
     request: &BrowserOpenRequest,
 ) -> io::Result<bool> {
     let wire = WireRequest {
-        version: PROTOCOL_VERSION,
+        version: request_version(&request.action),
         token: descriptor.token.clone(),
         product: descriptor.product.clone(),
         path: request.path.as_deref().map(WirePath::from_path),
         target: request.target.into(),
+        action: request.action.clone(),
     };
     let mut line = serde_json::to_vec(&wire)?;
     line.push(b'\n');
@@ -574,6 +605,11 @@ fn send_request(
     }
     if response == OK_REPLY {
         Ok(true)
+    } else if response == REJECTED_REPLY && request.action.is_some() {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The running browser rejected navigation. Check the arguments or restart with a compatible version.",
+        ))
     } else if OK_REPLY.starts_with(&response) {
         // Silence or a cut-off "ok": the request may have been queued.
         Err(io::Error::new(
@@ -1029,6 +1065,7 @@ mod tests {
 
     fn request(path: PathBuf, target: BrowserOpenTarget) -> BrowserOpenRequest {
         BrowserOpenRequest {
+            action: None,
             path: Some(path),
             target,
         }
@@ -1043,6 +1080,111 @@ mod tests {
             accept_error_is_retryable(&io::Error::from(io::ErrorKind::ConnectionAborted)),
             "an aborted connection is local to one accept attempt and must not kill the broker"
         );
+    }
+
+    #[test]
+    fn directed_browser_never_downgrades_a_broker_request_to_a_plain_open() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let descriptor = InstanceDescriptor {
+            version: PROTOCOL_VERSION,
+            port: address.port(),
+            token: "test-token".into(),
+            pid: std::process::id(),
+            product: this_product(),
+        };
+        let (tx, rx) = browser_request_channel();
+        let mut client = TcpStream::connect(address).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        writeln!(
+            client,
+            "{}",
+            serde_json::json!({
+                "version": 1, "token": descriptor.token, "product": descriptor.product,
+                "target": "existing_window", "path": null, "action": {"kind":"worktrees"}
+            })
+        )
+        .unwrap();
+        assert!(enqueue_request(&mut stream, &descriptor, &tx).is_err());
+        assert!(rx.try_recv().is_none());
+    }
+
+    #[test]
+    fn directed_browser_forwards_a_valid_action_and_rejects_unsafe_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = reserve_candidate_ports(dir.path()).0;
+        let mut open = request(dir.path().join("repo"), BrowserOpenTarget::NewWindow);
+        let StartResult::Primary(mut primary) =
+            start_after_reservation(&path, open.clone()).unwrap()
+        else {
+            panic!("expected primary");
+        };
+        let receiver = primary.take_requests().unwrap();
+        for action in [
+            BrowserAction::Compare {
+                from: "main".into(),
+                to: "HEAD".into(),
+                pending: true,
+            },
+            BrowserAction::Commit {
+                reference: "abc1234".into(),
+            },
+            BrowserAction::Worktrees,
+        ] {
+            open.action = Some(action);
+            assert!(forward_if_running_at(&path, || open.clone()).unwrap());
+            assert_eq!(receiver.try_recv(), Some(open.clone()));
+        }
+        open.action = Some(BrowserAction::Commit {
+            reference: "HEAD^{tree}".into(),
+        });
+        for (path_arg, action) in [
+            (open.path.clone(), open.action.clone()),
+            (None, Some(BrowserAction::Worktrees)),
+            (
+                Some(PathBuf::from("relative")),
+                Some(BrowserAction::Worktrees),
+            ),
+        ] {
+            open.path = path_arg;
+            open.action = action;
+            let error = forward_if_running_at(&path, || open.clone()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(receiver.try_recv().is_none());
+        }
+    }
+
+    #[test]
+    fn directed_browser_signals_unsupported_to_a_legacy_receiver() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let descriptor = InstanceDescriptor {
+            version: PROTOCOL_VERSION,
+            port: listener.local_addr().unwrap().port(),
+            token: "legacy".into(),
+            pid: std::process::id(),
+            product: this_product(),
+        };
+        let legacy = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).unwrap();
+            let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(wire["version"], PROTOCOL_VERSION);
+            stream.write_all(REJECTED_REPLY).unwrap();
+        });
+        let mut open = request(std::env::temp_dir(), BrowserOpenTarget::ExistingWindow);
+        open.action = Some(BrowserAction::Worktrees);
+        assert_eq!(
+            send_request(
+                connect_to_descriptor(&descriptor).unwrap(),
+                &descriptor,
+                &open
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Unsupported
+        );
+        legacy.join().unwrap();
     }
 
     #[test]
@@ -1186,6 +1328,7 @@ mod tests {
             ..ours.clone()
         };
         let request = BrowserOpenRequest {
+            action: None,
             path: None,
             target: BrowserOpenTarget::NewWindow,
         };
@@ -1221,6 +1364,7 @@ mod tests {
         let primary = match start_after_reservation(
             &descriptor_path,
             BrowserOpenRequest {
+                action: None,
                 path: None,
                 target: BrowserOpenTarget::ExistingWindow,
             },
@@ -1414,6 +1558,7 @@ mod tests {
             product: descriptor.product.clone(),
             path: None,
             target: WireTarget::NewWindow,
+            action: None,
         })
         .expect("serialize request");
         wire.push(b'\n');
@@ -1452,6 +1597,7 @@ mod tests {
         let primary = match start_after_reservation(
             &descriptor_path,
             BrowserOpenRequest {
+                action: None,
                 path: None,
                 target: BrowserOpenTarget::ExistingWindow,
             },

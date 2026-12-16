@@ -3,6 +3,7 @@ use super::*;
 use crate::localization::Language;
 use gitcomet_core::domain::AgentCheckpoint;
 use gitcomet_core::services::{CancellationToken, ComparisonOptions};
+use gitcomet_core::worktree_finish::TreeId;
 
 const LIMIT: usize = 500;
 
@@ -21,6 +22,12 @@ pub(super) struct Browser {
     selected: Option<usize>,
     anchor: Option<usize>,
     visible: Vec<usize>,
+    group: bool,
+    hide_unchanged: bool,
+    expanded: FxHashSet<TreeId>,
+    counts: FxHashMap<usize, usize>,
+    // Invalidate callbacks when the visible rows or the active actions change.
+    revision: Arc<()>,
     scroll: UniformListScrollHandle,
 }
 impl Default for Browser {
@@ -32,6 +39,11 @@ impl Default for Browser {
             selected: None,
             anchor: None,
             visible: Vec::new(),
+            group: false,
+            hide_unchanged: false,
+            expanded: FxHashSet::default(),
+            counts: FxHashMap::default(),
+            revision: Arc::new(()),
             scroll: UniformListScrollHandle::default(),
         }
     }
@@ -57,16 +69,46 @@ impl Browser {
         self.lifetime != lifetime
     }
     pub(super) fn filter(&mut self, query: &str) {
+        self.revision = Arc::new(());
         self.visible.clear();
+        self.counts.clear();
         if let Loadable::Ready(entries) = &self.entries {
-            self.visible
-                .extend(entries.iter().enumerate().filter_map(|(i, row)| {
-                    (query.is_empty()
+            let mut groups = Vec::<Vec<usize>>::new();
+            let mut by_tree = FxHashMap::default();
+            for (ix, row) in entries.iter().enumerate() {
+                if (self.hide_unchanged && row.unchanged_parent)
+                    || !(query.is_empty()
                         || row.reference.to_lowercase().contains(query)
                         || row.subject.to_lowercase().contains(query)
                         || row.commit.as_ref().contains(query))
-                    .then_some(i)
-                }));
+                {
+                    continue;
+                }
+                // Filter first so a match in a collapsed group becomes visible.
+                let group = if let Some(tree) = row.tree.as_ref().filter(|_| self.group) {
+                    *by_tree.entry(tree).or_insert(groups.len())
+                } else {
+                    groups.len()
+                };
+                if group == groups.len() {
+                    groups.push(Vec::new());
+                }
+                groups[group].push(ix);
+            }
+            for members in groups {
+                let first = members[0];
+                self.visible.push(first);
+                if members.len() > 1 {
+                    self.counts.insert(first, members.len());
+                    if entries[first]
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| self.expanded.contains(tree))
+                    {
+                        self.visible.extend_from_slice(&members[1..]);
+                    }
+                }
+            }
         }
         if self.selected.is_some_and(|s| !self.visible.contains(&s)) {
             self.selected = None;
@@ -133,6 +175,10 @@ impl ReflogPaneView {
         let lifetime = repo.lifetime();
         let token = Arc::new(CancellationToken::new());
         let mut browser = Browser::default();
+        if !panel.checkpoints.stale(lifetime) {
+            browser.group = panel.checkpoints.group;
+            browser.hide_unchanged = panel.checkpoints.hide_unchanged;
+        }
         browser.start(lifetime, token.clone());
         panel.checkpoints = browser;
         let store = self.store.clone();
@@ -217,6 +263,19 @@ impl ReflogPaneView {
         });
     }
 
+    fn checkpoints_current(&self, id: RepoId, revision: &Arc<()>) -> bool {
+        self.state.active_repo == Some(id)
+            && self.panels.get(&id).is_some_and(|panel| {
+                panel.page == Page::Checkpoints
+                    && Arc::ptr_eq(revision, &panel.checkpoints.revision)
+                    && self
+                        .state
+                        .repos
+                        .iter()
+                        .any(|repo| repo.id == id && !panel.checkpoints.stale(repo.lifetime()))
+            })
+    }
+
     pub(super) fn checkpoint_view(
         &mut self,
         id: RepoId,
@@ -234,6 +293,7 @@ impl ReflogPaneView {
             .map(|c| c.commit.clone());
         let mut actions = div()
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
             .gap_1()
@@ -245,6 +305,40 @@ impl ReflogPaneView {
                         this.load_checkpoints(id, cx)
                     }),
             );
+        for (key, label, selected) in [
+            (
+                "checkpoint_group",
+                lang.text("Group identical trees", "合併相同內容"),
+                page.group,
+            ),
+            (
+                "checkpoint_hide",
+                lang.text("Hide unchanged", "隱藏與父版相同"),
+                page.hide_unchanged,
+            ),
+        ] {
+            let revision = page.revision.clone();
+            actions = actions.child(
+                components::Button::new(key, label)
+                    .style(components::ButtonStyle::Subtle)
+                    .selected(selected)
+                    .on_click(theme, cx, move |this, _, _, cx| {
+                        if this.checkpoints_current(id, &revision)
+                            && let Some(panel) = this.panels.get_mut(&id)
+                        {
+                            let page = &mut panel.checkpoints;
+                            if key == "checkpoint_group" {
+                                page.group = !selected;
+                            } else {
+                                page.hide_unchanged = !selected;
+                            }
+                            page.filter(&panel.query);
+                            cx.notify();
+                        }
+                    })
+                    .debug_selector(move || key.into()),
+            );
+        }
         if let Some(base) = anchor.as_ref() {
             actions = actions.child(
                 div()
@@ -256,6 +350,7 @@ impl ReflogPaneView {
             let for_rescue = target.clone();
             let pin = page.selected;
             let pinned = page.anchor == pin;
+            let revision = page.revision.clone();
             actions = actions.child(
                 components::Button::new(
                     "checkpoint_pin",
@@ -268,7 +363,10 @@ impl ReflogPaneView {
                 .style(components::ButtonStyle::Subtle)
                 .selected(pinned)
                 .on_click(theme, cx, move |this, _, _, cx| {
-                    if let Some(panel) = this.panels.get_mut(&id) {
+                    if this.checkpoints_current(id, &revision)
+                        && let Some(panel) = this.panels.get_mut(&id)
+                    {
+                        panel.checkpoints.revision = Arc::new(());
                         panel.checkpoints.anchor = if pinned { None } else { pin };
                         cx.notify();
                     }
@@ -281,15 +379,19 @@ impl ReflogPaneView {
                 lang.text("Compare with HEAD", "與 HEAD 比較")
             };
             if let Some(base) = anchor.or(head).filter(|b| b != &target) {
+                let revision = page.revision.clone();
                 actions = actions.child(
                     components::Button::new("checkpoint_compare", label)
                         .style(components::ButtonStyle::Outlined)
                         .on_click(theme, cx, move |this, _, window, cx| {
-                            this.compare_snapshot(id, base.clone(), target.clone(), window, cx)
+                            if this.checkpoints_current(id, &revision) {
+                                this.compare_snapshot(id, base.clone(), target.clone(), window, cx)
+                            }
                         })
                         .debug_selector(|| "checkpoint_compare".to_string()),
                 );
             }
+            let revision = page.revision.clone();
             actions = actions.child(
                 components::Button::new(
                     "checkpoint_rescue",
@@ -297,7 +399,14 @@ impl ReflogPaneView {
                 )
                 .style(components::ButtonStyle::Outlined)
                 .on_click(theme, cx, move |this, e, window, cx| {
-                    this.open_popover_at(rescue_prompt(id, &for_rescue), e.position(), window, cx)
+                    if this.checkpoints_current(id, &revision) {
+                        this.open_popover_at(
+                            rescue_prompt(id, &for_rescue),
+                            e.position(),
+                            window,
+                            cx,
+                        )
+                    }
                 })
                 .debug_selector(|| "checkpoint_rescue".to_string()),
             );
@@ -413,6 +522,8 @@ impl ReflogPaneView {
                         date.truncate(end);
                     }
                 }
+                let revision = page.revision.clone();
+                let group = page.counts.get(&ix).zip(entry.tree.as_ref());
                 Some(
                     div()
                         .id(("checkpoint_row", ix))
@@ -426,11 +537,57 @@ impl ReflogPaneView {
                         .min_w_0()
                         .gap_2()
                         .px_2()
-                        .cursor_pointer()
-                        .when(page.selected == Some(ix), |el| {
-                            el.bg(theme.colors.interaction.selected_background)
-                        })
+                        .control_interaction(
+                            controls::InteractionStyle::new(theme)
+                                .resting_background(theme.colors.surface.canvas),
+                            controls::InteractionState::default().selected(
+                                page.selected == Some(ix),
+                                theme.colors.interaction.selected_background,
+                            ),
+                        )
                         .text_size(theme.ui_text(12.))
+                        .when_some(group, |row_element, (count, tree)| {
+                            let toggle = page.revision.clone();
+                            let tree = tree.clone();
+                            let indicator = if page.expanded.contains(&tree) {
+                                "▾"
+                            } else {
+                                "▸"
+                            };
+                            row_element.child(
+                                div()
+                                    .id(("checkpoint_members", ix))
+                                    .debug_selector(move || format!("checkpoint_members_{ix}"))
+                                    .flex_none()
+                                    .rounded_sm()
+                                    .px_1()
+                                    .control_interaction(
+                                        controls::InteractionStyle::new(theme)
+                                            .resting_background(theme.colors.surface.raised),
+                                        controls::InteractionState::default(),
+                                    )
+                                    .text_color(theme.colors.accent.foreground)
+                                    .child(format!("{indicator} {count}"))
+                                    .on_activate(
+                                        false,
+                                        controls::ControlActivation::Nested,
+                                        cx.listener(move |this, _, _, cx| {
+                                            if this.checkpoints_current(id, &toggle)
+                                                && let Some(panel) = this.panels.get_mut(&id)
+                                            {
+                                                let page = &mut panel.checkpoints;
+                                                if !page.expanded.remove(&tree) {
+                                                    page.expanded.insert(tree.clone());
+                                                }
+                                                page.filter(&panel.query);
+                                                page.scroll
+                                                    .scroll_to_item(row, gpui::ScrollStrategy::Top);
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_none()
@@ -463,15 +620,67 @@ impl ReflogPaneView {
                                 .child(date),
                         )
                         .gitcomet_tooltip(theme, text.into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(panel) = this.panels.get_mut(&id) {
-                                panel.checkpoints.selected = Some(ix);
-                                cx.notify();
-                            }
-                        }))
+                        .on_activate(
+                            false,
+                            controls::ControlActivation::Composite,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.checkpoints_current(id, &revision)
+                                    && let Some(panel) = this.panels.get_mut(&id)
+                                {
+                                    panel.checkpoints.revision = Arc::new(());
+                                    panel.checkpoints.selected = Some(ix);
+                                    cx.notify();
+                                }
+                            }),
+                        )
                         .into_any_element(),
                 )
             })
             .collect()
     }
+}
+
+#[test]
+fn checkpoint_grouping_filters_original_indices_before_grouping() {
+    let mut page = Browser::default();
+    let rows = ["a", "", "b", "a", "", "b"]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, tree)| AgentCheckpoint {
+            reference: format!("refs/claude/item-{ix}"),
+            subject: format!("title {ix}"),
+            commit: CommitId(format!("{ix:040}").into()),
+            tree: (!tree.is_empty()).then(|| tree.into()),
+            unchanged_parent: ix == 3,
+            time: None,
+        })
+        .collect();
+    page.seed(9, rows);
+    assert_eq!(page.visible, [0, 1, 2, 3, 4, 5]);
+    let revision = page.revision.clone();
+    page.group = true;
+    page.selected = Some(3);
+    page.anchor = Some(5);
+    page.filter("");
+    assert!(!Arc::ptr_eq(&revision, &page.revision));
+    assert_eq!(page.visible, [0, 1, 2, 4]);
+    assert_eq!(page.counts[&0], 2);
+    assert_eq!(page.counts[&2], 2);
+    assert!(page.selected().is_none());
+    page.expanded.insert("a".into());
+    page.filter("");
+    assert_eq!(page.visible, [0, 3, 1, 2, 4]);
+    page.expanded.clear();
+    page.filter("item-3");
+    assert_eq!(page.visible, [3]);
+    page.selected = Some(3);
+    assert_eq!(page.selected().unwrap().subject, "title 3");
+    page.hide_unchanged = true;
+    page.filter("item-3");
+    assert!(page.visible.is_empty());
+    assert!(page.selected().is_none());
+    assert_eq!(page.anchor, Some(5));
+    page.group = false;
+    page.filter("");
+    assert_eq!(page.visible, [0, 1, 2, 4, 5]);
 }

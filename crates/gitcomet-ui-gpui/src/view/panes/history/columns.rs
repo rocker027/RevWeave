@@ -122,6 +122,47 @@ pub(in crate::view) struct HistoryColumnDragLayout {
     pub(in crate::view) sha_w: Pixels,
 }
 
+impl HistoryColumnDragLayout {
+    /// Match the reset order without changing the user's widths. Once the
+    /// optional columns have gone, give up spare lanes before shortening refs.
+    pub(super) fn fit_leading_columns(&mut self, available: Pixels, scale: ui_scale::UiScale) {
+        let budget = available - history_message_min_width(scale.percent());
+        if self.show_graph {
+            let (min, _) = history_column_static_bounds(HistoryColResizeHandle::Graph, scale);
+            self.graph_w = self.graph_w.min((budget - self.branch_w).max(min));
+        } else {
+            self.graph_w = px(0.0);
+        }
+        let remaining = budget - self.graph_w;
+        // A column at the drag minimum can show just the HEAD checkmark.
+        // Keep refs inline until the default (or a user's smaller width)
+        // fits again. Rows without refs get the whole message cell back.
+        let ref_floor = self.branch_w.min(scale.px(HISTORY_COL_BRANCH_PX));
+        self.branch_w = if remaining < ref_floor {
+            px(0.0)
+        } else {
+            self.branch_w.min(remaining)
+        };
+    }
+
+    pub(in crate::view) fn branch_names(self) -> HistoryBranchNamesMode {
+        if self.branch_w == px(0.0) {
+            HistoryBranchNamesMode::Inline
+        } else {
+            HistoryBranchNamesMode::SeparateColumn
+        }
+    }
+
+    pub(in crate::view) fn visibility(self) -> (bool, bool, bool, bool) {
+        (
+            self.show_graph,
+            self.show_author,
+            self.show_date,
+            self.show_sha,
+        )
+    }
+}
+
 pub(super) fn history_visible_columns_for_width(
     available_width: Pixels,
     show_graph: bool,

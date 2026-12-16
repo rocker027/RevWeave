@@ -9,7 +9,11 @@ use gitcomet_core::worktree_finish::AgentSessionState;
 use gitcomet_state::model::ItemPhase;
 use gitcomet_state::store::finish_temporary::{self, RetainedTarget};
 
-#[derive(Clone)]
+mod activity;
+mod scan;
+use scan::Snapshot;
+
+#[derive(Clone, Eq, PartialEq)]
 struct Source {
     id: RepoId,
     lifetime: u64,
@@ -24,6 +28,8 @@ impl Source {
                 && r.lifetime() == self.lifetime
                 && r.spec.workdir == self.current
                 && r.common_dir == self.common
+                && r.open.ready().is_some()
+                && !r.is_provisional_external_drop_open()
         })
     }
 }
@@ -45,75 +51,18 @@ fn sources(state: &AppState) -> Vec<Source> {
 }
 
 struct Row {
+    key: Arc<()>,
     source: Source,
     primary: PathBuf,
     tree: Worktree,
     status: WorktreeStatus,
     retained: Option<RetainedTarget>,
+    activity: activity::Observation,
 }
-#[derive(Default)]
-struct Snapshot {
-    rows: Vec<Row>,
-    failures: Vec<String>,
-    loaded: usize,
-}
-
-fn scan(store: &AppStore, sources: Vec<Source>, cancel: &CancellationToken) -> Snapshot {
-    let mut snapshot = Snapshot::default();
-    let mut seen = FxHashSet::default();
-    for source in sources {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let result = (|| {
-            let repo = store
-                .repository(source.id, source.lifetime)
-                .ok_or_else(|| "Repository unavailable".to_owned())?;
-            let common = source
-                .common
-                .as_ref()
-                .ok_or_else(|| "Unknown repository identity".to_owned())?;
-            let actual = repo
-                .common_dir()
-                .ok_or_else(|| "Repository unavailable".to_owned())?;
-            let actual = std::fs::canonicalize(actual).map_err(|e| e.to_string())?;
-            if std::fs::canonicalize(common).ok().as_ref() != Some(&actual) {
-                return Err("Repository identity changed".to_owned());
-            }
-            if !seen.insert(actual) {
-                return Ok(());
-            }
-            let trees = repo.list_worktrees(cancel).map_err(|e| e.to_string())?;
-            let Some(primary) = trees.first().map(|t| t.path.clone()) else {
-                return Err("No registered worktrees".to_owned());
-            };
-            let mut statuses =
-                worktree_workspace_status::read(Some(common), &trees, &source.current, cancel);
-            snapshot.loaded += 1;
-            for tree in trees {
-                let status = statuses.remove(&tree.path).unwrap_or_default();
-                snapshot.rows.push(Row {
-                    source: source.clone(),
-                    primary: primary.clone(),
-                    retained: store.retained_finish_target(source.id, source.lifetime, &tree),
-                    tree,
-                    status,
-                });
-            }
-            Ok(())
-        })();
-        if let Err(reason) = result {
-            snapshot
-                .failures
-                .push(format!("{} · {}", source.current.display(), reason));
-        }
-    }
-    snapshot
-}
-
 pub(in super::super) struct Overview {
     token: CancellationToken,
-    data: Option<Snapshot>,
+    data: Snapshot,
+    agent_running: bool,
     filter: u8,
     navigating: bool,
     stale: bool,
@@ -163,13 +112,13 @@ fn agent_status(state: &AppState, path: &Path, lang: Language) -> Option<String>
 impl SidebarPaneView {
     pub(super) fn load_overview(&mut self, cx: &mut gpui::Context<Self>) {
         let sources = sources(&self.state);
-        let store = self.store.clone();
-        let token = CancellationToken::new();
-        let cancel = token.clone();
-        let filter = self.worktree_overview.as_ref().map_or(0, |o| o.filter);
+        let previous = self.worktree_overview.as_ref();
+        let filter = previous.map_or(0, |o| o.filter);
+        let data = Snapshot::new(sources, previous.map(|o| &o.data));
         self.worktree_overview = Some(Overview {
-            token: token.clone(),
-            data: None,
+            token: CancellationToken::new(),
+            data,
+            agent_running: false,
             filter,
             navigating: false,
             stale: false,
@@ -177,19 +126,7 @@ impl SidebarPaneView {
         self.worktree_workspace_scan = None;
         self.worktree_workspace_tick = None;
         self.worktree_workspace_loading = false;
-        let task = cx.background_spawn(async move { scan(&store, sources, &cancel) });
-        cx.spawn(async move |pane, cx| {
-            let data = task.await;
-            let _ = pane.update(cx, |this, cx| {
-                if !token.is_cancelled()
-                    && let Some(overview) = this.worktree_overview.as_mut()
-                {
-                    overview.data = Some(data);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.run_overview_reads(cx);
         cx.notify();
     }
 
@@ -201,14 +138,19 @@ impl SidebarPaneView {
 
     fn visit_overview_row(
         &mut self,
-        index: usize,
+        key: &Arc<()>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
         let Some(overview) = self.worktree_overview.as_mut() else {
             return;
         };
-        let Some(row) = overview.data.as_ref().and_then(|data| data.rows.get(index)) else {
+        let Some(row) = overview
+            .data
+            .rows
+            .iter()
+            .find(|row| Arc::ptr_eq(&row.key, key))
+        else {
             return;
         };
         if overview.navigating || !row.status.available || !row.source.valid(&self.state) {
@@ -251,6 +193,7 @@ impl SidebarPaneView {
 
     fn confirm_retained_cleanup(
         &mut self,
+        key: &Arc<()>,
         target: RetainedTarget,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
@@ -258,7 +201,14 @@ impl SidebarPaneView {
         let Some(page) = self.worktree_overview.as_mut() else {
             return;
         };
-        if page.navigating || target.changed() {
+        if page.navigating
+            || target.changed()
+            || !page
+                .data
+                .rows
+                .iter()
+                .any(|row| Arc::ptr_eq(&row.key, key) && row.source.valid(&self.state))
+        {
             return;
         }
         let token = page.token.clone();
@@ -362,7 +312,20 @@ impl SidebarPaneView {
                     lang.text("Refresh", "重新整理"),
                 )
                 .style(components::ButtonStyle::Outlined)
-                .on_click(theme, cx, |this, _, _, cx| this.load_overview(cx)),
+                .on_click(theme, cx, |this, _, _, cx| this.load_overview(cx))
+                .debug_selector(|| "worktree_overview_refresh".into()),
+            )
+            .child(
+                components::Button::new(
+                    "worktree_activity_refresh",
+                    lang.text("Recheck Orca", "重查 Orca"),
+                )
+                .style(components::ButtonStyle::Subtle)
+                .disabled(overview.data.rows.is_empty())
+                .on_click(theme, cx, |this, _, _, cx| {
+                    this.check_overview_agents(None, cx)
+                })
+                .debug_selector(|| "worktree_activity_refresh".into()),
             );
         for (filter, id, label) in [
             (0, "worktree_overview_all", lang.text("All", "全部")),
@@ -378,9 +341,19 @@ impl SidebarPaneView {
                 lang.text("Conflicts", "有衝突"),
             ),
             (
+                6,
+                "worktree_overview_active",
+                lang.text("Active Orca", "Orca 占用中"),
+            ),
+            (
+                7,
+                "worktree_overview_unknown",
+                lang.text("Unverified", "占用未確認"),
+            ),
+            (
                 4,
                 "worktree_overview_agent",
-                lang.text("AI reports", "AI 回報"),
+                lang.text("Finish reports", "收尾回報"),
             ),
             (
                 5,
@@ -408,15 +381,14 @@ impl SidebarPaneView {
             .min_h_0()
             .child(toolbar)
             .child(self.workspace_search_field(cx));
-        let Some(data) = &overview.data else {
-            return page
-                .child(
-                    div()
-                        .p_2()
-                        .child(lang.text("Checking open repositories…", "正在檢查已開啟的儲存庫…")),
-                )
-                .into_any_element();
-        };
+        let data = &overview.data;
+        let total = data.sources.len();
+        let complete = data.sources.iter().filter(|r| !r.pending()).count();
+        let loaded = data
+            .sources
+            .iter()
+            .filter(|r| matches!(r.phase, scan::Phase::Ready(_)))
+            .count();
         let query = self.workspace_search.read(cx).text().to_lowercase();
         let mut list = div()
             .id("worktree_overview_list")
@@ -426,8 +398,12 @@ impl SidebarPaneView {
             .min_h_0()
             .overflow_y_scroll();
         let mut visible = 0;
-        let mut stale = overview.stale;
-        for (index, row) in data.rows.iter().enumerate() {
+        let current = sources(&self.state);
+        let mut stale = overview.stale
+            || current.len() != total
+            || data.sources.iter().any(|c| !current.contains(&c.source));
+        let now = cx.background_executor().now();
+        for row in &data.rows {
             if !row.source.valid(&self.state) {
                 stale = true;
                 continue;
@@ -436,6 +412,7 @@ impl SidebarPaneView {
             let path = self.cached_path_display(&row.tree.path);
             let primary = self.cached_path_display(&row.primary);
             let agent = agent_status(&self.state, &row.tree.path, lang);
+            let activity = row.activity.label(now, lang);
             let status = &row.status;
             let matches = match overview.filter {
                 1 => status.dirty.is_some_and(|n| n > 0),
@@ -443,6 +420,8 @@ impl SidebarPaneView {
                 3 => status.conflicts.is_some_and(|n| n > 0),
                 4 => agent.is_some(),
                 5 => row.retained.is_some(),
+                6 => activity.kind == "active",
+                7 => !matches!(activity.kind, "active" | "none"),
                 _ => true,
             };
             if !matches
@@ -450,6 +429,7 @@ impl SidebarPaneView {
                     label.to_lowercase().contains(word)
                         || path.to_lowercase().contains(word)
                         || primary.to_lowercase().contains(word)
+                        || activity.text.to_lowercase().contains(word)
                 })
             {
                 continue;
@@ -469,14 +449,18 @@ impl SidebarPaneView {
             if let Some(n) = status.conflicts.filter(|n| *n > 0) {
                 details += &format!("   ⚠ {n} {}", lang.text("conflicts", "項衝突"));
             }
+            let kind = activity.kind;
+            let mut occupancy = activity.text;
             if let Some(agent) = agent {
-                details += &format!("   {agent}");
+                occupancy += &format!("   ·   {agent}");
             }
             let disabled = !status.available || overview.navigating;
             let selector = visible;
             let title = format!("{label}  ·  {primary}");
+            let key = row.key.clone();
+            let row_id = Arc::as_ptr(&key) as usize;
             let control = div()
-                .id(("worktree_overview_row", index))
+                .id(("worktree_overview_row", row_id))
                 .debug_selector(move || format!("worktree_overview_row_{selector}"))
                 .when(!disabled, |el| {
                     el.track_focus(&keyboard::RowFocus::register(
@@ -523,15 +507,28 @@ impl SidebarPaneView {
                         .text_color(theme.colors.foreground.secondary)
                         .child(path.clone()),
                 )
-                .gitcomet_tooltip(theme, format!("{primary}\n{path}").into())
+                .child(
+                    div()
+                        .debug_selector(move || format!("worktree_activity_{kind}_{selector}"))
+                        .truncate()
+                        .text_size(theme.ui_text(12.))
+                        .text_color(if kind == "active" {
+                            theme.colors.accent.foreground
+                        } else {
+                            theme.colors.foreground.secondary
+                        })
+                        .child(occupancy.clone()),
+                )
+                .gitcomet_tooltip(theme, format!("{primary}\n{path}\n{occupancy}").into())
                 .on_activate(
                     disabled,
                     controls::ControlActivation::ManagedFocus,
                     cx.listener(move |this, _, window, cx| {
-                        this.visit_overview_row(index, window, cx)
+                        this.visit_overview_row(&key, window, cx)
                     }),
                 );
             if let Some(target) = row.retained.clone() {
+                let key = row.key.clone();
                 let changed = target.changed();
                 list = list.child(
                     div()
@@ -542,7 +539,7 @@ impl SidebarPaneView {
                         .child(div().flex_1().min_w_0().child(control))
                         .child(
                             components::Button::new(
-                                format!("worktree_temp_cleanup_{index}"),
+                                format!("worktree_temp_cleanup_{row_id}"),
                                 if changed {
                                     lang.text("Changed · kept", "已變更，保留")
                                 } else {
@@ -552,7 +549,7 @@ impl SidebarPaneView {
                             .style(components::ButtonStyle::Outlined)
                             .disabled(disabled || changed)
                             .on_click(theme, cx, move |this, _, window, cx| {
-                                this.confirm_retained_cleanup(target.clone(), window, cx);
+                                this.confirm_retained_cleanup(&key, target.clone(), window, cx);
                             })
                             .debug_selector(move || format!("worktree_temp_cleanup_{selector}")),
                         ),
@@ -563,19 +560,14 @@ impl SidebarPaneView {
             visible += 1;
         }
         if visible == 0 {
-            list = list.child(
-                div()
-                    .p_2()
-                    .child(lang.text("No matching worktrees.", "沒有符合的工作樹。")),
-            );
-        }
-        for failure in &data.failures {
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_color(theme.colors.status.danger.foreground)
-                    .child(failure.clone()),
-            );
+            let label = if complete < total {
+                lang.text("Checking open repositories…", "正在檢查已開啟的儲存庫…")
+            } else if loaded == 0 && total > 0 {
+                lang.text("No repositories could be checked.", "無法讀取任何儲存庫。")
+            } else {
+                lang.text("No matching worktrees.", "沒有符合的工作樹。")
+            };
+            list = list.child(div().p_2().child(label));
         }
         let summary = if stale {
             lang.text(
@@ -586,12 +578,10 @@ impl SidebarPaneView {
         } else {
             match lang {
                 Language::English => format!(
-                    "{} repositories · {visible} worktrees · ↑↓ relative to each primary checkout · Refresh for latest status",
-                    data.loaded
+                    "{complete}/{total} checked · {loaded} repositories · {visible} worktrees · ↑↓ relative to each primary checkout"
                 ),
                 Language::TraditionalChinese => format!(
-                    "{} 個儲存庫 · {visible} 個工作樹 · ↑↓ 以各自主工作樹為基準 · 重新整理以取得最新狀態",
-                    data.loaded
+                    "已檢查 {complete}/{total} · 載入 {loaded} 個儲存庫 · {visible} 個工作樹 · ↑↓ 以各自主工作樹為基準"
                 ),
             }
         };
@@ -603,6 +593,7 @@ impl SidebarPaneView {
                 .text_color(theme.colors.foreground.secondary)
                 .child(summary),
         )
+        .child(scan::progress(overview, &self.state, theme, lang, cx))
         .child(list)
         .into_any_element()
     }

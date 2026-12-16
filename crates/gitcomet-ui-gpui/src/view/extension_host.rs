@@ -1,8 +1,8 @@
 //! The host side of the extension API: the frozen registry as a global, the
 //! weak `WindowHost` behind every window, and command dispatch.
 //!
-//! With no extension registered nothing here allocates or runs: the registry
-//! global is absent, windows skip every lookup, and no task is spawned.
+//! Without registered extensions there is no global registry. A focused diff
+//! or an explicitly opened review snapshot can still host its own pane.
 
 use super::canvas_overlays::{announce, leave_later};
 use super::command_palette::{CommandEntry, Needs};
@@ -1428,8 +1428,8 @@ impl WindowHostImpl for HostWindow {
     }
 }
 
-/// A main window's side of the extension host: its [`WindowHost`] and the
-/// state snapshot behind it. Only exists when an extension is registered.
+/// A window's side of the extension host: its [`WindowHost`] and the
+/// state snapshot behind it. Built-in diff panes may also use a private host.
 pub(in crate::view) struct ExtensionWindow {
     instances: WindowExtensions,
     notifier: HostNotifier,
@@ -1450,20 +1450,14 @@ pub(in crate::view) struct ExtensionWindow {
 
 impl ExtensionWindow {
     pub(in crate::view) fn new(
-        window: &Window,
+        registry: Rc<Registry>,
         store: &Arc<AppStore>,
         state: Arc<AppState>,
         theme: AppTheme,
         diff_environment: super::hosted::environment::DiffPaneEnvironment,
         kind: gitcomet_core::identity::WindowKind,
         cx: &mut gpui::Context<GitCometView>,
-    ) -> Option<Self> {
-        // The focused difftool hosts its own pane, so it has a host even
-        // without extensions.
-        let registry = registry(cx).or_else(|| {
-            (kind == gitcomet_core::identity::WindowKind::FocusedDiff)
-                .then(|| Rc::new(Registry::default()))
-        })?;
+    ) -> Self {
         let external_editor = Rc::default();
         let terminals: SharedTerminals = Rc::default();
         let terminal_target = Rc::new(std::cell::Cell::new(super::TerminalButtonTarget::default()));
@@ -1502,7 +1496,7 @@ impl ExtensionWindow {
                 }
             }
         });
-        let window_handle = window.window_handle();
+        let window_handle = diff_environment.window;
         let host_window = Rc::new(HostWindow {
             open: open.clone(),
             kind,
@@ -1548,7 +1542,7 @@ impl ExtensionWindow {
                 host.terminals.borrow_mut().clear();
             }
         });
-        Some(Self {
+        Self {
             instances,
             notifier,
             _notifications: notification_task,
@@ -1563,7 +1557,7 @@ impl ExtensionWindow {
             external_editor,
             terminals,
             terminal_target,
-        })
+        }
     }
 
     /// The renderer of the hosted diff pane the diff keys should act on:

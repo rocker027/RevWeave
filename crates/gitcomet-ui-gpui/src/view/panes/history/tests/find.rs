@@ -271,7 +271,8 @@ fn find_status(
 
 /// The text the bar's match label shows.
 fn find_label(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<GitCometView>) -> String {
-    find_status(cx, view).label().to_string()
+    let status = find_status(cx, view);
+    cx.update(|_, app| components::quick_search_label(status, app).to_string())
 }
 
 /// Opens the bar with Cmd-F from the focused history list.
@@ -418,6 +419,82 @@ fn run_script(
 }
 
 #[gpui::test]
+fn history_find_keeps_the_first_commit_clear_of_both_search_controls_across_widths(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, _store, cx) = mount_find_fixture(cx, find_fixture_repo(find_fixture_commits()));
+    cx.simulate_resize(size(px(960.0), px(826.0)));
+    draw_and_park(cx);
+    let original_top = cx.debug_bounds("history_row_0").unwrap().top();
+    open_find_with_shortcut(cx, &view);
+    let assert_clear = |cx: &mut gpui::VisualTestContext| {
+        let first = cx.debug_bounds("history_row_0").unwrap();
+        for name in ["history_find", "history_code"] {
+            let control = cx.debug_bounds(name).unwrap();
+            assert!(
+                control.bottom() <= first.top(),
+                "{name} covers the first commit"
+            );
+        }
+    };
+    assert_clear(cx);
+    type_query(cx, "fix");
+    assert_clear(cx);
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("history_change_search").is_some());
+    click(cx, "changes_metadata");
+    assert_clear(cx);
+    cx.simulate_keystrokes("escape");
+    draw_and_park(cx);
+    assert_eq!(
+        cx.debug_bounds("history_row_0").unwrap().top(),
+        original_top
+    );
+
+    cx.simulate_resize(size(px(1800.0), px(900.0)));
+    draw_and_park(cx);
+    let wide_top = cx.debug_bounds("history_row_0").unwrap().top();
+    open_find_with_shortcut(cx, &view);
+    assert_clear(cx);
+    type_query(cx, "fix");
+    for width in [1430.0, 960.0, 1800.0] {
+        cx.simulate_resize(size(px(width), px(900.0)));
+        draw_and_park(cx);
+        assert_clear(cx);
+        assert_eq!(find_text(cx, &view), "fix");
+        assert_eq!(find_matches(cx, &view), [0, 2, 4]);
+    }
+    cx.simulate_keystrokes("escape");
+    draw_and_park(cx);
+    assert_eq!(cx.debug_bounds("history_row_0").unwrap().top(), wide_top);
+}
+
+#[gpui::test]
+fn history_find_uses_the_current_language_for_no_matches_at_both_widths(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::localization::Language;
+
+    let (view, _store, cx) = mount_find_fixture(cx, find_fixture_repo(find_fixture_commits()));
+    open_find_with_shortcut(cx, &view);
+    type_query(cx, "zzz");
+    assert_eq!(find_label(cx, &view), "No matches");
+
+    for (width, language, expected) in [
+        (1430.0, Language::TraditionalChinese, "查無結果"),
+        (960.0, Language::TraditionalChinese, "查無結果"),
+        (960.0, Language::English, "No matches"),
+    ] {
+        cx.update(|_, app| app.set_global(language));
+        cx.simulate_resize(size(px(width), px(870.0)));
+        draw_and_park(cx);
+        assert!(cx.debug_bounds("history_find_match_label").is_some());
+        assert_eq!(find_text(cx, &view), "zzz");
+        assert_eq!(find_label(cx, &view), expected);
+    }
+}
+
+#[gpui::test]
 fn secondary_f_over_history_opens_the_find_bar_and_focuses_its_input(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -458,7 +535,7 @@ fn secondary_f_over_history_opens_the_find_bar_and_focuses_its_input(
         "the history find bar is not the diff search"
     );
     assert_eq!(find_matches(cx, &view), Vec::<usize>::new());
-    assert_eq!(find_label(cx, &view), "No matches");
+    assert_eq!(find_label(cx, &view), "");
 }
 
 #[gpui::test]
@@ -585,7 +662,7 @@ fn history_find_matches_and_labels(cx: &mut gpui::TestAppContext) {
     );
     cx.simulate_keystrokes("secondary-a backspace");
     settle_typing(cx);
-    assert_eq!(find_label(cx, &view), "No matches");
+    assert_eq!(find_label(cx, &view), "");
     assert_eq!(find_matches(cx, &view), Vec::<usize>::new());
 }
 
@@ -2808,7 +2885,7 @@ fn indexed_history_find_clearing_and_reopening_do_not_restore_a_stale_count(
     assert_eq!(find_label(cx, &view), "1/2");
     cx.simulate_keystrokes("secondary-a backspace");
     draw_and_park(cx);
-    assert_eq!(find_label(cx, &view), "No matches");
+    assert_eq!(find_label(cx, &view), "");
     type_query(cx, "bob");
     wait_for_find_request(cx, &view, &store, plain_query("bob"));
     assert_eq!(find_label(cx, &view), "Searching…");
@@ -3129,4 +3206,92 @@ fn indexed_history_find_range_then_toggle_predicts_the_store_focus(cx: &mut gpui
         });
     });
     wait_for_selection(cx, &view, &store, &indexed_find_id(5));
+}
+
+#[gpui::test]
+fn history_find_code_modes_scope_path_and_jump_use_the_selected_commit(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::test_support::git;
+    use gitcomet_core::services::GitBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    let put = |text: &str, subject: &str| {
+        std::fs::write(dir.join("file.txt"), text).unwrap();
+        git(dir, &["add", "file.txt"]);
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.org",
+                "commit",
+                "-m",
+                subject,
+            ],
+        );
+        String::from_utf8(git(dir, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let add = put("needle one\n", "add");
+    let edit = put("needle two\n", "edit");
+    let mut repo = find_fixture_repo(vec![
+        authored(&edit, "edit", "Test"),
+        authored(&add, "add", "Test"),
+    ]);
+    repo.spec.workdir = dir.to_path_buf();
+    let (view, store, cx) = mount_find_fixture(cx, repo);
+    store.insert_repo_for_test(
+        FIND_REPO_ID,
+        gitcomet_git_gix::GixBackend.open(dir).unwrap(),
+    );
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap();
+    open_find_with_shortcut(cx, &view);
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("history_change_search").is_some());
+    type_query(cx, "needle");
+    draw_and_park(cx);
+    click(cx, "changes_go");
+    wait_until(cx, "line matches", |cx| {
+        cx.debug_bounds("changes_match_1").is_some()
+    });
+    click(cx, "changes_count");
+    assert!(cx.debug_bounds("changes_match_0").is_none());
+    click(cx, "changes_scope");
+    click(cx, "changes_path");
+    type_query(cx, "../outside");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, "invalid path", |cx| {
+        cx.debug_bounds("changes_error").is_some()
+    });
+    assert!(cx.debug_bounds("changes_match_0").is_none());
+    click(cx, "changes_metadata");
+    assert!(cx.debug_bounds("history_change_search").is_none());
+    click(cx, "history_code");
+    assert!(cx.debug_bounds("changes_error").is_none());
+    click(cx, "changes_count");
+    click(cx, "changes_scope");
+    click(cx, "changes_path");
+    type_query(cx, "file.txt");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, "count matches", |cx| {
+        cx.debug_bounds("changes_total").is_some()
+    });
+    assert!(cx.debug_bounds("changes_match_1").is_none());
+    click(cx, "changes_match_0");
+    assert!(!find_is_open(cx, &view));
+    wait_until(cx, "jump to addition", |_| {
+        store.snapshot().repos[0]
+            .history_state
+            .selected_commit
+            .as_ref()
+            .is_some_and(|id| id.as_ref() == add)
+    });
 }

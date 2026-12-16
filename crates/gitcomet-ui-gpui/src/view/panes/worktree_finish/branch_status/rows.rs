@@ -3,6 +3,7 @@
 
 use super::WorktreeFinishView;
 use super::model::{self, BaseChoice, BaseOption, GroupCheckState, RowLock};
+use crate::kit::click::PointerClickExt as _;
 use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use crate::localization::Language;
 use crate::view::*;
@@ -345,9 +346,9 @@ fn group_leading_slot(
     check_state: GroupCheckState,
     cx: &mut gpui::Context<WorktreeFinishView>,
 ) -> AnyElement {
-    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    let scale = ui_scale::UiScale::current(cx);
     if checkable.is_empty() {
-        return neutral_dot_slot(theme, scaled_px(20.0));
+        return neutral_dot_slot(theme, scale);
     }
     let language = Language::current(cx);
     let all_on = check_state == GroupCheckState::Checked;
@@ -355,7 +356,7 @@ fn group_leading_slot(
         theme,
         SharedString::from(format!("branch_status_group_{state:?}")),
         check_state,
-        scaled_px(20.0),
+        scale,
     )
     .on_activate(
         false,
@@ -404,16 +405,23 @@ fn group_toggle_button(
         .flex()
         .items_center()
         .gap_1p5()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            if let Some(draft) = this.branch_status.as_mut()
-                && !draft.collapsed.remove(&state)
-            {
-                draft.collapsed.insert(state);
-            }
-            super::reconcile_selected_branch(this, repo_id, cx);
-            cx.notify();
-        }))
+        .control_interaction(
+            controls::InteractionStyle::new(theme),
+            controls::InteractionState::default(),
+        )
+        .on_activate(
+            false,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                if let Some(draft) = this.branch_status.as_mut()
+                    && !draft.collapsed.remove(&state)
+                {
+                    draft.collapsed.insert(state);
+                }
+                super::reconcile_selected_branch(this, repo_id, cx);
+                cx.notify();
+            }),
+        )
         .child(icons::svg_icon(
             chevron,
             theme.colors.foreground.secondary,
@@ -555,7 +563,7 @@ fn row(
                 }
             }),
         )
-        .on_mouse_down(
+        .on_pointer_click(
             gpui::MouseButton::Right,
             cx.listener({
                 let name = name.clone();
@@ -686,13 +694,14 @@ fn row_leading_slot(
 ) -> AnyElement {
     let theme = this.theme;
     let language = Language::current(cx);
-    let scaled_px = ui_scale::scaler(ui_scale::UiScale::current(cx));
+    let scale = ui_scale::UiScale::current(cx);
+    let scaled_px = ui_scale::scaler(scale);
     let slot_width = scaled_px(20.0);
     if let Some(lock) = lock {
         return div()
             .id(SharedString::from(format!("branch_status_lock_{name}")))
             .w(slot_width)
-            .h(px(18.0))
+            .h(scaled_px(18.0))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -706,7 +715,7 @@ fn row_leading_slot(
             .into_any_element();
     }
     if !checkable {
-        return neutral_dot_slot(theme, slot_width);
+        return neutral_dot_slot(theme, scale);
     }
     let owned = name.to_owned();
     let check_state = if is_checked {
@@ -718,7 +727,7 @@ fn row_leading_slot(
         theme,
         SharedString::from(format!("branch_status_check_{name}")),
         check_state,
-        slot_width,
+        scale,
     )
     .on_activate(
         false,
@@ -740,17 +749,17 @@ fn row_leading_slot(
     .into_any_element()
 }
 
-fn neutral_dot_slot(theme: AppTheme, slot_width: Pixels) -> AnyElement {
+fn neutral_dot_slot(theme: AppTheme, scale: ui_scale::UiScale) -> AnyElement {
     div()
-        .w(slot_width)
-        .h(px(18.0))
+        .w(scale.px(20.0))
+        .h(scale.px(18.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
-                .size(px(5.0))
+                .size(scale.px(5.0))
                 .rounded_full()
                 .border_1()
                 .border_color(theme.colors.foreground.disabled),
@@ -762,7 +771,7 @@ fn tri_state_check_box(
     theme: AppTheme,
     id: SharedString,
     state: GroupCheckState,
-    slot_width: Pixels,
+    scale: ui_scale::UiScale,
 ) -> gpui::Stateful<gpui::Div> {
     let active = state != GroupCheckState::Unchecked;
     let icon = match state {
@@ -772,8 +781,8 @@ fn tri_state_check_box(
     };
     div()
         .id(id)
-        .w(slot_width)
-        .h(px(18.0))
+        .w(scale.px(20.0))
+        .h(scale.px(18.0))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -781,7 +790,7 @@ fn tri_state_check_box(
         .cursor_pointer()
         .child(
             div()
-                .size(px(14.0))
+                .size(scale.px(14.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -798,7 +807,7 @@ fn tri_state_check_box(
                         .child(crate::view::icons::svg_icon(
                             icon_path,
                             theme.colors.surface.canvas,
-                            px(10.0),
+                            scale.px(10.0),
                         ))
                 }),
         )

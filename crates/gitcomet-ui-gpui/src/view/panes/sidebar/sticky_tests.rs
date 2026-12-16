@@ -1243,6 +1243,9 @@ fn sticky_groups_navigate_at_edges_and_toggle_at_their_natural_position(
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) =
         cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    // Measure the non-list chrome at the same width used below. Narrower
+    // windows can wrap controls into an extra row above the sidebar.
+    cx.simulate_resize(gpui::size(px(1000.0), px(800.0)));
     let mut state = fixture(500);
     Arc::make_mut(&mut state).repos[0]
         .history_state
@@ -1616,6 +1619,9 @@ fn sticky_sidebar_short_viewports_and_resizing_keep_content_accessible(
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) =
         cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    // Measure the non-list chrome at the same width used below. Narrower
+    // windows can wrap controls into an extra row above the sidebar.
+    cx.simulate_resize(gpui::size(px(1000.0), px(800.0)));
     let mut state = fixture(1_000);
     cx.update(|_, app| {
         view.update(app, |view, cx| {
@@ -1658,7 +1664,22 @@ fn sticky_sidebar_short_viewports_and_resizing_keep_content_accessible(
     for (slots, expected) in [(6.25, 5), (5.5, 0), (12.0, 6)] {
         cx.simulate_resize(gpui::size(px(1000.0), chrome + h * slots));
         test_support::redraw(cx);
-        cx.update(|_, app| assert_eq!(pane.read(app).decorated_sidebar_rows().len(), expected));
+        cx.update(|_, app| {
+            let pane = pane.read(app);
+            let viewport = pane
+                .branches_scroll
+                .0
+                .borrow()
+                .last_item_size
+                .unwrap()
+                .item
+                .height;
+            assert!(
+                (viewport - h * slots).abs() <= px(1.0),
+                "expected {slots} visible rows, got {viewport:?} at {h:?} per row"
+            );
+            assert_eq!(pane.decorated_sidebar_rows().len(), expected);
+        });
         if expected == 5 {
             assert!(cx.debug_bounds("sidebar_ancestor_menu_0").is_some());
         }

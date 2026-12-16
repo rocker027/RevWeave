@@ -11,67 +11,6 @@ use gpui::Focusable;
 const DIFF_SEARCH_LINE_HEIGHT_PX: f32 = 18.0;
 const DIFF_SEARCH_MAX_LINES: f32 = 3.0;
 
-struct DiffSearchOverlayLayer {
-    child: AnyElement,
-}
-
-impl IntoElement for DiffSearchOverlayLayer {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for DiffSearchOverlayLayer {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let _ = self.child.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        // Diff text rows paint in their own layers, so layer the search UI as a unit.
-        window.paint_layer(bounds, |window| self.child.paint(window, cx));
-    }
-}
-
 impl Focusable for DiffRenderer {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.diff_panel_focus_handle.clone()
@@ -1206,8 +1145,7 @@ impl DiffRenderer {
         cx.notify();
     }
 
-    /// The search bar's match label: "Type to search", "Invalid regex",
-    /// "No matches" or "{current}/{total}".
+    /// An empty query has no match label, even when there are no results.
     fn diff_search_status(&self) -> components::QuickSearchStatus {
         use components::QuickSearchStatus;
         let total = self.diff_search_matches.len();
@@ -1606,7 +1544,7 @@ impl DiffRenderer {
         false
     }
 
-    fn render_diff_search_overlay(
+    fn render_diff_search_row(
         &mut self,
         theme: AppTheme,
         ui_scale_percent: u32,
@@ -1616,6 +1554,11 @@ impl DiffRenderer {
             return None;
         }
 
+        let placeholder = crate::localization::text(cx, "Search diff", "搜尋差異");
+        if self.diff_search_input.read(cx).placeholder() != placeholder {
+            self.diff_search_input
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
         let ui_scale =
             ui_scale::UiScale::from_percent(ui_scale_percent).with_appearance(theme.metrics);
         // Pad the first line onto the centre of the bar's control row.
@@ -1628,11 +1571,13 @@ impl DiffRenderer {
         let search_input_height =
             line_height * (lines as f32).min(DIFF_SEARCH_MAX_LINES) + pad_y * 2.0;
 
+        let search_status = self.diff_search_status();
         let panel = components::QuickSearchBar::<Self>::new(
             "diff_search",
             &self.diff_search_bar,
-            self.diff_search_status(),
+            search_status,
         )
+        .status_label(components::quick_search_label(search_status, cx))
         .floating()
         .input(
             div()
@@ -1686,7 +1631,7 @@ impl DiffRenderer {
         })
         .render(theme, ui_scale, cx)
         .with_animation(
-            "diff_search_overlay_mount",
+            "diff_search_row_mount",
             Animation::new(Duration::from_millis(120)).with_easing(gpui::quadratic),
             |panel, delta| {
                 let slide_y = (1.0 - delta) * -8.0;
@@ -1694,28 +1639,19 @@ impl DiffRenderer {
             },
         );
 
-        let overlay_panel = div()
-            .id("diff_search_overlay_panel")
-            .debug_selector(|| "diff_search_overlay".to_string())
-            .absolute()
-            .top(components::content_header_height(
-                ui_scale::UiScale::from_percent(ui_scale_percent).with_appearance(theme.metrics),
-            ))
-            .left(ui_scale::design_px_from_percent(8.0, ui_scale_percent))
-            .right(ui_scale::design_px_from_percent(8.0, ui_scale_percent))
-            .child(panel)
-            .into_any_element();
-
-        let overlay = div()
-            .id("diff_search_overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .child(overlay_panel)
-            .into_any_element();
-
-        Some(DiffSearchOverlayLayer { child: overlay }.into_any_element())
+        // Let multiline queries and the compact status line take their natural
+        // height before laying out the diff viewport.
+        Some(
+            div()
+                .id("diff_search_row")
+                .debug_selector(|| "diff_search_row".to_string())
+                .flex_none()
+                .w_full()
+                .px(ui_scale.px(8.0))
+                .py(ui_scale.px(6.0))
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     fn render_change_navigation(
@@ -2776,7 +2712,7 @@ impl DiffRenderer {
             .active_context_menu_invoker
             .as_ref()
             .is_some_and(|id| id.as_ref() == "diff_editor_menu");
-        let diff_search_overlay = self.render_diff_search_overlay(theme, ui_scale_percent, cx);
+        let diff_search_row = self.render_diff_search_row(theme, ui_scale_percent, cx);
         let diff_bar = self.diff_bar(repo_id, window, cx);
 
         div()
@@ -2888,6 +2824,7 @@ impl DiffRenderer {
             )
             .when_some(disk_notice, |d, strip| d.child(strip))
             .when_some(engine_notice, |d, strip| d.child(strip))
+            .when_some(diff_search_row, |d, row| d.child(row))
             .child(
                 div()
                     .id("diff_body_container")
@@ -2908,7 +2845,6 @@ impl DiffRenderer {
                     "↑↓ Changes · Alt ↑↓ Files · Esc Back"
                 },
             ))
-            .when_some(diff_search_overlay, |d, overlay| d.child(overlay))
             .child(DiffTextSelectionTracker {
                 view: cx.entity().into(),
             })

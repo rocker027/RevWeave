@@ -29,6 +29,7 @@ pub(super) struct WindowLaunchConfig {
     /// been restored. Constructors keep the historical existing-window
     /// behavior unless the executable explicitly carries a different choice.
     pub(super) browser_open_target: BrowserOpenTarget,
+    pub(super) browser_action: Option<gitcomet_state::browser_action::BrowserAction>,
 }
 
 #[derive(Clone)]
@@ -100,6 +101,7 @@ impl BrowserOpenTarget {
 pub struct BrowserOpenRequest {
     pub path: Option<PathBuf>,
     pub target: BrowserOpenTarget,
+    pub action: Option<gitcomet_state::browser_action::BrowserAction>,
 }
 
 pub(crate) fn main_window_min_size_for_percent(percent: u32) -> Size<Pixels> {
@@ -164,6 +166,7 @@ impl UiLaunch {
             backend,
             extensions: gitcomet_extension_api::Registry::default(),
             initial_request: BrowserOpenRequest {
+                action: None,
                 path: None,
                 target: BrowserOpenTarget::ExistingWindow,
             },
@@ -235,6 +238,7 @@ impl UiLaunch {
         let window_readiness = readiness.clone();
         let mut launch = normal_launch_config(initial_request.path, startup_crash_report);
         launch.browser_open_target = initial_request.target;
+        launch.browser_action = initial_request.action;
         {
             let _stage = gitcomet_core::startup_trace::span("graphics_device_precheck");
             ensure_graphics_device_available("main GPUI window launch")?;
@@ -291,6 +295,7 @@ impl UiLaunch {
                 ..Default::default()
             },
             browser_open_target: BrowserOpenTarget::ExistingWindow,
+            browser_action: None,
         };
         match run_with_panic_guard("focused diff GPUI launch", move || {
             run_windowed_app(
@@ -379,6 +384,7 @@ pub(super) fn normal_launch_config(
         app_id: identity::current().window_app_id(WindowKind::Main),
         view_config,
         browser_open_target: BrowserOpenTarget::ExistingWindow,
+        browser_action: None,
     }
 }
 
@@ -394,6 +400,7 @@ pub(super) fn normal_launch_config_with_initial_repository(
             startup_crash_report,
         ),
         browser_open_target: BrowserOpenTarget::ExistingWindow,
+        browser_action: None,
     }
 }
 
@@ -449,6 +456,7 @@ pub(super) fn focused_mergetool_launch_config(
             workspace: WorkspaceBootstrap::LegacySession,
         },
         browser_open_target: BrowserOpenTarget::ExistingWindow,
+        browser_action: None,
     }
 }
 
@@ -705,6 +713,7 @@ pub(super) fn open_initial_gitcomet_windows_after_workspace_initialization(
             backend,
             BrowserOpenRequest {
                 path: Some(path),
+                action: launch.browser_action.clone(),
                 // With no restored repository, the startup window is the
                 // natural destination even when future forwarded opens are
                 // configured to create new windows.

@@ -1,3 +1,4 @@
+mod change_search;
 mod tag_push;
 use crate::util::git_workdir_cmd_for as util_git_workdir_cmd_for;
 use gitcomet_core::conflict_session::ConflictSession;
@@ -73,6 +74,7 @@ mod lfs;
 mod line_stats;
 mod log;
 mod maintenance;
+mod merge_preview;
 mod mergetool;
 mod mergetool_builtin;
 pub(crate) mod object_store;
@@ -1088,6 +1090,15 @@ impl GitRepository for GixRepo {
         self.recent_commit_messages_impl(limit)
     }
 
+    fn search_changes(
+        &self,
+        query: &gitcomet_core::history_find::ChangeQuery,
+        cancellation: &CancellationToken,
+    ) -> Result<gitcomet_core::history_find::ChangeResults> {
+        let _operation = self.operation_lease()?;
+        self.search_changes_impl(query, cancellation)
+    }
+
     fn agent_checkpoints(
         &self,
         limit: usize,
@@ -1241,6 +1252,25 @@ impl GitRepository for GixRepo {
         let _operation = self.operation_lease()?;
         self.require_bare_head_available()?;
         self.squash_commits_with_output_impl(oldest, expected_head, message)
+    }
+
+    fn review_file_at_commit(
+        &self,
+        commit: &CommitId,
+        path: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(gitcomet_core::domain::FileMode, String)>> {
+        let _operation = self.operation_lease()?;
+        self.review_file_at_commit_impl(commit, path, cancellation)
+    }
+
+    fn review_blob_text(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let _operation = self.operation_lease()?;
+        self.review_blob_text_impl(id, cancellation)
     }
 
     fn diff_unified(&self, target: &DiffTarget) -> Result<String> {
@@ -2162,7 +2192,19 @@ impl GitRepository for GixRepo {
         cancellation: &CancellationToken,
     ) -> Result<gitcomet_core::worktree_finish::IntegrationPreview> {
         let _operation = self.operation_lease()?;
-        self.integration_preview_impl(target, source, cancellation)
+        crate::util::with_local_objects_only(|| {
+            self.integration_preview_impl(target, source, cancellation)
+        })
+    }
+
+    fn merge_sequence_preview(
+        &self,
+        target: &CommitId,
+        sources: &[CommitId],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<gitcomet_core::worktree_finish::MergePrediction>> {
+        let _operation = self.operation_lease()?;
+        self.merge_sequence_preview_impl(target, sources, cancellation)
     }
 
     fn finish_snapshot(
@@ -2242,7 +2284,7 @@ impl GitRepository for GixRepo {
     fn check_merge_ignored_collisions(&self, source: &CommitId) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.check_merge_ignored_collisions_impl(source)
+        crate::util::with_local_objects_only(|| self.preview_merge_ignored_collisions(source))
     }
 
     fn rollback_to_head_checked(

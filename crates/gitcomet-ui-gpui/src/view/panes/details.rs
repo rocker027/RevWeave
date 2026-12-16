@@ -71,6 +71,7 @@ pub(in crate::view) struct ComparisonCardCache {
 }
 
 pub(in super::super) struct DetailsPaneView {
+    pub(in crate::view) pending_review_filter: Option<crate::view::browser_action::PendingFilter>,
     pub(in crate::view) file_controllers: std::cell::RefCell<
         FxHashMap<
             (RepoId, crate::view::rows::FileListId),
@@ -701,6 +702,7 @@ impl DetailsPaneView {
             default_file_list_sort,
             file_list_layout,
             file_list_layout_override: FxHashMap::default(),
+            pending_review_filter: None,
             file_controllers: Default::default(),
             status_section_order: std::cell::RefCell::new(Default::default()),
             status_footer_position: Default::default(),
@@ -2834,6 +2836,7 @@ impl DetailsPaneView {
         if switched_repo || prev_range_selection != next_range_selection {
             self.forget_file_list_view_state(crate::view::rows::FileListId::RangeFiles);
         }
+        self.apply_browser_filter(cx);
         if switched_repo {
             self.file_list_layout_override
                 .retain(|(_, list), _| !matches!(list, crate::view::rows::FileListId::Status(_)));

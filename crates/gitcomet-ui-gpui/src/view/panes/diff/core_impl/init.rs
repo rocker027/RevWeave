@@ -201,7 +201,6 @@ impl DiffRenderer {
         let diff_search_input = cx.new(|cx| {
             let mut input = components::TextInput::new(
                 components::TextInputOptions {
-                    placeholder: "Search diff".into(),
                     multiline: true,
                     chromeless: true,
                     ..Default::default()

@@ -33,6 +33,14 @@ Open **Reflog → AI checkpoints** to read up to 500 recent refs in
 date. This view leaves the [history filters](hidden-refs.md) unchanged. Choose
 **Refresh** to read new refs. The filter searches the ref, subject and commit ID.
 
+**Group identical trees** folds matching refs that have the same file snapshot.
+Click the arrow and count to see the individual refs. Filtering runs before
+grouping, so you can find a ref even when its group was collapsed. **Hide
+unchanged** hides a commit only when its sole parent has the same tree.
+Root commits, merges and entries with unknown parent data stay eligible.
+Both options start off and leave every ref intact. A pinned base stays fixed
+while you filter. Refresh reads a new list and clears the selection and base.
+
 Select a row to compare its recorded commit with HEAD. Choose **Set base** and
 then another row to compare two checkpoints. **Rescue branch…** opens a branch
 prompt at the selected commit with checkout off. The prompt uses the captured

@@ -10,6 +10,7 @@
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use gitcomet_core::merge::{ConfigValueSource, ConflictStyle, DEFAULT_MARKER_SIZE, DiffAlgorithm};
+use gitcomet_state::browser_action::BrowserAction;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -219,6 +220,11 @@ pub struct ExtractMergeFixturesConfig {
 pub enum AppMode {
     /// Full repository browser (default).
     Browser { path: Option<PathBuf> },
+    /// Repository browser with an explicit read-only destination.
+    Navigate {
+        path: PathBuf,
+        action: BrowserAction,
+    },
     /// Focused diff view.
     Difftool(DifftoolConfig),
     /// Focused merge view.
@@ -229,6 +235,12 @@ pub enum AppMode {
     Uninstall { dry_run: bool, local: bool },
     /// Generate merge fixtures from repository history.
     ExtractMergeFixtures(ExtractMergeFixturesConfig),
+}
+
+impl AppMode {
+    pub(crate) fn is_browser(&self) -> bool {
+        matches!(self, Self::Browser { .. } | Self::Navigate { .. })
+    }
 }
 
 /// What the command line asked for.
@@ -343,6 +355,33 @@ pub(crate) fn cli_command(about: &str) -> clap::Command {
                 .long("foreground")
                 .action(clap::ArgAction::SetTrue)
                 .help("Keep the browser attached to this terminal (default mode only)"),
+        )
+        .arg(
+            clap::Arg::new("compare")
+                .long("compare")
+                .value_name("FROM..TO")
+                .conflicts_with_all(["commit", "worktrees"])
+                .help("Compare two commits in the repository browser"),
+        )
+        .arg(
+            clap::Arg::new("pending")
+                .long("pending")
+                .requires("compare")
+                .action(clap::ArgAction::SetTrue)
+                .help("Show files still to review in --compare"),
+        )
+        .arg(
+            clap::Arg::new("commit")
+                .long("commit")
+                .value_name("REF")
+                .conflicts_with("worktrees")
+                .help("Reveal a commit in repository history"),
+        )
+        .arg(
+            clap::Arg::new("worktrees")
+                .long("worktrees")
+                .action(clap::ArgAction::SetTrue)
+                .help("Open the worktree workspace"),
         )
         .name(name.clone())
         .version(identity.version().to_owned())
@@ -791,6 +830,31 @@ fn parse_app_mode_from_args_env_and_config(
     parse_launch_from_args_env_and_config(args, env, git_config, about).map(|parsed| parsed.outcome)
 }
 
+fn browser_destination(matches: &clap::ArgMatches) -> Result<Option<BrowserAction>, String> {
+    let action = if let Some(range) = matches.get_one::<String>("compare") {
+        let (from, to) = range
+            .split_once("..")
+            .ok_or("Expected --compare FROM..TO.")?;
+        BrowserAction::Compare {
+            from: from.into(),
+            to: to.into(),
+            pending: matches.get_flag("pending"),
+        }
+    } else if let Some(reference) = matches.get_one::<String>("commit") {
+        BrowserAction::Commit {
+            reference: reference.clone(),
+        }
+    } else if matches.get_flag("worktrees") {
+        BrowserAction::Worktrees
+    } else {
+        return Ok(None);
+    };
+    if matches.subcommand().is_some() {
+        return Err("Browser navigation cannot be combined with a subcommand.".into());
+    }
+    Ok(Some(action))
+}
+
 fn parse_launch_from_args_env_and_config(
     args: Vec<OsString>,
     env: &dyn EnvLookup,
@@ -807,27 +871,33 @@ fn parse_launch_from_args_env_and_config(
                     cli,
                     matches.get_flag("foreground"),
                     matches.get_one::<PathBuf>("startup_socket").cloned(),
+                    browser_destination(&matches),
                 )
             })
         });
     match parsed {
-        Ok((cli, foreground, startup_socket)) => match cli.command {
-            None => Ok(AppMode::Browser { path: cli.path }),
-            Some(Command::Difftool(args)) => {
+        Ok((cli, foreground, startup_socket, action)) => match (cli.command, action?) {
+            (None, Some(action)) => {
+                let path = cli.path.unwrap_or_else(|| PathBuf::from("."));
+                action.validate(&path)?;
+                Ok(AppMode::Navigate { path, action })
+            }
+            (None, None) => Ok(AppMode::Browser { path: cli.path }),
+            (Some(Command::Difftool(args)), _) => {
                 resolve_difftool_with_env(args, env).map(AppMode::Difftool)
             }
-            Some(Command::Mergetool(args)) => {
+            (Some(Command::Mergetool(args)), _) => {
                 resolve_mergetool_with_config(args, env, git_config).map(AppMode::Mergetool)
             }
-            Some(Command::Setup(args)) => Ok(AppMode::Setup {
+            (Some(Command::Setup(args)), _) => Ok(AppMode::Setup {
                 dry_run: args.dry_run,
                 local: args.local,
             }),
-            Some(Command::Uninstall(args)) => Ok(AppMode::Uninstall {
+            (Some(Command::Uninstall(args)), _) => Ok(AppMode::Uninstall {
                 dry_run: args.dry_run,
                 local: args.local,
             }),
-            Some(Command::ExtractMergeFixtures(args)) => {
+            (Some(Command::ExtractMergeFixtures(args)), _) => {
                 resolve_extract_merge_fixtures(args).map(AppMode::ExtractMergeFixtures)
             }
         }
@@ -856,6 +926,20 @@ fn parse_launch_from_args_env_and_config(
             } else {
                 &[][..]
             };
+            // Malformed browser options must never become an external diff or merge.
+            if compat_args
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| {
+                    let flag = arg.to_str().unwrap_or_default().split('=').next();
+                    matches!(
+                        flag,
+                        Some("--compare" | "--commit" | "--pending" | "--worktrees")
+                    )
+                })
+            {
+                return Err(clap_err.to_string());
+            }
             if let Some(mode) =
                 parse_compat_external_mode_with_config(compat_args, env, git_config)?
             {

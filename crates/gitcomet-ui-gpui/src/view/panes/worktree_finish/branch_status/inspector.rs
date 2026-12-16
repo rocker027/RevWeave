@@ -107,9 +107,11 @@ fn header_section(
                             scaled_px(12.0),
                         ))
                         .on_click(theme, cx, move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            crate::clipboard::write_text(
+                                cx,
                                 branch_name.clone(),
-                            ));
+                                crate::clipboard::CopySource::ContextMenu,
+                            );
                         })
                         .gitcomet_tooltip(
                             theme,
@@ -256,7 +258,11 @@ fn latest_commit_card(
     let sha_button = components::Button::new("branch_status_copy_sha", short_sha)
         .style(components::ButtonStyle::Outlined)
         .on_click(theme, cx, move |_, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(full_sha.clone()));
+            crate::clipboard::write_text(
+                cx,
+                full_sha.clone(),
+                crate::clipboard::CopySource::CommitSha,
+            );
         })
         .gitcomet_tooltip(
             theme,

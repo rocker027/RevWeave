@@ -602,6 +602,11 @@ impl ActionBarView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(in crate::view) fn view_tabs_for_test(&self) -> Option<&ViewTabs> {
+        self.view_tabs.as_ref()
+    }
+
     pub(in crate::view) fn set_view_tabs(
         &mut self,
         tabs: Option<ViewTabs>,
@@ -632,6 +637,7 @@ impl ActionBarView {
         let root = self.root_view.clone();
         window.defer(cx, move |window, cx| {
             let _ = root.update(cx, |root, cx| {
+                root.leave_finish_for_navigation(cx);
                 root.show_repository_canvas(cx);
                 root.select_routed_view(RoutedArea::Main, index, window, cx)
             });
@@ -693,12 +699,14 @@ impl ActionBarView {
                 tab.gitcomet_tooltip(theme, title)
             });
             if index.is_none() {
-                let worktree_label = match self
-                    .active_repo()
-                    .and_then(|repo| repo.worktrees.ready())
-                {
-                    Some(trees) => format!("{} {}", text(cx, "Worktrees", "工作樹"), trees.len()),
-                    None => text(cx, "Worktrees", "工作樹").to_owned(),
+                let worktrees_text = text(cx, "Worktrees", "工作樹");
+                let worktree_label = match (
+                    &tabs.worktrees_note,
+                    self.active_repo().and_then(|repo| repo.worktrees.ready()),
+                ) {
+                    (Some(note), _) => format!("{worktrees_text} · {note}"),
+                    (None, Some(trees)) => format!("{worktrees_text} {}", trees.len()),
+                    (None, None) => worktrees_text.to_owned(),
                 };
                 let worktrees = components::BarTab::new("repository_view_worktrees")
                     .label(worktree_label)
@@ -711,8 +719,10 @@ impl ActionBarView {
                         cx.listener(|this, _, window, cx| {
                             let root = this.root_view.clone();
                             window.defer(cx, move |window, cx| {
-                                let _ =
-                                    root.update(cx, |root, cx| root.open_worktree_page(window, cx));
+                                let _ = root.update(cx, |root, cx| {
+                                    root.leave_finish_for_navigation(cx);
+                                    root.open_worktree_page(window, cx)
+                                });
                             });
                         }),
                     );

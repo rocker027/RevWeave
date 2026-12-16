@@ -1196,6 +1196,19 @@ pub trait GitRepository: Send + Sync {
             "recent commit messages are not implemented for this backend",
         )))
     }
+    /// Literal pickaxe search over committed changes, independently of the
+    /// pages loaded into the history graph.
+    fn search_changes(
+        &self,
+        _query: &crate::history_find::ChangeQuery,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::history_find::ChangeResults> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "change search unavailable",
+        )))
+    }
+
     fn reflog_head(&self, limit: usize) -> Result<Vec<ReflogEntry>>;
     /// Read checkpoint refs on demand, independently of normal graph visibility.
     fn agent_checkpoints(
@@ -1285,6 +1298,29 @@ pub trait GitRepository: Send + Sync {
         let result = result?;
         cancellation.check_cancelled()?;
         Ok(result)
+    }
+
+    /// Read a literal path at a pinned commit. Missing files are distinct
+    /// from unreadable, binary or non-regular tree entries.
+    fn review_file_at_commit(
+        &self,
+        _commit: &CommitId,
+        _path: &Path,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<(crate::domain::FileMode, String)>> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "file snapshot unavailable",
+        )))
+    }
+
+    /// Read bounded UTF-8 text for an exact reviewed blob, without evaluating
+    /// revision expressions, attributes, pathspecs or working tree filters.
+    fn review_blob_text(
+        &self,
+        _id: &str,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        Ok(None)
     }
 
     fn diff_unified(&self, target: &DiffTarget) -> Result<String>;
@@ -2397,6 +2433,20 @@ pub trait GitRepository: Send + Sync {
         cancellation.check_cancelled()?;
         Err(Error::new(ErrorKind::Unsupported(
             "integration preview is not implemented for this backend",
+        )))
+    }
+
+    /// Simulate ordinary merges in order using only local commits. Return one
+    /// result per source, with NotRun after the first conflict or unknown.
+    fn merge_sequence_preview(
+        &self,
+        _target: &CommitId,
+        _sources: &[CommitId],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::worktree_finish::MergePrediction>> {
+        cancellation.check_cancelled()?;
+        Err(Error::new(ErrorKind::Unsupported(
+            "merge sequence preview is not implemented for this backend",
         )))
     }
 

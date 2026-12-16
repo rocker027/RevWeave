@@ -2173,6 +2173,9 @@ fn slow_large_file_and_remote_tag_loads_do_not_block_other_repo_metadata() {
 
 #[test]
 fn schedule_effect_dispatches_many_variants_with_repo_present() {
+    use crate::model::PendingGitUndoKind;
+    use crate::msg::{InternalMsg, RepoActionKind};
+
     struct Backend;
     impl GitBackend for Backend {
         fn open(&self, _path: &Path) -> std::result::Result<Arc<dyn GitRepository>, Error> {
@@ -2452,14 +2455,14 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
                 repo_id,
                 name: "topic".to_string(),
             },
-            1,
+            2,
         ),
         (
             Effect::ForceDeleteBranch {
                 repo_id,
                 name: "topic".to_string(),
             },
-            1,
+            2,
         ),
         (
             Effect::RepoCommand(RepoCommandEffect::ExportPatch {
@@ -2892,7 +2895,7 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
             1,
         ),
         (Effect::ApplyStash { repo_id, index: 0 }, 1),
-        (Effect::PopStash { repo_id, index: 0 }, 1),
+        (Effect::PopStash { repo_id, index: 0 }, 2),
         (Effect::DropStash { repo_id, index: 0 }, 2),
     ];
 
@@ -2919,6 +2922,24 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
             effect,
             Effect::References(ReferenceEffect::LoadHeadBranch { .. })
         );
+        let stash_change = match &effect {
+            Effect::PopStash { .. } => Some(RepoActionKind::PopStash),
+            Effect::DropStash { .. } => Some(RepoActionKind::DropStash),
+            _ => None,
+        };
+        let deletion = match &effect {
+            Effect::DeleteBranch { name, .. } => Some((
+                PendingGitUndoKind::DeleteBranch,
+                RepoActionKind::DeleteBranch,
+                format!("refs/heads/{name}"),
+            )),
+            Effect::ForceDeleteBranch { name, .. } => Some((
+                PendingGitUndoKind::ForceDeleteBranch,
+                RepoActionKind::ForceDeleteBranch,
+                format!("refs/heads/{name}"),
+            )),
+            _ => None,
+        };
         let mut effect_state = state.clone();
         if let Effect::LoadCommitDetails { commit_id, .. } = &effect {
             // A detail load is useful only while its commit is selected.
@@ -2937,36 +2958,61 @@ fn schedule_effect_dispatches_many_variants_with_repo_present() {
         );
         // Every task owns a sender clone, so disconnection means this effect's
         // work is done and no message can leak into the next effect's count.
-        let mut received = 0;
+        let mut received = Vec::new();
         let mut refreshed_mode = false;
         loop {
-            match msg_rx.recv_timeout(Duration::from_secs(10)) {
-                // The Git-operation envelope, skipped as in `recv_effect_message`.
-                Ok(Msg::Internal(
-                    crate::msg::InternalMsg::GitOperationStarted { .. }
-                    | crate::msg::InternalMsg::GitOperationEvent { .. },
-                )) => {}
-                Ok(Msg::Internal(crate::msg::InternalMsg::RepositoryModeLoaded {
-                    repo_id: completed_repo,
-                    result,
-                })) => {
-                    assert_eq!(completed_repo, repo_id);
-                    assert!(matches!(
+            match recv_effect_message(&msg_rx, Duration::from_secs(10)) {
+                Ok(message) => {
+                    if let Msg::Internal(InternalMsg::RepositoryModeLoaded {
+                        repo_id: completed_repo,
                         result,
-                        Ok((gitcomet_core::domain::RepositoryMode::WorkingTree, None))
-                    ));
-                    assert!(!refreshed_mode, "{kind}: duplicate mode refresh");
-                    refreshed_mode = true;
-                    received += 1;
+                    }) = &message
+                    {
+                        assert_eq!(*completed_repo, repo_id);
+                        assert!(matches!(
+                            result,
+                            Ok((gitcomet_core::domain::RepositoryMode::WorkingTree, None))
+                        ));
+                        assert!(!refreshed_mode, "{kind}: duplicate mode refresh");
+                        refreshed_mode = true;
+                    }
+                    received.push(message);
                 }
-                Ok(_) => received += 1,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     panic!("{kind}: work still running after 10s")
                 }
             }
         }
-        assert_eq!(received, expected_messages, "{kind}");
+        assert_eq!(received.len(), expected_messages, "{kind}");
+        if let Some((undo_kind, action, branch)) = deletion {
+            // UnsupportedRepo cannot read the tip or delete a branch. The journal
+            // still receives one observation before the one failed completion.
+            assert!(
+                matches!(
+                    received.as_slice(),
+                    [Msg::Internal(InternalMsg::GitUndoRefObserved {
+                        repo_id: observed, kind: undo, reference, value: None,
+                    }), Msg::Internal(InternalMsg::RepoActionFinished {
+                        repo_id: completed, action: finished, result: Err(_),
+                    })] if *observed == repo_id && *completed == repo_id
+                        && *undo == undo_kind && reference == &branch && *finished == action
+                ),
+                "{kind}: expected the undo observation followed by the action result"
+            );
+        }
+        if let Some(action) = stash_change {
+            assert!(
+                matches!(
+                    received.as_slice(),
+                    [Msg::LoadStashes { repo_id: reload },
+                     Msg::Internal(InternalMsg::RepoActionFinished {
+                        repo_id: completed, action: finished, result: Err(_),
+                    })] if *reload == repo_id && *completed == repo_id && *finished == action
+                ),
+                "{kind}: expected a stash reload followed by the action result"
+            );
+        }
         assert_eq!(refreshed_mode, expects_mode_refresh, "{kind}");
     }
     // Workers still running while the process exits crashed the macOS runner

@@ -1,6 +1,7 @@
 //! Orca-assisted repair of an interrupted merge at its original worktree.
 
 mod fast_forward;
+pub mod review;
 mod sequencer;
 pub use fast_forward::repair_fast_forward;
 pub use sequencer::SequencerRepair;

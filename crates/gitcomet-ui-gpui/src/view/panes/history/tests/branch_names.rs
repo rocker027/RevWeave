@@ -591,6 +591,107 @@ fn history_branch_names_repositions_headers_and_separates_hover_regions(
     });
 }
 
+#[gpui::test]
+fn narrow_history_keeps_commit_titles_and_restores_column_widths(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::appearance::pin_compact_for_test);
+    let commits = vec![
+        commit("tip", &["base"], "補上使用指南"),
+        commit("base", &[], "建立閱讀清單與分頁設定"),
+    ];
+    let (view, cx, mut state, store) = refresh::mount(cx, Arc::new(log_page(commits, None)));
+    let repo = &mut state.repos[0];
+    repo.head_branch = Loadable::Ready("main".into());
+    repo.head_branch_rev += 1;
+    repo.branches = Loadable::Ready(Arc::new(vec![branch("main", "tip")]));
+    repo.branches_rev += 1;
+    store.replace_snapshot_for_test(Arc::new(state.clone()));
+    ensure_history_cache_for_tests(cx, &view, Arc::new(state));
+    let history = cx.update(|_, app| view.read(app).main_pane.read(app).history_view.clone());
+    cx.update(|_, app| {
+        history.update(app, |h, cx| {
+            h.set_history_branch_names(HistoryBranchNamesMode::SeparateColumn, cx);
+            h.history_col_branch_manual = true;
+            h.history_col_branch = px(174.0);
+            h.history_col_graph = px(128.0);
+            cx.notify();
+        });
+    });
+    cx.simulate_resize(size(px(960.0), px(826.0)));
+    redraw(cx);
+    redraw(cx);
+    let message = cx.debug_bounds("history_message_header_cell").unwrap();
+    assert!(
+        message.size.width >= px(200.0),
+        "unreadable message: {message:?}"
+    );
+    let graph = cx.debug_bounds("history_graph_header_cell").unwrap();
+    assert!(cx.debug_bounds("history_ref_header_cell").is_none());
+    assert!(cx.debug_bounds("history_col_resize_branch").is_none());
+    assert!(cx.debug_bounds("history_col_resize_graph").is_none());
+    assert_eq!(graph.right(), message.left());
+    let marker = tip_ref_marker(HistoryBranchNamesMode::Inline);
+    assert!(marker.left() >= message.left() && marker.right() < message.center().x);
+    let row = cx.debug_bounds("history_row_0").unwrap();
+    cx.update(|window, app| {
+        window.refresh();
+        let _ = window.draw(app);
+        assert!(
+            graph_discs_at(
+                &window.painted_quads(),
+                graph,
+                row.center().y,
+                window.scale_factor()
+            )
+            .next()
+            .is_some()
+        );
+    });
+
+    // At an intermediate width the refs have their own column again, but
+    // neither handle can move right without eating into the message.
+    let refs = (980..=1280)
+        .step_by(20)
+        .find_map(|width| {
+            cx.simulate_resize(size(px(width as f32), px(826.0)));
+            redraw(cx);
+            redraw(cx);
+            cx.debug_bounds("history_ref_header_cell")
+        })
+        .expect("room for the ref column again");
+    let graph = cx.debug_bounds("history_graph_header_cell").unwrap();
+    let handle = cx
+        .debug_bounds("history_col_resize_graph")
+        .unwrap()
+        .center();
+    assert_eq!(refs.right(), graph.left());
+    assert_eq!(handle.x, graph.right());
+    assert!(refs.size.width < px(174.0));
+    let target = handle + point(px(20.0), px(0.0));
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    redraw(cx);
+
+    cx.simulate_resize(size(px(1800.0), px(900.0)));
+    redraw(cx);
+    redraw(cx);
+    assert_eq!(
+        cx.debug_bounds("history_ref_header_cell")
+            .unwrap()
+            .size
+            .width,
+        px(174.0)
+    );
+    assert_eq!(
+        cx.debug_bounds("history_graph_header_cell")
+            .unwrap()
+            .size
+            .width,
+        px(128.0)
+    );
+    assert!(cx.debug_bounds("history_author_header_cell").is_some());
+}
+
 /// The branch column widens to show the leading chip's name in full, stays
 /// within its cap, gives way to a dragged width, and a double-click on its
 /// handle hands the width back to the names.

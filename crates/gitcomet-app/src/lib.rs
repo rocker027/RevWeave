@@ -210,7 +210,7 @@ impl AppLaunch {
         let parsed = match parsed {
             Ok(parsed) => {
                 let is_cli_browser = matches!(entry, LaunchEntry::Cli)
-                    && matches!(parsed.outcome, CliOutcome::Run(AppMode::Browser { .. }));
+                    && matches!(&parsed.outcome, CliOutcome::Run(mode) if mode.is_browser());
                 if parsed.startup_socket.is_some()
                     && (!is_cli_browser || !cfg!(all(unix, feature = "ui-gpui-runtime")))
                 {
@@ -239,12 +239,8 @@ impl AppLaunch {
                     on_ready = Some(Box::new(move || process_launch::notify_ready(&endpoint)));
                 }
                 #[cfg(feature = "ui-gpui-runtime")]
-                if is_cli_browser
-                    && let CliOutcome::Run(AppMode::Browser { path }) = &parsed.outcome
-                {
-                    match browser_instance::forward_if_running(|| {
-                        launch::browser_request(path.clone())
-                    }) {
+                if is_cli_browser && let CliOutcome::Run(mode) = &parsed.outcome {
+                    match browser_instance::forward_if_running(|| launch::browser_request(mode)) {
                         Ok(true) => return launch::finish_browser_forward(on_ready.take()),
                         Ok(false) => {}
                         Err(error) => {
