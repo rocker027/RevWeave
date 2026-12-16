@@ -418,3 +418,84 @@ fn clone_repo_browse_opens_at_the_typed_parent_folder(cx: &mut gpui::TestAppCont
     let _ = std::fs::remove_dir_all(&parent);
     assert_eq!(directory, Some(parent));
 }
+
+#[gpui::test]
+fn clone_repo_remote_search_populates_ssh_and_https_urls(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+
+    let mut gh = gitcomet_state::session::IntegrationConnection::default_github();
+    gh.connected = true;
+    gh.username = Some("rocker027".to_string());
+    let sample_repo = gitcomet_integrations::RemoteRepository {
+        id: "1".to_string(),
+        name: "RevWeave".to_string(),
+        full_name: "rocker027/RevWeave".to_string(),
+        description: Some("Desktop Git client".to_string()),
+        ssh_url: "git@github.com:rocker027/RevWeave.git".to_string(),
+        https_url: "https://github.com/rocker027/RevWeave.git".to_string(),
+        web_url: "https://github.com/rocker027/RevWeave".to_string(),
+        private: false,
+        default_branch: Some("master".to_string()),
+        updated_at: None,
+        provider: gitcomet_integrations::ProviderKind::GitHub,
+        connection_id: gh.id.clone(),
+        host: "github.com".to_string(),
+    };
+
+    cx.update(|window, app| {
+        crate::app::bind_text_input_keys_for_test(app);
+        view.update(app, |this, cx| {
+            this.popover_host.update(cx, |host, cx| {
+                host.open_popover_at(
+                    PopoverKind::CloneRepo,
+                    gpui::point(gpui::px(120.0), gpui::px(72.0)),
+                    window,
+                    cx,
+                );
+                host.clone_remote_search.connected = vec![gh.clone()];
+                host.clone_remote_search.results = vec![sample_repo.clone()];
+                host.clone_remote_search.loading = false;
+                host.clone_remote_search.protocol =
+                    crate::view::panels::popover::clone_repo::CloneUrlProtocol::Ssh;
+                cx.notify();
+            });
+        });
+        let _ = window.draw(app);
+    });
+
+    click_debug_selector(cx, "clone_remote_repo_row_0");
+    cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+    let ssh_selected = cx.update(|_window, app| {
+        view.read(app)
+            .popover_host
+            .read(app)
+            .clone_repo_url_input
+            .read(app)
+            .text()
+            .to_string()
+    });
+    assert_eq!(ssh_selected, "git@github.com:rocker027/RevWeave.git");
+
+    click_debug_selector(cx, "clone_remote_proto_https");
+    cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+    click_debug_selector(cx, "clone_remote_repo_row_0");
+    cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+    let https_selected = cx.update(|_window, app| {
+        view.read(app)
+            .popover_host
+            .read(app)
+            .clone_repo_url_input
+            .read(app)
+            .text()
+            .to_string()
+    });
+    assert_eq!(https_selected, "https://github.com/rocker027/RevWeave.git");
+}

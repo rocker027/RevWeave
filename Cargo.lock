@@ -2600,6 +2600,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitcomet-integrations"
+version = "1.1.10"
+dependencies = [
+ "gitcomet-base",
+ "gitcomet-core",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "gitcomet-markdown"
 version = "1.1.10"
 dependencies = [
@@ -2790,6 +2807,7 @@ dependencies = [
  "gitcomet-extension-api",
  "gitcomet-extension-example",
  "gitcomet-git-gix",
+ "gitcomet-integrations",
  "gitcomet-markdown",
  "gitcomet-perf",
  "gitcomet-state",

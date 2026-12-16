@@ -686,10 +686,31 @@ pub(super) fn run_command_with_timeout_auth(
     )
 }
 
-/// The askpass helper and staged auth for a command that may prompt.
+/// The askpass helper, optional integration SSH config, and staged auth for a
+/// command that may prompt or reach a remote host.
 struct AskpassContext {
     script: gitcomet_core::auth::askpass::AskPassScript,
+    _ssh_config: Option<gitcomet_core::auth::ssh_config::IntegrationSshConfigGuard>,
     auth: Option<PromptAuth>,
+}
+
+fn command_workdir_has_custom_ssh_command(cmd: &Command) -> bool {
+    let mut args = cmd.get_args();
+    while let Some(arg) = args.next() {
+        if arg == std::ffi::OsStr::new("-C") {
+            let Some(workdir) = args.next() else {
+                break;
+            };
+            let Ok(repo) = gix::open(Path::new(workdir)) else {
+                return false;
+            };
+            return repo
+                .config_snapshot()
+                .string("core.sshCommand")
+                .is_some_and(|value| !value.is_empty());
+        }
+    }
+    false
 }
 
 impl AskpassContext {
@@ -701,7 +722,22 @@ impl AskpassContext {
         let script = create_askpass_script()
             .map_err(|error| Error::from(error).with_context("create Git askpass helper", None))?;
         configure_git_auth_prompt(cmd, auth.as_ref(), &script);
-        Ok(Some(Self { script, auth }))
+        let ssh_config = if !gitcomet_core::auth::ssh_config::integration_ssh_bindings().is_empty()
+            && !command_workdir_has_custom_ssh_command(cmd)
+        {
+            gitcomet_core::auth::ssh_config::configure_integration_ssh_command(cmd).map_err(
+                |error| {
+                    Error::from(error).with_context("configure integration SSH key settings", None)
+                },
+            )?
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            script,
+            _ssh_config: ssh_config,
+            auth,
+        }))
     }
 
     /// The command's auth outcome; appends the host prompt git saw and, when

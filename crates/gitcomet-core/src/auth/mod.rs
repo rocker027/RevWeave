@@ -1,9 +1,15 @@
 pub mod askpass;
 mod challenge;
+pub mod ssh_config;
 
 pub use askpass::validate_passphrase;
 pub use challenge::{
     AuthChallenge, AuthOutcome, PassphraseValidation, remember_verified_passphrase,
+};
+pub use ssh_config::{
+    HostSshKeyBinding, IntegrationSshConfigGuard, SshConfigError, clear_integration_ssh_bindings,
+    configure_integration_ssh_command, configure_integration_ssh_command_with_bindings,
+    integration_ssh_bindings, set_integration_ssh_bindings,
 };
 
 use std::collections::BTreeMap;

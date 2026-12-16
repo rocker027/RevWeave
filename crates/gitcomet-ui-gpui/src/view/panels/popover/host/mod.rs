@@ -328,6 +328,7 @@ impl PopoverHost {
                 cx,
             )
         });
+        let clone_remote_search = clone_repo::CloneRemoteSearchState::new(window, cx);
 
         let create_tag_input = cx.new(|cx| {
             components::TextInput::new(
@@ -651,6 +652,20 @@ impl PopoverHost {
                 |this, _window, cx| this.submit_clone_repo(cx),
             ));
         }
+        prompt_input_subscriptions.push(cx.observe(
+            &clone_remote_search.search_input,
+            |this, input, cx| {
+                if !matches!(this.popover, Some(PopoverKind::CloneRepo)) {
+                    return;
+                }
+                let enter_pressed = input.update(cx, |i, _| i.take_enter_pressed());
+                if enter_pressed {
+                    this.trigger_clone_remote_search(false, cx);
+                } else {
+                    this.trigger_clone_remote_search(true, cx);
+                }
+            },
+        ));
         prompt_input_subscriptions.push(Self::prompt_enter_subscription(
             &create_tag_input,
             window,
@@ -998,6 +1013,7 @@ impl PopoverHost {
             picker_prompt_scroll: ScrollHandle::new(),
             clone_repo_url_input,
             clone_repo_parent_dir_input,
+            clone_remote_search,
             create_tag_input,
             create_tag_message_input,
             create_tag_message_scroll,
@@ -2357,6 +2373,7 @@ impl PopoverHost {
                         input.set_text(parent_text, cx);
                         cx.notify();
                     });
+                    self.on_clone_repo_popover_opened(cx);
                     let focus = self
                         .clone_repo_url_input
                         .read_with(cx, |i, _| i.focus_handle());

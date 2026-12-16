@@ -13,6 +13,7 @@ members = [
   "crates/gitcomet-extension-example",
   "crates/gitcomet-extension-example-app",
   "crates/gitcomet-git-gix",
+  "crates/gitcomet-integrations",
   "crates/gitcomet-markdown",
   "crates/gitcomet-perf",
   "crates/gitcomet-state",
@@ -87,6 +88,7 @@ default-members = [
   "crates/gitcomet-conflict-resolver",
   "crates/gitcomet-core",
   "crates/gitcomet-git-gix",
+  "crates/gitcomet-integrations",
   "crates/gitcomet-markdown",
   "crates/gitcomet-perf",
   "crates/gitcomet-state",
@@ -125,6 +127,7 @@ gitcomet-extension-example = { path = "crates/gitcomet-extension-example" }
 gitcomet-filesystem-native = { path = "crates/gitcomet-filesystem-native" }
 gitcomet-fs-watch = { path = "crates/gitcomet-fs-watch" }
 gitcomet-git-gix = { path = "crates/gitcomet-git-gix" }
+gitcomet-integrations = { path = "crates/gitcomet-integrations" }
 gitcomet-markdown = { path = "crates/gitcomet-markdown" }
 gitcomet-perf = { path = "crates/gitcomet-perf" }
 gitcomet-state = { path = "crates/gitcomet-state" }

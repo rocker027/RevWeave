@@ -4,6 +4,9 @@ use gitcomet_core::auth::askpass::{
     configure_git_auth_prompt, create_askpass_script, git_command_timeout, resolve_auth_outcome,
     resolve_git_auth,
 };
+use gitcomet_core::auth::ssh_config::{
+    IntegrationSshConfigGuard, configure_integration_ssh_command,
+};
 use gitcomet_core::auth::{AuthOutcome, StagedGitAuth};
 use gitcomet_core::error::{Error, ErrorKind, GitFailure, GitFailureId};
 use gitcomet_core::process::{bytes_to_text_preserving_utf8, git_command};
@@ -307,13 +310,20 @@ pub(super) fn schedule_clone_repo(
             .stdin(Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0");
 
-        let (askpass_script, prompt_auth) = match (|| {
+        let (askpass_script, prompt_auth, _ssh_config_guard) = match (|| {
             let auth = resolve_git_auth(auth);
             let script = create_askpass_script().map_err(|e| {
                 Error::from(e).with_context("create Git authentication prompt script", None)
             })?;
             configure_git_auth_prompt(&mut cmd, auth.as_ref(), &script);
-            Ok::<(AskPassScript, Option<PromptAuth>), Error>((script, auth))
+            let ssh_config_guard = configure_integration_ssh_command(&mut cmd).map_err(|e| {
+                Error::from(e).with_context("configure integration SSH key settings", None)
+            })?;
+            Ok::<(AskPassScript, Option<PromptAuth>, Option<IntegrationSshConfigGuard>), Error>((
+                script,
+                auth,
+                ssh_config_guard,
+            ))
         })() {
             Ok(context) => context,
             Err(err) => {

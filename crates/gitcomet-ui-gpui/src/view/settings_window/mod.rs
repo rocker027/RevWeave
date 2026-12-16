@@ -398,6 +398,7 @@ enum SettingsCategory {
     FileEditing,
     GitLog,
     Remotes,
+    Integrations,
     LargeFiles,
     Tags,
     Maintenance,
@@ -419,6 +420,7 @@ impl SettingsCategory {
         SettingsCategory::FileEditing,
         SettingsCategory::GitLog,
         SettingsCategory::Remotes,
+        SettingsCategory::Integrations,
         SettingsCategory::LargeFiles,
         SettingsCategory::Tags,
         SettingsCategory::Maintenance,
@@ -440,6 +442,7 @@ impl SettingsCategory {
             Self::FileEditing => ("File editing", "檔案編輯"),
             Self::GitLog => ("Git log", "Git 歷史"),
             Self::Remotes => ("Remotes", "遠端"),
+            Self::Integrations => ("Integrations", "整合服務"),
             Self::LargeFiles => ("Large files", "大型檔案"),
             Self::Tags => ("Tags", "標籤"),
             Self::Maintenance => ("Maintenance", "維護"),
@@ -463,6 +466,7 @@ impl SettingsCategory {
             Self::FileEditing => "icons/pencil.svg",
             Self::GitLog => "icons/history.svg",
             Self::Remotes => "icons/cloud.svg",
+            Self::Integrations => "icons/link.svg",
             Self::LargeFiles => "icons/disk.svg",
             Self::Tags => "icons/tag.svg",
             Self::Maintenance => "icons/broom.svg",
@@ -485,6 +489,7 @@ impl SettingsCategory {
             Self::FileEditing => "settings_window_nav_file_editing",
             Self::GitLog => "settings_window_nav_git_log",
             Self::Remotes => "settings_window_nav_remotes",
+            Self::Integrations => "settings_window_nav_integrations",
             Self::LargeFiles => "settings_window_nav_large_files",
             Self::Tags => "settings_window_nav_tags",
             Self::Maintenance => "settings_window_nav_maintenance",
@@ -539,6 +544,9 @@ impl SettingsCategory {
             Self::Remotes => {
                 "remotes remote fetch pull prune deleted branches automatically automatic fetch auto fetch background interval minutes ghost \
                  automatically fetch tags remote tags"
+            }
+            Self::Integrations => {
+                "integrations github gitlab self-managed oauth device flow pkce pat token ssh key generate upload clone remote 整合 服務 金鑰"
             }
             Self::LargeFiles => {
                 "large files git lfs git-annex annex synced branches adjusted branch pull push \
@@ -694,6 +702,7 @@ pub(crate) struct SettingsWindowView {
     terminal_status: Option<TerminalSettingsStatus>,
     commit_message_prompt_input: Entity<components::TextInput>,
     commit_message_prompt_status: Option<SharedString>,
+    integrations: integrations::IntegrationsSettingsState,
     diff_content_mode: DiffContentMode,
     diff_whitespace_mode: DiffWhitespaceMode,
     diff_engine: DiffEngine,
@@ -882,6 +891,7 @@ pub(in crate::view) fn open_settings_at(
                     "file-editing" => SettingsCategory::FileEditing,
                     "git-log" => SettingsCategory::GitLog,
                     "remotes" => SettingsCategory::Remotes,
+                    "integrations" => SettingsCategory::Integrations,
                     "tags" => SettingsCategory::Tags,
                     "executables" => SettingsCategory::GitExecutable,
                     "environment" => SettingsCategory::Environment,
@@ -1286,6 +1296,8 @@ impl SettingsWindowView {
             input
         });
 
+        let integrations = integrations::IntegrationsSettingsState::new(window, cx);
+
         let git_executable_input = cx.new(|cx| {
             components::TextInput::new(
                 components::TextInputOptions {
@@ -1581,6 +1593,7 @@ impl SettingsWindowView {
             terminal_status: None,
             commit_message_prompt_input,
             commit_message_prompt_status: None,
+            integrations,
             diff_content_mode,
             diff_whitespace_mode,
             diff_engine,
@@ -1770,6 +1783,7 @@ impl SettingsWindowView {
 mod appearance;
 mod cards;
 mod commit_message_prompt;
+mod integrations;
 use commit_message_prompt::saved_commit_message_prompt;
 pub(crate) mod close_guards;
 mod extension_host;

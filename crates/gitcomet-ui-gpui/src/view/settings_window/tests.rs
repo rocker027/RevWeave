@@ -34,6 +34,7 @@ mod chrome_and_layout;
 mod executables;
 mod extensions;
 mod hidden_refs;
+mod integrations;
 mod large_file_tools_lifecycle;
 mod preferences;
 mod restoration;

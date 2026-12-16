@@ -117,6 +117,7 @@ pub struct UiSession {
     /// The saved prompt template for AI commit messages; `None` uses the default.
     pub commit_message_prompt_template: Option<String>,
     pub commit_profiles: CommitProfiles,
+    pub integrations: IntegrationsConfig,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -357,6 +358,12 @@ pub(crate) struct UiSessionFile {
     commit_profiles: CommitProfiles,
     #[serde(
         default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "IntegrationsConfig::is_empty"
+    )]
+    integrations: IntegrationsConfig,
+    #[serde(
+        default,
         deserialize_with = "repository_preferences::lenient_preferences"
     )]
     repository_preferences: BTreeMap<String, crate::model::SharedRepositoryPreferences>,
@@ -426,7 +433,9 @@ pub fn load() -> UiSession {
         return UiSession::default();
     };
 
-    load_from_path(&path)
+    let session = load_from_path(&path);
+    session.integrations.sync_runtime_ssh_bindings();
+    session
 }
 
 /// The session file's size and modification time.
@@ -623,6 +632,7 @@ pub fn load_from_path(path: &Path) -> UiSession {
         external_code_editor: external_code_editor_from_file(file.external_code_editor),
         commit_message_prompt_template: file.commit_message_prompt_template,
         commit_profiles: file.commit_profiles,
+        integrations: file.integrations,
     }
 }
 
@@ -963,6 +973,7 @@ mod commit_profiles;
 mod documents;
 mod extensions;
 mod history_mode;
+mod integrations;
 mod maintenance;
 mod parse;
 mod paths;
@@ -974,6 +985,7 @@ mod workspaces;
 pub use commit_profiles::*;
 pub use documents::*;
 pub use history_mode::*;
+pub use integrations::*;
 pub use maintenance::{
     MAINTENANCE_CHECK_INTERVAL_SECONDS, MAINTENANCE_SNOOZE_SECONDS, claim_repo_maintenance_check,
     claim_repo_maintenance_check_to_path, persist_repo_maintenance_snooze,

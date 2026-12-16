@@ -84,6 +84,7 @@ impl SettingsWindowView {
             SettingsCategory::FileEditing => self.file_editing_card(theme, cx),
             SettingsCategory::GitLog => self.git_log_card(theme, cx),
             SettingsCategory::Remotes => self.remotes_card(theme, cx),
+            SettingsCategory::Integrations => self.integrations_card(theme, cx),
             SettingsCategory::LargeFiles => self.large_files_card(theme, cx),
             SettingsCategory::Tags => self.tags_card(theme, cx),
             SettingsCategory::Maintenance => self.maintenance_card(theme, cx),
