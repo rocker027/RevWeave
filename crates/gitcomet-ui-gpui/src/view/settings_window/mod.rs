@@ -546,7 +546,7 @@ impl SettingsCategory {
                  automatically fetch tags remote tags"
             }
             Self::Integrations => {
-                "integrations github gitlab self-managed oauth device flow pkce pat token ssh key generate upload clone remote 整合 服務 金鑰"
+                "integrations github gitlab self-managed oauth pkce pat token ssh key generate upload clone remote 整合 服務 金鑰"
             }
             Self::LargeFiles => {
                 "large files git lfs git-annex annex synced branches adjusted branch pull push \

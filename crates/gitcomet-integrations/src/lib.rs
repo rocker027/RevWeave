@@ -131,10 +131,6 @@ pub enum IntegrationError {
     NotFound,
     #[error("Provider rate limit exceeded. Please try again shortly.")]
     RateLimited,
-    #[error("Authorization is still pending.")]
-    DeviceFlowPending,
-    #[error("Provider requested slower polling ({interval_secs}s).")]
-    DeviceFlowSlowDown { interval_secs: u64 },
     #[error("Device authorization code expired. Please start again.")]
     DeviceFlowExpired,
     #[error("Authorization was denied by the user.")]

@@ -62,6 +62,7 @@ mod mergetool_settings;
 mod picker;
 mod refs;
 mod rejected_push;
+mod remote_add;
 mod repository_switcher;
 mod stash;
 mod status;

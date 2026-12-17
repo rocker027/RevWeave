@@ -10,8 +10,9 @@ pub(super) fn panel(
     let language = Language::current(cx);
     let can_submit = this.can_submit_remote_add(cx);
     let scaled_px = super::popover_scaled_px_fn(cx);
+    let has_integrations = this.clone_remote_search.has_connected_integrations();
 
-    div()
+    let mut root = div()
         .flex()
         .flex_col()
         .w(scaled_px(640.0))
@@ -19,8 +20,21 @@ pub(super) fn panel(
             theme,
             language.text("Add remote", "新增遠端"),
         ))
-        .child(super::popover_rule(theme))
-        .child(input_label(theme, language.text("Name", "名稱")))
+        .child(super::popover_rule(theme));
+
+    if has_integrations {
+        root = root
+            .child(super::clone_repo::remote_search_section(
+                this,
+                theme,
+                language,
+                "add_remote",
+                cx,
+            ))
+            .child(super::popover_rule(theme));
+    }
+
+    root.child(input_label(theme, language.text("Name", "名稱")))
         .child(
             div()
                 .px_2()

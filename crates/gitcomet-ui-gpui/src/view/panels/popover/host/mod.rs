@@ -655,7 +655,7 @@ impl PopoverHost {
         prompt_input_subscriptions.push(cx.observe(
             &clone_remote_search.search_input,
             |this, input, cx| {
-                if !matches!(this.popover, Some(PopoverKind::CloneRepo)) {
+                if !clone_repo::is_remote_repo_picker_open(this.popover.as_ref()) {
                     return;
                 }
                 let enter_pressed = input.update(cx, |i, _| i.take_enter_pressed());
@@ -2373,7 +2373,7 @@ impl PopoverHost {
                         input.set_text(parent_text, cx);
                         cx.notify();
                     });
-                    self.on_clone_repo_popover_opened(cx);
+                    self.on_remote_repo_picker_opened(cx);
                     let focus = self
                         .clone_repo_url_input
                         .read_with(cx, |i, _| i.focus_handle());
@@ -2427,6 +2427,7 @@ impl PopoverHost {
                         input.set_text("", cx);
                         cx.notify();
                     });
+                    self.on_remote_repo_picker_opened(cx);
                     let focus = self
                         .remote_name_input
                         .read_with(cx, |i, _| i.focus_handle());

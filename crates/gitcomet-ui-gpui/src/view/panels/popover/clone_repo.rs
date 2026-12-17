@@ -77,6 +77,12 @@ impl CloneRemoteSearchState {
         {
             self.selected_connection_id = None;
         }
+        if self.selected_connection_id.is_none() {
+            self.selected_connection_id = connected
+                .iter()
+                .find(|c| c.provider == IntegrationProviderKind::GitHub)
+                .map(|c| c.id.clone());
+        }
         self.connected = connected;
     }
 
@@ -163,9 +169,25 @@ fn fetch_remote_repositories(
     (repos, first_error)
 }
 
+pub(super) fn is_remote_repo_picker_open(kind: Option<&PopoverKind>) -> bool {
+    matches!(
+        kind,
+        Some(PopoverKind::CloneRepo)
+            | Some(PopoverKind::Repo {
+                kind: RepoPopoverKind::Remote(RemotePopoverKind::AddPrompt),
+                ..
+            })
+    )
+}
+
 impl PopoverHost {
-    pub(super) fn on_clone_repo_popover_opened(&mut self, cx: &mut gpui::Context<Self>) {
+    pub(super) fn on_remote_repo_picker_opened(&mut self, cx: &mut gpui::Context<Self>) {
         self.clone_remote_search.refresh_connections_from_session();
+        self.clone_remote_search
+            .search_input
+            .update(cx, |input, cx| {
+                input.set_text("", cx);
+            });
         self.clone_remote_search.error = None;
         if self.clone_remote_search.has_connected_integrations() {
             self.trigger_clone_remote_search(false, cx);
@@ -229,9 +251,22 @@ impl PopoverHost {
         cx: &mut gpui::Context<Self>,
     ) {
         let url = self.clone_remote_search.url_for_repo(repo).to_string();
-        self.clone_repo_url_input.update(cx, |input, cx| {
-            input.set_text(url, cx);
-        });
+        match &self.popover {
+            Some(PopoverKind::CloneRepo) => {
+                self.clone_repo_url_input.update(cx, |input, cx| {
+                    input.set_text(url, cx);
+                });
+            }
+            Some(PopoverKind::Repo {
+                kind: RepoPopoverKind::Remote(RemotePopoverKind::AddPrompt),
+                ..
+            }) => {
+                self.remote_url_input.update(cx, |input, cx| {
+                    input.set_text(url, cx);
+                });
+            }
+            _ => {}
+        }
         cx.notify();
     }
 }
@@ -256,7 +291,13 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
 
     if has_integrations {
         root = root
-            .child(remote_search_section(this, theme, language, cx))
+            .child(remote_search_section(
+                this,
+                theme,
+                language,
+                "clone_remote",
+                cx,
+            ))
             .child(super::popover_rule(theme));
     }
 
@@ -364,32 +405,36 @@ pub(super) fn panel(this: &mut PopoverHost, cx: &mut gpui::Context<PopoverHost>)
     )
 }
 
-fn remote_search_section(
+pub(super) fn remote_search_section(
     this: &PopoverHost,
     theme: AppTheme,
     language: Language,
+    id_prefix: &'static str,
     cx: &mut gpui::Context<PopoverHost>,
 ) -> gpui::Div {
     let state = &this.clone_remote_search;
     let is_ssh = state.protocol == CloneUrlProtocol::Ssh;
 
     let mut provider_row = div().flex().flex_wrap().items_center().gap_1().child(
-        components::Button::new("clone_remote_filter_all", language.text("All", "全部"))
-            .style(if state.selected_connection_id.is_none() {
-                components::ButtonStyle::Filled
-            } else {
-                components::ButtonStyle::Outlined
-            })
-            .on_click(theme, cx, |this, _e, _w, cx| {
-                this.clone_remote_search.selected_connection_id = None;
-                this.trigger_clone_remote_search(false, cx);
-            }),
+        components::Button::new(
+            SharedString::from(format!("{id_prefix}_filter_all")),
+            language.text("All", "全部"),
+        )
+        .style(if state.selected_connection_id.is_none() {
+            components::ButtonStyle::Filled
+        } else {
+            components::ButtonStyle::Outlined
+        })
+        .on_click(theme, cx, |this, _e, _w, cx| {
+            this.clone_remote_search.selected_connection_id = None;
+            this.trigger_clone_remote_search(false, cx);
+        }),
     );
 
     for conn in &state.connected {
         let selected = state.selected_connection_id.as_deref() == Some(conn.id.as_str());
         let cid = conn.id.clone();
-        let btn_id = SharedString::from(format!("clone_remote_filter_{}", conn.id));
+        let btn_id = SharedString::from(format!("{id_prefix}_filter_{}", conn.id));
         provider_row = provider_row.child(
             components::Button::new(btn_id, conn.label.clone())
                 .style(if selected {
@@ -409,7 +454,7 @@ fn remote_search_section(
         .items_center()
         .gap_1()
         .child(
-            components::Button::new("clone_remote_proto_ssh", "SSH")
+            components::Button::new(SharedString::from(format!("{id_prefix}_proto_ssh")), "SSH")
                 .style(if is_ssh {
                     components::ButtonStyle::Filled
                 } else {
@@ -421,20 +466,28 @@ fn remote_search_section(
                 }),
         )
         .child(
-            components::Button::new("clone_remote_proto_https", "HTTPS")
-                .style(if !is_ssh {
-                    components::ButtonStyle::Filled
-                } else {
-                    components::ButtonStyle::Outlined
-                })
-                .on_click(theme, cx, |this, _e, _w, cx| {
-                    this.clone_remote_search.protocol = CloneUrlProtocol::Https;
-                    cx.notify();
-                }),
+            components::Button::new(
+                SharedString::from(format!("{id_prefix}_proto_https")),
+                "HTTPS",
+            )
+            .style(if !is_ssh {
+                components::ButtonStyle::Filled
+            } else {
+                components::ButtonStyle::Outlined
+            })
+            .on_click(theme, cx, |this, _e, _w, cx| {
+                this.clone_remote_search.protocol = CloneUrlProtocol::Https;
+                cx.notify();
+            }),
         );
 
+    let results_list_id = format!("{id_prefix}_results_list");
     let mut results_box = div()
-        .id("clone_remote_results_list")
+        .id(SharedString::from(results_list_id.clone()))
+        .debug_selector({
+            let results_list_id = results_list_id.clone();
+            move || results_list_id.clone()
+        })
         .max_h(px(176.0))
         .overflow_y_scroll()
         .rounded(px(theme.radii.row))
@@ -468,7 +521,7 @@ fn remote_search_section(
     } else {
         for (idx, repo) in state.results.iter().enumerate() {
             let repo_clone = repo.clone();
-            let row_id_str = format!("clone_remote_repo_row_{idx}");
+            let row_id_str = format!("{id_prefix}_repo_row_{idx}");
             let row_id = SharedString::from(row_id_str.clone());
             let visibility = if repo.private {
                 language.text("Private", "私有")
@@ -566,7 +619,7 @@ fn remote_search_section(
                 )
                 .child(
                     components::Button::new(
-                        "clone_remote_search_refresh",
+                        SharedString::from(format!("{id_prefix}_search_refresh")),
                         language.text("Search", "搜尋"),
                     )
                     .style(components::ButtonStyle::Outlined)
