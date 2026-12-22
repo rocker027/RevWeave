@@ -521,11 +521,11 @@ impl DetailsPaneView {
                 "複製從最早到最新選取提交的區間",
             ),
         };
-        let icon = || {
+        let icon = |path: &'static str| {
             svg_icon(
-                "icons/copy.svg",
+                path,
                 theme.colors.foreground.secondary,
-                self.ui_scale().px(12.0),
+                self.ui_scale().px(14.0),
             )
         };
         Some(
@@ -536,47 +536,37 @@ impl DetailsPaneView {
                 .min_w(px(0.0))
                 .gap_2()
                 .child(
-                    components::Button::new(
-                        "commit_multi_copy_titles",
-                        language.text("Copy titles and SHAs", "複製標題與 SHA"),
-                    )
-                    .start_slot(icon())
-                    .truncate_label()
-                    .on_click(theme, cx, move |this, _, _, cx| {
-                        let root_view = this.root_view.clone();
-                        let commit_ids = Arc::clone(&commit_ids);
-                        cx.defer(move |cx| {
-                            let _ = root_view.update(cx, |root, cx| {
-                                root.popover_host.update(cx, |host, cx| {
-                                    host.copy_commit_titles_with_shas(repo_id, commit_ids, cx);
+                    components::Button::new("commit_multi_copy_titles", "")
+                        .start_slot(icon("icons/copy_titles.svg"))
+                        .on_click(theme, cx, move |this, _, _, cx| {
+                            let root_view = this.root_view.clone();
+                            let commit_ids = Arc::clone(&commit_ids);
+                            cx.defer(move |cx| {
+                                let _ = root_view.update(cx, |root, cx| {
+                                    root.popover_host.update(cx, |host, cx| {
+                                        host.copy_commit_titles_with_shas(repo_id, commit_ids, cx);
+                                    });
                                 });
                             });
-                        });
-                    })
-                    .gitcomet_tooltip(
-                        theme,
-                        language
-                            .text(
-                                "Copy each selected commit's title and short SHA",
-                                "複製每筆選取提交的標題與短 SHA",
-                            )
-                            .into(),
-                    )
-                    .min_w(px(0.0)),
+                        })
+                        .gitcomet_tooltip(
+                            theme,
+                            language
+                                .text(
+                                    "Copy each selected commit's title and short SHA",
+                                    "複製每筆選取提交的標題與短 SHA",
+                                )
+                                .into(),
+                        ),
                 )
                 .child(
-                    components::Button::new(
-                        "commit_multi_copy_range",
-                        language.text("Copy commit range", "複製提交區間"),
-                    )
-                    .start_slot(icon())
-                    .truncate_label()
-                    .disabled(blocker.is_some())
-                    .on_click(theme, cx, move |this, _, _, cx| {
-                        this.copy_selected_range(repo_id, cx);
-                    })
-                    .gitcomet_tooltip(theme, range_tooltip.into())
-                    .min_w(px(0.0)),
+                    components::Button::new("commit_multi_copy_range", "")
+                        .start_slot(icon("icons/copy_range.svg"))
+                        .disabled(blocker.is_some())
+                        .on_click(theme, cx, move |this, _, _, cx| {
+                            this.copy_selected_range(repo_id, cx);
+                        })
+                        .gitcomet_tooltip(theme, range_tooltip.into()),
                 ),
         )
     }
