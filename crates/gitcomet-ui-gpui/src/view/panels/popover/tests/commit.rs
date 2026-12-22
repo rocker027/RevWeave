@@ -620,6 +620,29 @@ fn commit_menu_copies_titles_in_history_order_including_uncached_commits(
                 "{label} must copy one title per line, indexed={indexed}"
             );
         }
+
+        // The details pane's button names every selected commit, so the
+        // untitled one keeps its SHA instead of shifting the later pairs.
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before copy".to_string()));
+        crate::test_support::refresh_and_draw(vcx);
+        let button = vcx
+            .debug_bounds("commit_multi_copy_titles")
+            .expect("copy button for the multi-selection");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let short = |commit: &Commit| commit.id.as_ref()[..8].to_owned();
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some(format!(
+                "{} {}\n{}\n{} {}",
+                titles[3],
+                short(newest),
+                short(untitled),
+                titles[0],
+                short(oldest)
+            )),
+            "indexed={indexed}"
+        );
     }
 }
 

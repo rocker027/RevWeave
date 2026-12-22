@@ -262,6 +262,59 @@ fn assert_adjacent_mode_button(cx: &mut gpui::TestAppContext, width: f32) {
     assert!(cx.debug_bounds("range_comparison_toggle_mode").is_none());
 }
 
+fn clipboard_text(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn copy_range_button_copies_full_shas_in_a_narrow_details_pane(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = draw_comparison_view(cx, RepoId(121), 4, 3, Files::Loaded(1));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.details_width = px(260.0);
+            this.details_render_width = px(260.0);
+            cx.notify();
+        });
+    });
+    crate::test_support::refresh_and_draw(cx);
+    let body = cx.debug_bounds("range_comparison_body").unwrap();
+    let [titles, range] = ["commit_multi_copy_titles", "commit_multi_copy_range"].map(|id| {
+        let bounds = cx.debug_bounds(id).expect(id);
+        assert!(bounds.left() >= body.left() && bounds.right() <= body.right());
+        assert!(bounds.size.width > px(0.0) && bounds.size.height > px(0.0));
+        bounds
+    });
+    assert!(
+        titles.right() <= range.left(),
+        "the buttons must not overlap"
+    );
+
+    cx.simulate_click(range.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(clipboard_text(cx), Some(format!("{}^..{}", sha(2), sha(0))));
+}
+
+#[gpui::test]
+fn copy_range_button_is_disabled_for_a_selection_with_a_gap(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = draw_details(cx, RepoId(122), 4, &[0, 1, 3], None, Files::Loading);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    assert!(cx.debug_bounds("commit_multi_copy_titles").is_some());
+    let range = cx.debug_bounds("commit_multi_copy_range").unwrap();
+    cx.simulate_click(range.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    // An enabled button would have answered the click with a toast.
+    let toasts = cx.update(|_, app| view.read(app).toast_host.read(app).toast_count_for_tests());
+    assert_eq!(toasts, 0, "a disabled button must ignore the click");
+}
+
+#[gpui::test]
+fn an_explicit_comparison_has_no_selection_copy_buttons(cx: &mut gpui::TestAppContext) {
+    let cx = draw_comparison(cx, RepoId(123), 2, 0, Files::Loaded(1));
+    assert!(cx.debug_bounds("commit_multi_copy_titles").is_none());
+    assert!(cx.debug_bounds("commit_multi_copy_range").is_none());
+}
+
 /// Three or more commits with a gap have no merged diff, so the reducer opens
 /// no comparison for them. The pane lists them and says why there is no diff,
 /// rather than leaving a list that reads as if the diff were still to come.
@@ -523,6 +576,16 @@ fn a_large_multi_selection_splits_the_body_evenly_with_the_file_list(
         cards.size.height,
         body.size.height
     );
+    // The copy buttons share that cap rather than adding to it.
+    let section = cx
+        .debug_bounds("range_comparison_cards_section")
+        .expect("the card section should render");
+    let buttons = cx
+        .debug_bounds("commit_multi_copy_titles")
+        .expect("the copy buttons should render");
+    assert!(section.size.height <= body.size.height * 0.5 + px(1.0));
+    assert!(buttons.top() >= section.top() && buttons.bottom() <= cards.top());
+    assert!(cards.bottom() <= section.bottom() + px(1.0));
     // And the file list keeps essentially the other half. Not exactly half: the
     // subheader line and the body's two gaps come out of the body before either
     // list, so the shortfall is that chrome rather than anything the cards took.

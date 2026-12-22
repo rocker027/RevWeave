@@ -11,22 +11,45 @@ struct CommitTitleCopyTask {
 
 impl gpui::Global for CommitTitleCopyTask {}
 
-fn read_titles(repo: &dyn GitRepository, commit_ids: &[CommitId]) -> Result<String, String> {
+/// What each line of a copied commit list holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CommitCopyFormat {
+    /// The title alone. Commits without one are skipped.
+    Title,
+    /// The title and the short SHA. A commit without a title keeps its SHA, so
+    /// the list still names every selected commit.
+    TitleAndSha,
+}
+
+fn read_titles(
+    repo: &dyn GitRepository,
+    commit_ids: &[CommitId],
+    format: CommitCopyFormat,
+) -> Result<String, String> {
     let mut titles = String::new();
     // Keep peak memory bounded even if a large selection has long message bodies.
     for batch in commit_ids.chunks(128) {
         let messages = repo
             .commit_messages(batch)
             .map_err(|error| error.to_string())?;
-        for title in messages
-            .iter()
-            .filter_map(|message| message.lines().next())
-            .filter(|title| !title.trim().is_empty())
-        {
+        for (id, message) in batch.iter().zip(&messages) {
+            let title = message
+                .lines()
+                .next()
+                .filter(|title| !title.trim().is_empty());
+            let sha = (format == CommitCopyFormat::TitleAndSha)
+                .then(|| crate::view::caches::short_commit_sha(id.as_ref()));
+            if title.is_none() && sha.is_none() {
+                continue;
+            }
             if !titles.is_empty() {
                 titles.push('\n');
             }
-            titles.push_str(title);
+            titles.push_str(title.unwrap_or_default());
+            if title.is_some() && sha.is_some() {
+                titles.push(' ');
+            }
+            titles.push_str(sha.unwrap_or_default());
         }
     }
     Ok(titles)
@@ -36,8 +59,10 @@ pub(super) fn copy_titles(
     this: &mut PopoverHost,
     repo_id: RepoId,
     mut commit_ids: Arc<Vec<CommitId>>,
+    format: CommitCopyFormat,
     cx: &mut gpui::Context<PopoverHost>,
 ) {
+    let count = commit_ids.len();
     let Some(repo) = this.state.repos.iter().find(|repo| repo.id == repo_id) else {
         return;
     };
@@ -74,7 +99,7 @@ pub(super) fn copy_titles(
                 .text("The repository is unavailable.", "無法存取儲存庫。")
                 .to_owned()
         })?;
-        read_titles(repository.as_ref(), &commit_ids)
+        read_titles(repository.as_ref(), &commit_ids, format)
     });
     let task = cx.spawn(async move |this, cx| {
         let result = read.await;
@@ -90,6 +115,21 @@ pub(super) fn copy_titles(
                         titles,
                         crate::clipboard::CopySource::CommitTitle,
                     );
+                    // The menu closes on a copy; a button leaves no other sign.
+                    if format == CommitCopyFormat::TitleAndSha {
+                        this.push_toast(
+                            components::ToastKind::Success,
+                            match language {
+                                Language::English => {
+                                    format!("Copied titles and SHAs of {count} commits")
+                                }
+                                Language::TraditionalChinese => {
+                                    format!("已複製 {count} 筆提交的標題與 SHA")
+                                }
+                            },
+                            cx,
+                        );
+                    }
                 }
                 Ok(_) => this.push_toast(
                     components::ToastKind::Warning,
@@ -111,6 +151,18 @@ pub(super) fn copy_titles(
     });
     // A newer title copy replaces the pending one, including across windows.
     cx.set_global(CommitTitleCopyTask { _task: task });
+}
+
+impl PopoverHost {
+    /// Copies one `title short-sha` line per commit, in history order.
+    pub(in crate::view) fn copy_commit_titles_with_shas(
+        &mut self,
+        repo_id: RepoId,
+        commit_ids: Arc<Vec<CommitId>>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        copy_titles(self, repo_id, commit_ids, CommitCopyFormat::TitleAndSha, cx);
+    }
 }
 
 type InteractiveRebaseSourceColor = (String, u8);

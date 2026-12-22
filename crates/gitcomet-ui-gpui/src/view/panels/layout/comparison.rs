@@ -19,6 +19,9 @@ const MULTI_COMMIT_ROW_HEIGHT_PX: f32 = 44.0;
 /// need it, whatever height the pane happens to have.
 const COMPARISON_CARDS_MAX_BODY_FRACTION: f32 = 0.5;
 
+/// Space between the selection's copy buttons and its commit cards.
+const SELECTION_COPY_BUTTONS_GAP_PX: f32 = 8.0;
+
 /// Floor for the comparison's changed-file section — a label row, the filter
 /// tabs, and a row or two of list. Keeps the capped card block above it from
 /// claiming the whole pane when the pane is shorter than the card cap allows.
@@ -492,6 +495,124 @@ impl DetailsPaneView {
         )
     }
 
+    /// Copies the selection as text: a `title short-sha` line per commit, or
+    /// the revision range that spans it. `None` unless the pane is showing a
+    /// multi-selection, whose commits are what both buttons copy.
+    fn selection_copy_buttons(&self, cx: &mut gpui::Context<Self>) -> Option<Div> {
+        let theme = self.theme;
+        let repo = self.active_repo()?;
+        let selection = &repo.history_state.multi_selection;
+        let explicit = repo
+            .history_state
+            .range_selection
+            .as_ref()
+            .is_some_and(|range| range.source == ComparisonSource::Explicit);
+        if explicit || !selection.is_multi() {
+            return None;
+        }
+        let repo_id = repo.id;
+        let commit_ids = Arc::clone(&selection.commits);
+        let language = Language::current(cx);
+        let blocker = selected_range_blocker(repo);
+        let range_tooltip = match blocker {
+            Some(blocker) => blocker.reason(language),
+            None => language.text(
+                "Copy the range from the oldest to the newest selected commit",
+                "複製從最早到最新選取提交的區間",
+            ),
+        };
+        let icon = || {
+            svg_icon(
+                "icons/copy.svg",
+                theme.colors.foreground.secondary,
+                self.ui_scale().px(12.0),
+            )
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .w_full()
+                .min_w(px(0.0))
+                .gap_2()
+                .child(
+                    components::Button::new(
+                        "commit_multi_copy_titles",
+                        language.text("Copy titles and SHAs", "複製標題與 SHA"),
+                    )
+                    .start_slot(icon())
+                    .truncate_label()
+                    .on_click(theme, cx, move |this, _, _, cx| {
+                        let root_view = this.root_view.clone();
+                        let commit_ids = Arc::clone(&commit_ids);
+                        cx.defer(move |cx| {
+                            let _ = root_view.update(cx, |root, cx| {
+                                root.popover_host.update(cx, |host, cx| {
+                                    host.copy_commit_titles_with_shas(repo_id, commit_ids, cx);
+                                });
+                            });
+                        });
+                    })
+                    .gitcomet_tooltip(
+                        theme,
+                        language
+                            .text(
+                                "Copy each selected commit's title and short SHA",
+                                "複製每筆選取提交的標題與短 SHA",
+                            )
+                            .into(),
+                    )
+                    .min_w(px(0.0)),
+                )
+                .child(
+                    components::Button::new(
+                        "commit_multi_copy_range",
+                        language.text("Copy commit range", "複製提交區間"),
+                    )
+                    .start_slot(icon())
+                    .truncate_label()
+                    .disabled(blocker.is_some())
+                    .on_click(theme, cx, move |this, _, _, cx| {
+                        this.copy_selected_range(repo_id, cx);
+                    })
+                    .gitcomet_tooltip(theme, range_tooltip.into())
+                    .min_w(px(0.0)),
+                ),
+        )
+    }
+
+    fn copy_selected_range(&self, repo_id: RepoId, cx: &mut gpui::Context<Self>) {
+        let language = Language::current(cx);
+        let range = self
+            .active_repo()
+            .filter(|repo| repo.id == repo_id)
+            .and_then(selected_commit_range);
+        let (kind, message) = match range {
+            Some(range) => {
+                let message = format!(
+                    "{} {range}",
+                    language.text("Copied commit range", "已複製提交區間")
+                );
+                crate::clipboard::write_text(cx, range, crate::clipboard::CopySource::CommitSha);
+                (components::ToastKind::Success, message)
+            }
+            // The log can be reloading under an enabled button.
+            None => (
+                components::ToastKind::Warning,
+                language
+                    .text(
+                        "The commit range is not available right now.",
+                        "目前無法取得提交區間。",
+                    )
+                    .to_owned(),
+            ),
+        };
+        let root_view = self.root_view.clone();
+        cx.defer(move |cx| {
+            let _ = root_view.update(cx, |root, cx| root.push_toast(kind, message, cx));
+        });
+    }
+
     pub(super) fn multi_commit_details_view(
         &mut self,
         repo_id: RepoId,
@@ -560,6 +681,7 @@ impl DetailsPaneView {
                     .min_h(px(0.0))
                     .p_2()
                     .child(no_diff_hint)
+                    .children(self.selection_copy_buttons(cx))
                     .child(body),
             )
             .into_any_element()
@@ -659,16 +781,35 @@ impl DetailsPaneView {
         // its viewport height is indefinite, so `max_h` does the capping rather
         // than the height itself being content-derived.
         let card_row_height = ui_scale.px(MULTI_COMMIT_ROW_HEIGHT_PX);
+        //
+        // The copy buttons count toward that cap: the cards shrink to make room
+        // for them, and the changed-file list keeps its half.
+        let copy_buttons = self.selection_copy_buttons(cx);
+        let buttons_height = if copy_buttons.is_some() {
+            components::control_height(ui_scale) + ui_scale.px(SELECTION_COPY_BUTTONS_GAP_PX)
+        } else {
+            px(0.0)
+        };
         let cards = (card_count > 0).then(|| {
             div()
-                .debug_selector(|| "range_comparison_cards".to_string())
+                .debug_selector(|| "range_comparison_cards_section".to_string())
                 .flex()
                 .flex_col()
                 .w_full()
-                .h(card_row_height * card_count as f32)
+                .gap(ui_scale.px(SELECTION_COPY_BUTTONS_GAP_PX))
                 .max_h(relative(COMPARISON_CARDS_MAX_BODY_FRACTION))
-                .min_h(card_row_height)
-                .child(self.commit_cards_list(repo_id, card_count, cx))
+                .min_h(card_row_height + buttons_height)
+                .children(copy_buttons)
+                .child(
+                    div()
+                        .debug_selector(|| "range_comparison_cards".to_string())
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .h(card_row_height * card_count as f32)
+                        .min_h(card_row_height)
+                        .child(self.commit_cards_list(repo_id, card_count, cx)),
+                )
         });
 
         // No count until there is one: claiming "0 changed" while the diff is
@@ -1027,6 +1168,108 @@ fn comparison_titles(
     }
 }
 
+/// Why a multi-selection has no `oldest^..newest` range to copy. A merge in the
+/// chain still has one, which then also reaches the merged side's commits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SelectedRangeBlocker {
+    /// The selection skips commits, which the range would take in.
+    NotConsecutive,
+    /// `oldest^` does not resolve for a root commit.
+    StartsAtRoot,
+    /// The log that would tell is not loaded.
+    HistoryUnavailable,
+}
+
+impl SelectedRangeBlocker {
+    fn reason(self, language: Language) -> &'static str {
+        match self {
+            Self::NotConsecutive => language.text(
+                "Select consecutive commits to copy their range",
+                "選取連續的提交才能複製區間",
+            ),
+            Self::StartsAtRoot => language.text(
+                "The oldest selected commit has no parent, so no range can start before it",
+                "最早選取的提交沒有父提交，無法作為區間起點",
+            ),
+            Self::HistoryUnavailable => language.text(
+                "The commit range is not available until the history has loaded",
+                "歷史載入完成後才能取得提交區間",
+            ),
+        }
+    }
+}
+
+/// Cheap enough for every frame: it never orders the selection. The reducer
+/// already decided whether the commits form a first-parent chain.
+fn selected_range_blocker(repo: &RepoState) -> Option<SelectedRangeBlocker> {
+    let Some(range) = &repo.history_state.range_selection else {
+        let indexed = &repo.history_state.indexed;
+        let loaded = repo.log.ready().is_some()
+            || indexed.displayed_index.is_some()
+            || indexed.range_index.is_some();
+        return Some(if loaded {
+            SelectedRangeBlocker::NotConsecutive
+        } else {
+            SelectedRangeBlocker::HistoryUnavailable
+        });
+    };
+    let starts_at_root = match range.source {
+        // Compares from the oldest commit's parent, or the empty tree.
+        ComparisonSource::MergedSelection => {
+            gitcomet_core::domain::is_empty_tree_id(range.from.as_ref())
+        }
+        // Compares from the oldest commit itself.
+        ComparisonSource::AdjacentPair => match is_root_commit(repo, &range.from) {
+            Some(is_root) => is_root,
+            None => return Some(SelectedRangeBlocker::HistoryUnavailable),
+        },
+        ComparisonSource::SelectedPair | ComparisonSource::Explicit => {
+            return Some(SelectedRangeBlocker::NotConsecutive);
+        }
+    };
+    starts_at_root.then_some(SelectedRangeBlocker::StartsAtRoot)
+}
+
+/// `None` when the loaded history does not list the commit.
+fn is_root_commit(repo: &RepoState, id: &CommitId) -> Option<bool> {
+    let indexed = &repo.history_state.indexed;
+    if let Some((index, row)) = indexed
+        .displayed_index
+        .as_ref()
+        .or(indexed.range_index.as_ref())
+        .and_then(|index| Some((index, index.position(id.as_ref())?)))
+    {
+        return Some(index.parent_id_bytes(row, 0).is_none());
+    }
+    repo.log
+        .ready()
+        .and_then(|page| page.commits.iter().find(|commit| &commit.id == id))
+        .map(|commit| commit.parent_ids.is_empty())
+}
+
+/// `oldest^..newest` in full SHAs: the selected first-parent chain, including
+/// its oldest commit.
+fn selected_commit_range(repo: &RepoState) -> Option<String> {
+    if selected_range_blocker(repo).is_some() {
+        return None;
+    }
+    let range = repo.history_state.range_selection.as_ref()?;
+    let newest = range.to.as_ref()?;
+    let oldest = if range.source == ComparisonSource::AdjacentPair {
+        range.from.clone()
+    } else {
+        // Commit-time order can list a parent above its child, so the oldest is
+        // the end of the chain that is not the comparison's newest commit.
+        let ordered = DetailsPaneView::multi_selected_commit_ids_in_log_order(repo);
+        match (ordered.first()?, ordered.last()?) {
+            (first, last) if first == newest => last.clone(),
+            (first, last) if last == newest => first.clone(),
+            _ => return None,
+        }
+    };
+    (&oldest != newest).then(|| format!("{}^..{}", oldest.as_ref(), newest.as_ref()))
+}
+
 fn adjacent_comparison_toggle_label(
     range: &RangeSelection,
     selected_count: usize,
@@ -1201,6 +1444,120 @@ mod tests {
             for source in [ComparisonSource::Explicit, ComparisonSource::SelectedPair] {
                 assert!(adjacent_comparison_toggle_label(&range(source), 2, language).is_none());
             }
+        }
+    }
+
+    /// Commits `c0` (newest) to `c3` (root), each the first parent of the one
+    /// before it, listed in `order` with `selected` multi-selected.
+    fn repo_with_selection(
+        order: &[usize],
+        selected: &[usize],
+        range: Option<RangeSelection>,
+    ) -> RepoState {
+        let mut repo = RepoState::new_opening(
+            RepoId(1),
+            gitcomet_core::domain::RepoSpec {
+                workdir: "/tmp/copy-range".into(),
+            },
+        );
+        let id = |ix: usize| CommitId(format!("c{ix}").into());
+        repo.log = Loadable::Ready(Arc::new(gitcomet_core::domain::LogPage {
+            commits: order
+                .iter()
+                .map(|&ix| Commit {
+                    id: id(ix),
+                    parent_ids: (ix < 3).then(|| id(ix + 1)).into_iter().collect(),
+                    summary: "commit".into(),
+                    author: "Alice".into(),
+                    time: std::time::SystemTime::UNIX_EPOCH,
+                })
+                .collect(),
+            next_cursor: None,
+        }));
+        repo.history_state.multi_selection.commits =
+            Arc::new(selected.iter().copied().map(id).collect());
+        repo.history_state.range_selection = range;
+        repo
+    }
+
+    fn selected_range(source: ComparisonSource, from: &str, to: &str) -> Option<RangeSelection> {
+        Some(RangeSelection {
+            source,
+            ..RangeSelection::new(
+                CommitId(from.into()),
+                Some(CommitId(to.into())),
+                from.into(),
+                to.into(),
+            )
+        })
+    }
+
+    #[test]
+    fn a_copied_range_runs_from_the_oldest_selected_commit_to_the_newest() {
+        use ComparisonSource::{AdjacentPair, MergedSelection};
+        for (order, selected, range) in [
+            // Click order does not matter.
+            (
+                [0, 1, 2, 3],
+                &[1, 2, 0][..],
+                selected_range(MergedSelection, "c3", "c0"),
+            ),
+            // Clock skew lists the parents first.
+            (
+                [3, 2, 1, 0],
+                &[0, 1, 2][..],
+                selected_range(MergedSelection, "c3", "c0"),
+            ),
+        ] {
+            let repo = repo_with_selection(&order, selected, range);
+            assert_eq!(selected_commit_range(&repo).as_deref(), Some("c2^..c0"));
+        }
+        // Both ways of comparing an adjacent pair copy the same range.
+        for range in [
+            selected_range(MergedSelection, "c2", "c0"),
+            selected_range(AdjacentPair, "c1", "c0"),
+        ] {
+            let repo = repo_with_selection(&[0, 1, 2, 3], &[0, 1], range);
+            assert_eq!(selected_commit_range(&repo).as_deref(), Some("c1^..c0"));
+        }
+    }
+
+    #[test]
+    fn a_selection_without_an_exact_range_says_why() {
+        use ComparisonSource::{AdjacentPair, MergedSelection, SelectedPair};
+        use SelectedRangeBlocker::{NotConsecutive, StartsAtRoot};
+        let empty_tree = gitcomet_core::domain::EMPTY_TREE_ID_SHA1;
+        for (selected, range, blocker) in [
+            (&[0, 1, 3][..], None, NotConsecutive),
+            (
+                &[0, 2][..],
+                selected_range(SelectedPair, "c2", "c0"),
+                NotConsecutive,
+            ),
+            (
+                &[2, 3][..],
+                selected_range(MergedSelection, empty_tree, "c2"),
+                StartsAtRoot,
+            ),
+            (
+                &[2, 3][..],
+                selected_range(AdjacentPair, "c3", "c2"),
+                StartsAtRoot,
+            ),
+        ] {
+            let repo = repo_with_selection(&[0, 1, 2, 3], selected, range);
+            assert_eq!(selected_range_blocker(&repo), Some(blocker));
+            assert_eq!(selected_commit_range(&repo), None);
+        }
+        // Without the log, neither a gap nor a root can be told.
+        for range in [None, selected_range(AdjacentPair, "c3", "c2")] {
+            let mut repo = repo_with_selection(&[0, 1, 2, 3], &[2, 3], range);
+            repo.log = Loadable::Loading;
+            assert_eq!(
+                selected_range_blocker(&repo),
+                Some(SelectedRangeBlocker::HistoryUnavailable)
+            );
+            assert_eq!(selected_commit_range(&repo), None);
         }
     }
 

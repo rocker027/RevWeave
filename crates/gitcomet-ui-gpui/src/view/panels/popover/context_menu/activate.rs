@@ -1468,7 +1468,13 @@ impl PopoverHost {
                 commit_ids,
             } => {
                 window.activate();
-                super::commit::copy_titles(self, repo_id, commit_ids, cx);
+                super::commit::copy_titles(
+                    self,
+                    repo_id,
+                    commit_ids,
+                    super::commit::CommitCopyFormat::Title,
+                    cx,
+                );
             }
             ContextMenuAction::CopyLinkAddress { url } => {
                 window.activate();
