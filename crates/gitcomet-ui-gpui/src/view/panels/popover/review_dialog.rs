@@ -67,6 +67,27 @@ pub(super) fn path_label(path: &Path) -> SharedString {
     }
 }
 
+/// The row at the top of the list. GPUI's own query is limited to test builds
+/// and reads child bounds, which a uniform list never records.
+fn top_row(rows: &UniformListScrollHandle, count: usize) -> usize {
+    let state = rows.0.borrow();
+    // A press that arrives before the next draw continues from the last one.
+    if let Some(pending) = &state.deferred_scroll_to_item {
+        return pending.item_index;
+    }
+    let Some(size) = state.last_item_size else {
+        return 0;
+    };
+    let height = size.contents.height / count.max(1) as f32;
+    if height <= px(0.) {
+        return 0;
+    }
+    // Take the nearest row: at a fractional row height the end of the list
+    // stops slightly short of one, and a wheel can stop anywhere.
+    let row = -state.base_handle.offset().y / height;
+    row.round().max(0.) as usize
+}
+
 pub(super) fn navigate(
     host: &mut PopoverHost,
     event: &gpui::KeyDownEvent,
@@ -90,7 +111,7 @@ pub(super) fn navigate(
         let last = count.saturating_sub(visible);
         (
             last,
-            rows.logical_scroll_top_index().min(last),
+            top_row(rows, count).min(last),
             visible.saturating_sub(1).max(1),
         )
     });
@@ -116,7 +137,9 @@ pub(super) fn navigate(
             }
         }
         "down" | "pagedown" => {
-            if offset.y > -bottom {
+            // `Pixels` orders 0 above -0, so comparing with `-bottom` would spend
+            // a press on an explanation that has nothing to scroll.
+            if offset.y + bottom > px(0.) {
                 (
                     start,
                     (offset.y - if key == "down" { line } else { height }).max(-bottom),

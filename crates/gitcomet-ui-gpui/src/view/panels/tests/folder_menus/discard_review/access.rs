@@ -41,6 +41,61 @@ fn discard_review_keyboard_reaches_the_end_and_escape_keeps_the_selection(
     });
 }
 
+// Home and End name a fixed row. The other keys move from the row at the top,
+// so they stall when that row is misread once the list has been drawn.
+#[gpui::test]
+fn discard_review_keyboard_steps_continue_from_the_drawn_row(cx: &mut gpui::TestAppContext) {
+    let names: Vec<_> = (0..250).map(|i| format!("src/file-{i:03}.rs")).collect();
+    let refs: Vec<_> = names.iter().map(String::as_str).collect();
+    let (view, cx) = status_tree_view(cx, REPO, &refs);
+    cx.update(|_, app| crate::app::bind_text_input_keys_for_test(app));
+    // Tall enough that the explanation fits and every key moves the list.
+    cx.simulate_resize(gpui::size(px(1200.), px(1400.)));
+    for scale in [100, 110, 150] {
+        set_ui_scale_percent_for_test(cx, &view, scale);
+        draw_and_drain_test_window(cx);
+        open(cx, &view, scope());
+        let edge = cx.debug_bounds("discard_review_row_0").unwrap().top();
+        // Six rows are visible, so a page is five and the last top row is 244.
+        for (keys, top) in [
+            ("down", 1),
+            ("down", 2),
+            ("down", 3),
+            // Both presses arrive before the list is drawn again.
+            ("down down", 5),
+            ("up", 4),
+            ("pagedown", 9),
+            ("pagedown", 14),
+            ("pageup", 9),
+            ("end", 244),
+            ("up", 243),
+            ("up", 242),
+            ("pageup", 237),
+            ("pagedown", 242),
+            ("pagedown", 244),
+            ("down", 244),
+            ("home", 0),
+            ("up", 0),
+        ] {
+            cx.update(|window, app| {
+                for key in keys.split(' ') {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), app);
+                }
+            });
+            draw_and_drain_test_window(cx);
+            // At a fractional row height the end of the list stops slightly
+            // short of a row, so look for the row nearest to the top edge.
+            let at_edge = (0..refs.len()).find(|i| {
+                cx.debug_bounds(leaked(format!("discard_review_row_{i}")))
+                    .is_some_and(|row| (row.top() - edge).abs() < row.size.height / 2.)
+            });
+            assert_eq!(at_edge, Some(top), "{keys} at {scale}%");
+        }
+        click(cx, &view, "discard_folder_changes_cancel");
+        assert!(popover_kind(cx, &view).is_none());
+    }
+}
+
 #[gpui::test]
 fn discard_review_fits_narrow_windows_and_large_text_in_both_languages(
     cx: &mut gpui::TestAppContext,
