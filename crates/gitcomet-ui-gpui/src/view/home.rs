@@ -9,19 +9,20 @@ use crate::view::panels::popover::picker_nav::{
 };
 use gitcomet_state::session::{Workspace, WorkspaceId};
 use gpui::{EventEmitter, ScrollStrategy, Stateful, UniformListScrollHandle, uniform_list};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 const HOME_MAX_WIDTH_PX: f32 = 960.0;
-/// Rows a list shows before it scrolls; also the Page Up/Down step.
+/// Maximum visible rows. Shorter windows use the actual viewport for paging.
 pub(super) const HOME_LIST_MAX_ROWS: usize = 8;
 
 /// The filtered Home rows, in keyboard order: workspaces, then repositories.
 #[derive(Default)]
 pub(super) struct HomeRows {
-    pub(super) workspaces: Vec<Workspace>,
+    pub(super) workspaces: Vec<Rc<Workspace>>,
     pub(super) repositories: Vec<PathBuf>,
     inputs: Option<HomeRowsInputs>,
 }
@@ -34,6 +35,40 @@ struct HomeRowsInputs {
     query: String,
     pinned: Vec<PathBuf>,
     recent: Vec<PathBuf>,
+    workspaces: Vec<Rc<Workspace>>,
+    repositories: Vec<PathBuf>,
+    search: OnceCell<HomeSearch>,
+}
+
+struct HomeSearch {
+    workspaces: Vec<Vec<String>>,
+    repositories: Vec<String>,
+}
+
+impl HomeRowsInputs {
+    fn search(&self) -> &HomeSearch {
+        self.search.get_or_init(|| HomeSearch {
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|workspace| {
+                    std::iter::once(workspace.display_name().to_lowercase())
+                        .chain(
+                            workspace
+                                .repositories
+                                .iter()
+                                .map(|path| path.to_string_lossy().to_lowercase()),
+                        )
+                        .collect()
+                })
+                .collect(),
+            repositories: self
+                .repositories
+                .iter()
+                .map(|path| path.to_string_lossy().to_lowercase())
+                .collect(),
+        })
+    }
 }
 
 impl HomeRows {
@@ -57,13 +92,6 @@ type HomeRowsRenderer = fn(
     &mut gpui::Context<HomeView>,
 ) -> Vec<AnyElement>;
 
-fn matches_query(query: &str, haystacks: &[&str]) -> bool {
-    query.is_empty()
-        || haystacks
-            .iter()
-            .any(|haystack| haystack.to_lowercase().contains(query))
-}
-
 fn search_placeholder(language: Language) -> &'static str {
     language.text("Search workspaces and repositories", "搜尋工作區與儲存庫")
 }
@@ -86,13 +114,13 @@ pub(super) fn home_workspaces(cx: &App, own: Option<WorkspaceId>) -> Vec<Workspa
 
 /// Pinned repositories first, then recents, each listed once.
 pub(super) fn home_repositories(pinned: &[PathBuf], recent: &[PathBuf]) -> Vec<PathBuf> {
-    let mut repositories = pinned.to_vec();
-    for path in recent {
-        if !repositories.contains(path) {
-            repositories.push(path.clone());
-        }
-    }
-    repositories
+    let mut seen = HashSet::with_capacity(pinned.len() + recent.len());
+    pinned
+        .iter()
+        .chain(recent)
+        .filter(|path| seen.insert(path.as_path()))
+        .cloned()
+        .collect()
 }
 
 /// What Home asks its window to open.
@@ -118,6 +146,8 @@ pub(super) struct HomeView {
     pub(super) selected: Option<usize>,
     workspaces_scroll: UniformListScrollHandle,
     repositories_scroll: UniformListScrollHandle,
+    page_scroll: gpui::ScrollHandle,
+    last_layout: Option<(gpui::Size<Pixels>, u32, crate::appearance::Appearance)>,
     pub(super) pinned_repos: Vec<PathBuf>,
     pub(super) recent_repos: Vec<PathBuf>,
 }
@@ -158,6 +188,8 @@ impl HomeView {
             selected: None,
             workspaces_scroll: UniformListScrollHandle::new(),
             repositories_scroll: UniformListScrollHandle::new(),
+            page_scroll: gpui::ScrollHandle::new(),
+            last_layout: None,
             pinned_repos,
             recent_repos,
         }
@@ -194,6 +226,7 @@ impl HomeView {
             .pt(px(8.0))
             .pb(px(4.0))
             .px(px(4.0))
+            .flex_none()
             .text_size(theme.ui_text(12.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.colors.foreground.secondary)
@@ -229,54 +262,58 @@ impl HomeView {
         theme.ui_text(18.0 + 16.0 + 12.0)
     }
 
-    fn compute_rows(&self, cx: &App) -> HomeRows {
-        let query = self.search_query.trim().to_lowercase();
-        let workspaces = home_workspaces(cx, self.workspace_id)
-            .into_iter()
-            .filter(|workspace| {
-                let name = workspace.display_name();
-                let paths: Vec<String> = workspace
-                    .repositories
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect();
-                let mut haystacks = vec![name.as_str()];
-                haystacks.extend(paths.iter().map(String::as_str));
-                matches_query(&query, &haystacks)
-            })
-            .collect();
-        let repositories = home_repositories(&self.pinned_repos, &self.recent_repos)
-            .into_iter()
-            .filter(|path| {
-                let name = repo_name(path);
-                let full = path.display().to_string();
-                matches_query(&query, &[name.as_str(), full.as_str()])
-            })
-            .collect();
-        HomeRows {
-            workspaces,
-            repositories,
-            inputs: Some(HomeRowsInputs {
-                workspace_revision: crate::workspaces::revision(cx),
-                own: self.workspace_id,
-                query: self.search_query.clone(),
-                pinned: self.pinned_repos.clone(),
-                recent: self.recent_repos.clone(),
-            }),
-        }
-    }
-
     /// Refresh the filtered rows and keep a row selected while any exist.
     pub(super) fn sync_rows(&mut self, cx: &App) {
+        let revision = crate::workspaces::revision(cx);
         let current = self.rows.inputs.as_ref().is_some_and(|inputs| {
-            inputs.workspace_revision == crate::workspaces::revision(cx)
+            inputs.workspace_revision == revision
                 && inputs.own == self.workspace_id
-                && inputs.query == self.search_query
                 && inputs.pinned == self.pinned_repos
                 && inputs.recent == self.recent_repos
         });
         if !current {
-            self.rows = self.compute_rows(cx);
+            self.rows.inputs = None;
+        }
+        let inputs = self.rows.inputs.get_or_insert_with(|| HomeRowsInputs {
+            workspace_revision: revision,
+            own: self.workspace_id,
+            query: String::new(),
+            pinned: self.pinned_repos.clone(),
+            recent: self.recent_repos.clone(),
+            workspaces: home_workspaces(cx, self.workspace_id)
+                .into_iter()
+                .map(Rc::new)
+                .collect(),
+            repositories: home_repositories(&self.pinned_repos, &self.recent_repos),
+            search: OnceCell::new(),
+        });
+        if !current || inputs.query != self.search_query {
+            inputs.query.clone_from(&self.search_query);
+            let query = self.search_query.trim().to_lowercase();
+            if query.is_empty() {
+                self.rows.workspaces.clone_from(&inputs.workspaces);
+                self.rows.repositories.clone_from(&inputs.repositories);
+            } else {
+                let search = inputs.search();
+                self.rows.workspaces.clear();
+                self.rows.workspaces.extend(
+                    inputs
+                        .workspaces
+                        .iter()
+                        .zip(&search.workspaces)
+                        .filter(|(_, terms)| terms.iter().any(|term| term.contains(&query)))
+                        .map(|(workspace, _)| Rc::clone(workspace)),
+                );
+                self.rows.repositories.clear();
+                self.rows.repositories.extend(
+                    inputs
+                        .repositories
+                        .iter()
+                        .zip(&search.repositories)
+                        .filter(|(_, path)| path.contains(&query))
+                        .map(|(path, _)| path.clone()),
+                );
+            }
         }
         let count = self.rows.len();
         self.selected = (count > 0).then(|| self.selected.unwrap_or(0).min(count - 1));
@@ -288,9 +325,11 @@ impl HomeView {
         };
         let workspaces = self.rows.workspaces.len();
         if ix < workspaces {
+            self.page_scroll.scroll_to_item(1);
             self.workspaces_scroll
                 .scroll_to_item(ix, ScrollStrategy::Nearest);
         } else {
+            self.page_scroll.scroll_to_bottom();
             self.repositories_scroll
                 .scroll_to_item(ix - workspaces, ScrollStrategy::Nearest);
         }
@@ -318,13 +357,14 @@ impl HomeView {
                 PickerNavKeys::take(input),
                 input.take_arrow_left_at_start_pressed(),
                 input.take_arrow_right_at_end_pressed(),
-                input.text().to_string(),
+                (input.text() != self.search_query).then(|| input.text().to_owned()),
             )
         });
-        if self.search_query != text {
+        if let Some(text) = text {
             self.search_query = text;
             self.selected = None;
             self.sync_rows(cx);
+            self.page_scroll.scroll_to_item(1);
             self.workspaces_scroll
                 .scroll_to_item_strict(0, ScrollStrategy::Top);
             self.repositories_scroll
@@ -332,7 +372,7 @@ impl HomeView {
             cx.notify();
             return;
         }
-        if !self.active {
+        if !self.active || (!left && !right && keys == PickerNavKeys::default()) {
             return;
         }
         self.sync_rows(cx);
@@ -357,11 +397,26 @@ impl HomeView {
             return;
         }
 
+        let page_rows = if self.selected.is_some_and(|ix| ix < workspaces) {
+            &self.workspaces_scroll
+        } else {
+            &self.repositories_scroll
+        };
+        let page_rows = {
+            let scroll = page_rows.0.borrow();
+            scroll
+                .last_item_size
+                .filter(|size| size.item.height > px(0.0))
+                .map_or(HOME_LIST_MAX_ROWS, |size| {
+                    ((scroll.base_handle.bounds().size.height / size.item.height).floor() as usize)
+                        .clamp(1, HOME_LIST_MAX_ROWS)
+                })
+        };
         match handle_picker_nav(
             &keys,
             &mut self.selected,
             workspaces + repositories,
-            HOME_LIST_MAX_ROWS,
+            page_rows,
         ) {
             PickerNavOutcome::Navigated => {
                 self.scroll_selection_into_view();
@@ -494,9 +549,23 @@ impl HomeView {
             .gap(px(10.0))
             .rounded(px(theme.radii.row))
             .control_interaction(
-                components::InteractionStyle::new(theme).selection_outline(false),
-                components::InteractionState::default().selected(selected, theme.active_overlay()),
+                components::InteractionStyle::list_row(theme).selection_outline(false),
+                components::InteractionState::default()
+                    .selected(selected, theme.colors.interaction.selected_background),
             )
+            .when(selected, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "home_selection_marker".into())
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(3.0))
+                        .rounded_full()
+                        .bg(theme.colors.accent.foreground),
+                )
+            })
             .child(leading)
             .child(
                 div()
@@ -508,7 +577,11 @@ impl HomeView {
                         div()
                             .text_size(theme.ui_text(13.0))
                             .line_height(theme.ui_text(18.0))
-                            .text_color(theme.colors.foreground.primary)
+                            .text_color(if selected {
+                                theme.colors.interaction.selected_foreground
+                            } else {
+                                theme.colors.foreground.primary
+                            })
                             .truncate()
                             .child(title),
                     )
@@ -604,7 +677,8 @@ impl HomeView {
                     .parent()
                     .map(|parent| parent.display().to_string())
                     .unwrap_or_default();
-                let detail = if this.pinned_repos.contains(&path) {
+                let pinned = this.pinned_repos.contains(&path);
+                let detail = if pinned {
                     let pinned = language.text("Pinned", "已釘選");
                     format!("{pinned} · {parent}")
                 } else {
@@ -619,7 +693,6 @@ impl HomeView {
                 .into_any_element();
                 let row_id: SharedString =
                     format!("home_recent_{}", session::path_storage_key(&path)).into();
-                let pinned = this.pinned_repos.contains(&path);
                 let remove_path = path.clone();
                 let on_remove: Arc<components::OnRemoveFn<Self>> =
                     Arc::new(move |this: &mut Self, _ix, _window, cx| {
@@ -679,14 +752,15 @@ impl HomeView {
             };
             let gutter = Scrollbar::visible_gutter(scroll.clone(), ScrollbarAxis::Vertical);
             let list = uniform_list(labels.list_id, count, cx.processor(rows))
-                .h(height)
+                .h_full()
                 .pr(gutter)
                 .track_scroll(&scroll);
-            frame.child(
+            frame.flex().flex_col().min_h(px(0.)).child(
                 div()
                     .relative()
                     .w_full()
                     .h(height)
+                    .min_h(px(0.))
                     .min_w(px(0.0))
                     .child(restrict_scroll_to_vertical_axis(list))
                     .child(Scrollbar::new(labels.scrollbar_id, scroll).render(theme)),
@@ -695,6 +769,8 @@ impl HomeView {
         div()
             .flex_1()
             .min_w(px(0.0))
+            .min_h(px(0.0))
+            .max_h_full()
             .flex()
             .flex_col()
             .child(Self::section(labels.title, theme))
@@ -703,7 +779,7 @@ impl HomeView {
 }
 
 impl Render for HomeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let theme = AppTheme::current(cx);
         let language = Language::current(cx);
         let percent = crate::ui_scale::current(cx).percent;
@@ -714,6 +790,15 @@ impl Render for HomeView {
                 .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         }
         self.sync_rows(cx);
+        let viewport = window.viewport_size();
+        // Changing the text size or density changes both row and header heights,
+        // even when the window stays where it is.
+        let layout = (viewport, percent, theme.metrics);
+        let previous = self.last_layout.replace(layout);
+        if previous.is_some() && previous != Some(layout) {
+            self.scroll_selection_into_view();
+        }
+        let stacked = viewport.width < scaled_px(680.);
         let filtering = !self.search_query.trim().is_empty();
         let workspaces_column = self.column(
             HomeColumn {
@@ -761,6 +846,8 @@ impl Render for HomeView {
         );
         div()
             .w_full()
+            .flex_1()
+            .min_h(scaled_px(if stacked { 278. } else { 168. }))
             .flex()
             .flex_col()
             .gap(scaled_px(12.0))
@@ -769,6 +856,7 @@ impl Render for HomeView {
                     .id("home_search")
                     .debug_selector(|| "home_search".to_string())
                     .w_full()
+                    .flex_none()
                     .child(self.search_input.clone()),
             )
             .child(
@@ -776,8 +864,11 @@ impl Render for HomeView {
                     .id("home_columns")
                     .debug_selector(|| "home_columns".to_string())
                     .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
                     .flex()
-                    .items_start()
+                    .when(stacked, |columns| columns.flex_col())
+                    .when(!stacked, |columns| columns.items_start())
                     .gap(scaled_px(16.0))
                     .child(workspaces_column)
                     .child(repositories_column),
@@ -921,6 +1012,73 @@ impl GitCometView {
                 .child(self.open_repo_panel(cx))
         });
 
+        // Keep the header one scroll item even when the actions wrap, the
+        // tagline is absent, or the manual path input opens.
+        let header = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(scaled_px(12.0))
+            .child(
+                div()
+                    .id("home_title")
+                    .debug_selector(|| "home_title".to_string())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(scaled_px(10.0))
+                    .child(Self::interstitial_logo(theme, scaled_px(28.0)))
+                    .child(
+                        div()
+                            .text_size(theme.ui_text(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text)
+                            .child(crate::view::product_name()),
+                    ),
+            )
+            .when_some(
+                gitcomet_core::identity::current().branding().tagline,
+                |home, tagline| {
+                    home.child(
+                        div()
+                            .id("home_tagline")
+                            .debug_selector(|| "home_tagline".to_string())
+                            .mt(scaled_px(-8.0))
+                            .flex_none()
+                            .text_size(theme.ui_text(14.0))
+                            .text_color(colors.muted)
+                            .child(tagline),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap(scaled_px(10.0))
+                    .child(
+                        div()
+                            .id("home_open_repo_action")
+                            .debug_selector(|| "home_open_repo_action".to_string())
+                            .child(open_button),
+                    )
+                    .child(
+                        div()
+                            .id("home_clone_repo_action")
+                            .debug_selector(|| "home_clone_repo_action".to_string())
+                            .child(clone_button),
+                    )
+                    .children(init_button.map(|button| {
+                        div()
+                            .id("home_init_repo_action")
+                            .debug_selector(|| "home_init_repo_action".to_string())
+                            .child(button)
+                    })),
+            )
+            .children(open_repo_fallback);
+
         div()
             .id("repository_entry_screen")
             .debug_selector(|| "repository_entry_screen".to_string())
@@ -938,77 +1096,25 @@ impl GitCometView {
             .child(self.interstitial_backdrop())
             .child(
                 div()
-                    .id("home_scroll")
                     .relative()
                     .size_full()
-                    .overflow_y_scroll()
                     .flex()
                     .justify_center()
                     .px_4()
-                    .pt(scaled_px(40.0))
-                    .pb(scaled_px(24.0))
                     .child(
                         div()
+                            .id("home_scroll")
                             .w_full()
+                            .h_full()
                             .max_w(scaled_px(HOME_MAX_WIDTH_PX))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.home.read(cx).page_scroll)
+                            .pt(scaled_px(40.0))
+                            .pb(scaled_px(24.0))
                             .flex()
                             .flex_col()
                             .gap(scaled_px(12.0))
-                            .child(
-                                div()
-                                    .id("home_title")
-                                    .debug_selector(|| "home_title".to_string())
-                                    .flex()
-                                    .items_center()
-                                    .gap(scaled_px(10.0))
-                                    .child(Self::interstitial_logo(theme, scaled_px(28.0)))
-                                    .child(
-                                        div()
-                                            .text_size(theme.ui_text(22.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(colors.text)
-                                            .child(crate::view::product_name()),
-                                    ),
-                            )
-                            .when_some(
-                                gitcomet_core::identity::current().branding().tagline,
-                                |home, tagline| {
-                                    home.child(
-                                        div()
-                                            .id("home_tagline")
-                                            .debug_selector(|| "home_tagline".to_string())
-                                            .mt(scaled_px(-8.0))
-                                            .text_size(theme.ui_text(14.0))
-                                            .text_color(colors.muted)
-                                            .child(tagline),
-                                    )
-                                },
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(scaled_px(10.0))
-                                    .child(
-                                        div()
-                                            .id("home_open_repo_action")
-                                            .debug_selector(|| "home_open_repo_action".to_string())
-                                            .child(open_button),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("home_clone_repo_action")
-                                            .debug_selector(|| "home_clone_repo_action".to_string())
-                                            .child(clone_button),
-                                    )
-                                    .children(init_button.map(|button| {
-                                        div()
-                                            .id("home_init_repo_action")
-                                            .debug_selector(|| "home_init_repo_action".to_string())
-                                            .child(button)
-                                    })),
-                            )
-                            .children(open_repo_fallback)
+                            .child(header)
                             .child(self.home.clone()),
                     ),
             )
@@ -1022,18 +1128,11 @@ mod tests {
 
     #[test]
     fn pinned_repositories_lead_and_recents_are_not_repeated() {
-        let pinned = vec![PathBuf::from("/r/b")];
+        let pinned = vec![PathBuf::from("/r/b"), PathBuf::from("/r/b")];
         let recent = vec![PathBuf::from("/r/a"), PathBuf::from("/r/b")];
         assert_eq!(
             home_repositories(&pinned, &recent),
             vec![PathBuf::from("/r/b"), PathBuf::from("/r/a")]
         );
-    }
-
-    #[test]
-    fn an_empty_query_matches_everything_and_matching_ignores_case() {
-        assert!(matches_query("", &["anything"]));
-        assert!(matches_query("comet", &["GitComet"]));
-        assert!(!matches_query("zzz", &["GitComet", "/home/repos"]));
     }
 }

@@ -727,6 +727,71 @@ fn commit_file_projection_cache_reuses_a_key_and_invalidates_on_change() {
     assert!(!Arc::ptr_eq(&first, &replacement));
 }
 
+#[test]
+fn file_projection_reuses_order_across_queries_but_rebuilds_for_a_new_subset() {
+    use gitcomet_core::text_search::TextSearchOptions;
+    let files = [
+        commit_file("src/B.RS", FileStatusKind::Modified, None, None),
+        commit_file("src/a.rs", FileStatusKind::Added, None, None),
+        commit_file("src/c.rs", FileStatusKind::Modified, None, None),
+    ];
+    let mut cache = CommitFileProjectionCache::<u64>::default();
+    let mut search = |query, options| {
+        cache.projection_for_subset(
+            &1,
+            &files,
+            CommitFileSort::PathDescending,
+            CommitFileFilter::All,
+            (query, options),
+            |ix| {
+                assert_eq!(query, "", "resorted for a new query");
+                ix != 2
+            },
+        )
+    };
+    let all = search("", TextSearchOptions::default());
+    assert_eq!(all.source_indices.as_ref(), &[0, 1]);
+    let both = search(".rs", Default::default());
+    assert_eq!(both.source_indices, all.source_indices);
+    let exact = TextSearchOptions {
+        match_case: true,
+        ..Default::default()
+    };
+    let selected = search(".rs", exact);
+    assert_eq!(selected.source_indices.as_ref(), &[1]);
+    assert_eq!(selected.counts, all.counts);
+    assert!(Arc::ptr_eq(&selected, &search(".rs", exact)));
+    let regex = TextSearchOptions {
+        regex: true,
+        ..Default::default()
+    };
+    assert!(search("[", regex).source_indices.is_empty());
+    assert_eq!(search("B[.]", regex).source_indices.as_ref(), &[0]);
+    assert!(Arc::ptr_eq(&all, &search("", regex)));
+
+    let next = cache.projection_for_subset(
+        &2,
+        &files,
+        CommitFileSort::PathAscending,
+        CommitFileFilter::Modified,
+        (".rs", Default::default()),
+        |ix| ix != 0,
+    );
+    assert_eq!(next.source_indices.as_ref(), &[2]);
+    assert_eq!(next.counts.all, 2);
+    assert_eq!(next.counts.modified, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn file_projection_matches_non_utf8_paths_as_displayed() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"src/\xff.rs"));
+    let displayed = crate::view::path_display::path_display_string(path);
+    let matcher = path_query_matcher(&displayed, Default::default()).unwrap();
+    assert_eq!(matching_paths(&[5], &matcher, |_| path).as_ref(), &[5]);
+}
+
 /// A linked worktree's file list contains untracked files, which commit and
 /// range lists never do. The table slot for them used to hold a
 /// "shouldn't happen" question mark, which is what those rows rendered.

@@ -2,6 +2,268 @@
 
 use super::*;
 
+#[gpui::test]
+#[ignore = "Home search timing probe"]
+fn timing_home_filter(cx: &mut gpui::TestAppContext) {
+    use gitcomet_state::session::Workspace;
+    use std::time::Instant;
+
+    let workspaces = (0..80)
+        .map(|index| {
+            Workspace::new(
+                (0..10)
+                    .map(|repo| PathBuf::from(format!("/work/team-{index:03}/engine-{repo:02}")))
+                    .collect(),
+            )
+        })
+        .collect();
+    let recent = (0..150)
+        .map(|index| PathBuf::from(format!("/work/team-{index:03}/engine-00")))
+        .collect::<Vec<_>>();
+    let pinned = recent[..20].to_vec();
+    let (view, cx) = home_view_with(cx, workspaces, recent);
+    cx.update(|_, app| {
+        let home = view.read(app).home.clone();
+        home.update(app, |home, cx| {
+            home.pinned_repos = pinned;
+            home.sync_rows(cx);
+            for sample in 0..12 {
+                for (query, kind, workspaces, repos) in [
+                    ("TeAM-079", "one", 1, 1),
+                    ("不存在", "none", 0, 0),
+                    ("/work", "all", 80, 150),
+                    ("", "reset", 80, 150),
+                ] {
+                    home.search_query = query.into();
+                    let start = Instant::now();
+                    home.sync_rows(cx);
+                    let elapsed = start.elapsed();
+                    assert_eq!(home.rows.workspaces.len(), workspaces);
+                    assert_eq!(home.rows.repositories.len(), repos);
+                    if repos > 0 {
+                        let first = if repos == 1 { 79 } else { 0 };
+                        assert_eq!(home.rows.repositories[0], home.recent_repos[first]);
+                    }
+                    eprintln!(
+                        "home kind={kind} sample={sample} filter_ns={}",
+                        elapsed.as_nanos()
+                    );
+                }
+            }
+        })
+    });
+}
+
+#[gpui::test]
+fn home_an_empty_query_matches_everything_and_matching_ignores_case(cx: &mut gpui::TestAppContext) {
+    let mut workspace =
+        gitcomet_state::session::Workspace::new(vec![PathBuf::from("/work/測試/Été")]);
+    workspace.custom_name = Some("GitComet".into());
+    let id = workspace.id;
+    let (view, cx) = home_view_with(
+        cx,
+        vec![workspace],
+        vec![PathBuf::from("/home/repos/GitComet")],
+    );
+    cx.update(|_, app| {
+        let home = view.read(app).home.clone();
+        home.update(app, |home, cx| {
+            let check = |home: &mut crate::view::home::HomeView,
+                         query: &str,
+                         count,
+                         repos,
+                         cx: &gpui::App| {
+                home.search_query = query.into();
+                home.sync_rows(cx);
+                assert_eq!(
+                    (home.rows.workspaces.len(), home.rows.repositories.len()),
+                    (count, repos),
+                    "{query}"
+                );
+                assert_eq!(home.selected.is_some(), count + repos != 0);
+            };
+            check(home, "", 1, 1, cx);
+            check(home, " cOmET ", 1, 1, cx);
+            check(home, "zzz", 0, 0, cx);
+            check(home, "測試/ÉTÉ", 1, 0, cx);
+            check(home, "comet", 1, 1, cx);
+            assert!(crate::workspaces::set_workspace_name(cx, id, "New name"));
+            check(home, "comet", 0, 1, cx);
+            home.recent_repos[0] = PathBuf::from("/home/repos/New name");
+            check(home, "comet", 0, 0, cx);
+            check(home, "new name", 1, 1, cx);
+            home.set_workspace_id(Some(id));
+            check(home, "new name", 0, 1, cx);
+            check(home, "", 0, 1, cx);
+        });
+    });
+}
+
+#[gpui::test]
+fn home_keeps_the_last_keyboard_selection_visible_at_minimum_window_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    let recent = (0..150)
+        .map(|index| PathBuf::from(format!("/work/repo-{index}")))
+        .collect();
+    let (view, cx) = home_view_with(cx, Vec::new(), recent);
+    cx.simulate_resize(crate::app::main_window_min_size_for_percent(100));
+    press(cx, "up");
+    assert_eq!(home_selected(&view, cx), Some(149));
+    let screen = cx.debug_bounds("repository_entry_screen").unwrap();
+    let selection = cx.debug_bounds("home_enter_hint").expect("selection");
+    let marker = cx
+        .debug_bounds("home_selection_marker")
+        .expect("selection marker");
+    let list = cx.debug_bounds("home_recent_list").unwrap();
+    assert!(marker.top() >= list.top() && marker.bottom() <= list.bottom());
+    assert!(marker.size.width >= px(2.0) && marker.size.height > marker.size.width);
+    assert!(
+        selection.top() >= screen.top() && selection.bottom() <= screen.bottom(),
+        "selection {selection:?} must fit in {screen:?}"
+    );
+    press(cx, "pageup");
+    assert!((142..149).contains(&home_selected(&view, cx).unwrap()));
+    let recent = cx.debug_bounds("home_recent_list").unwrap();
+    assert!(recent.bottom() <= screen.bottom());
+}
+
+#[gpui::test]
+fn home_keeps_the_selected_row_visible_through_font_and_scale_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let workspaces = (0..16)
+        .map(|index| named_saved_workspace(&format!("Workspace {index}"), &format!("/a/{index}")))
+        .collect();
+    let recent = (0..100)
+        .map(|i| PathBuf::from(format!("/repo/{i}")))
+        .collect();
+    let (view, cx) = home_view_with(cx, workspaces, recent);
+    cx.simulate_resize(gpui::size(px(820.), px(560.)));
+    press(cx, "ctrl-end");
+    for (width, height, scale, font) in [
+        (820., 560., 100, 24),
+        (1640., 1120., 200, 24),
+        (820., 560., 200, 14),
+        (820., 560., 200, 24),
+        (580., 560., 100, 18),
+    ] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.update(|window, app| {
+            app.set_global(crate::appearance::Appearance {
+                ui_font_size_px: font,
+                ..Default::default()
+            });
+            crate::ui_scale::set_window_percent(
+                app,
+                window.window_handle().window_id(),
+                Some(scale),
+            );
+            crate::ui_scale::apply_to_window(window, scale);
+            view.update(app, |view, cx| view.notify_font_preferences_changed(cx));
+            app.refresh_windows();
+        });
+        test_support::redraw(cx);
+        test_support::redraw(cx);
+        for (key, expected) in [("", 115), ("ctrl-home", 0), ("ctrl-end", 115)] {
+            if !key.is_empty() {
+                press(cx, key);
+            }
+            assert_eq!(home_selected(&view, cx), Some(expected));
+            let screen = cx.debug_bounds("repository_entry_screen").unwrap();
+            let selection = cx.debug_bounds("home_enter_hint");
+            let list = cx
+                .debug_bounds(if expected == 0 {
+                    "home_workspaces_list"
+                } else {
+                    "home_recent_list"
+                })
+                .unwrap();
+            assert!(
+                selection.is_some_and(|s| s.top() >= screen.top()
+                    && s.bottom() <= screen.bottom()
+                    && s.top() >= list.top()
+                    && s.bottom() <= list.bottom()),
+                "{width}×{height} {scale}% font {font}, {key}: {selection:?}, list {list:?}, screen {screen:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn typing_after_paging_home_brings_the_search_back_into_view(cx: &mut gpui::TestAppContext) {
+    let workspaces = (0..8)
+        .map(|index| named_saved_workspace(&format!("Workspace {index}"), &format!("/a/{index}")))
+        .collect();
+    let recent = (0..32)
+        .map(|i| PathBuf::from(format!("/repo/{i}")))
+        .collect();
+    let (view, cx) = home_view_with(cx, workspaces, recent);
+    cx.simulate_resize(gpui::size(px(580.), px(410.)));
+    press(cx, "ctrl-end");
+    assert_eq!(home_selected(&view, cx), Some(39));
+    cx.update(|window, app| {
+        let home = view.read(app).home.read(app);
+        assert!(home.search_focus_handle(app).is_focused(window));
+    });
+    cx.simulate_input("workspace");
+    test_support::redraw(cx);
+    cx.update(|_, app| assert_eq!(view.read(app).home.read(app).search_query, "workspace"));
+    assert_eq!(home_selected(&view, cx), Some(0));
+    let screen = cx.debug_bounds("repository_entry_screen").unwrap();
+    for selector in ["home_search", "home_enter_hint"] {
+        let item = cx.debug_bounds(selector).unwrap();
+        assert!(
+            item.top() >= screen.top() && item.bottom() <= screen.bottom(),
+            "{selector}: {item:?} outside {screen:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn home_columns_stack_and_both_lists_stay_navigable_in_a_narrow_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    let workspaces = (0..12)
+        .map(|index| {
+            gitcomet_state::session::Workspace::new(vec![PathBuf::from(format!(
+                "/work/alpha-{index}"
+            ))])
+        })
+        .collect();
+    let recent = (0..20)
+        .map(|index| PathBuf::from(format!("/work/beta-{index}")))
+        .collect();
+    let (view, cx) = home_view_with(cx, workspaces, recent);
+    cx.simulate_resize(gpui::size(px(580.), px(780.)));
+    for (key, expected) in [
+        ("right", 12),
+        ("ctrl-end", 31),
+        ("left", 11),
+        ("ctrl-home", 0),
+    ] {
+        press(cx, key);
+        assert_eq!(home_selected(&view, cx), Some(expected));
+        let workspaces = cx.debug_bounds("home_workspaces_list").unwrap();
+        let recent = cx.debug_bounds("home_recent_list").unwrap();
+        assert!(
+            workspaces.bottom() < recent.top(),
+            "{workspaces:?}, {recent:?}"
+        );
+        let list = if expected >= 12 { recent } else { workspaces };
+        let selection = cx.debug_bounds("home_enter_hint").unwrap();
+        assert!(
+            list.contains(&selection.center()),
+            "{key}: {selection:?} in {list:?}"
+        );
+        let screen = cx.debug_bounds("repository_entry_screen").unwrap();
+        assert!(
+            selection.bottom() <= screen.bottom(),
+            "{key}: {selection:?} in {screen:?}"
+        );
+    }
+}
+
 #[test]
 fn reconcile_status_multi_selection_prunes_missing_paths_and_anchors() {
     let a = PathBuf::from("a.txt");

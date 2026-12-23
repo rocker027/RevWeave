@@ -1052,6 +1052,9 @@ pub(super) fn schedule_effect(
                 executor, repos, msg_tx, repo_id, path,
             );
         }
+        Effect::DiscardReviewed { repo_id, targets } => {
+            repo_actions::schedule_discard_reviewed(executor, repos, msg_tx, repo_id, targets);
+        }
         Effect::DiscardWorktreeChangesPaths {
             repo_id,
             paths,

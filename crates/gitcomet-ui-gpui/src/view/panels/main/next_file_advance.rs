@@ -1,4 +1,3 @@
-use super::status_nav::status_navigation_context_for_repo;
 use super::*;
 use crate::view::panes::diff::helpers::state::{
     NextFileAdvance, OpenFileChange, StageFileTransfer,
@@ -41,6 +40,9 @@ impl DiffRenderer {
         let Some(DiffTarget::WorkingTree { path, area, .. }) = diff.diff_target.as_ref() else {
             return false;
         };
+        if self.skip_pending_file_action(cx) {
+            return true;
+        }
         let transfer = StageFileTransfer {
             repo_id: repo.id,
             repo_lifetime: repo.lifetime(),
@@ -69,7 +71,7 @@ impl DiffRenderer {
         if self.confirm_stage_conflict_markers(
             transfer.repo_id,
             transfer.from,
-            vec![transfer.path.clone()],
+            std::slice::from_ref(&transfer.path),
             consumes_selection,
             window,
             cx,
@@ -180,7 +182,7 @@ impl DiffRenderer {
                 }
                 return;
             }
-            if matches!(diff.diff, Loadable::Loading | Loadable::NotLoaded) {
+            if crate::view::status_actions::diff_load_pending(diff) {
                 self.stage_file_transfer = Some(transfer);
                 return;
             }
@@ -200,6 +202,7 @@ impl DiffRenderer {
                         DiffArea::Unstaged => StatusSection::CombinedUnstaged,
                     },
                     path: transfer.path,
+                    position_hint: None,
                     after_transfer: Some((
                         transfer.repo_id,
                         transfer.repo_lifetime,
@@ -282,7 +285,7 @@ impl DiffRenderer {
         msg: Msg,
         cx: &mut gpui::Context<Self>,
     ) {
-        let armed = self.arm_for(&msg);
+        let armed = self.begin_open_file_change(&msg);
         self.store.dispatch(msg);
         let Some(armed) = armed else {
             return;
@@ -295,10 +298,10 @@ impl DiffRenderer {
         });
     }
 
-    /// What `msg` does to the open working-tree file, or `None` when it
-    /// leaves that file alone or the advance is off.
-    fn arm_for(&self, msg: &Msg) -> Option<ArmedChange> {
-        if !self.open_next_file_after_last_change || self.hosted_decor.is_some() {
+    /// Mark the submitted edit now, even if automatic advance is off.
+    /// Return the navigation request only when the preference allows it.
+    fn begin_open_file_change(&mut self, msg: &Msg) -> Option<ArmedChange> {
+        if self.hosted_decor.is_some() || self.store.binding.is_some() {
             return None;
         }
         let repo = self.active_repo()?;
@@ -321,30 +324,41 @@ impl DiffRenderer {
             Msg::DiscardWorktreeChangesPaths { repo_id, paths, .. } => {
                 (*repo_id == repo.id && paths.contains(open)).then_some(OpenFileChange::WholeFile)
             }
+            Msg::DiscardReviewed {
+                repo_id,
+                lifetime,
+                targets,
+            } => (*repo_id == repo.id
+                && *lifetime == repo.lifetime_id()
+                && targets.iter().any(|target| target.entry.path == *open))
+            .then_some(OpenFileChange::WholeFile),
             _ => None,
         }?;
-        Some(ArmedChange {
+        let advance = self.open_next_file_after_last_change.then(|| ArmedChange {
             repo_id: repo.id,
             path: open.clone(),
             area: *area,
             change,
             ops_rev: repo.ops_rev,
-        })
+        });
+        if change == OpenFileChange::Part {
+            // In particular, Space after S must not turn the selected patch
+            // into a whole-file stage before the next snapshot arrives.
+            self.stage_submission = Some(crate::view::status_actions::StageSubmission::new(
+                repo, *area, None,
+            ));
+        }
+        advance
     }
 
     fn arm_next_file_advance(&mut self, armed: ArmedChange, cx: &mut gpui::Context<Self>) {
         self.next_file_advance = None;
         let view = self.active_change_tracking_view(cx);
-        let order = self.active_status_section_order(armed.repo_id, view, cx);
         let Some(repo) = self.active_repo().filter(|repo| repo.id == armed.repo_id) else {
             return;
         };
         let target = DiffTarget::working_tree(armed.path.clone(), armed.area);
-        let Some((section, next)) =
-            status_navigation_context_for_repo(repo, &target, view, order.as_deref()).and_then(
-                |navigation| Some((navigation.section(), navigation.next_or_prev_path()?)),
-            )
-        else {
+        let Some((section, next)) = self.status_neighbor(repo, &target, view, cx) else {
             return;
         };
         self.next_file_advance = Some(NextFileAdvance {
@@ -401,7 +415,7 @@ impl DiffRenderer {
                 pane.open_status_file(
                     advance.repo_id,
                     advance.section,
-                    advance.area,
+                    None,
                     advance.next,
                     is_conflicted,
                     cx,

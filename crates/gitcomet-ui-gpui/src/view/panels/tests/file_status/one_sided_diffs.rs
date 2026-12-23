@@ -101,7 +101,7 @@ fn push_repo(
 ) {
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, workdir);
+            let mut repo = refreshing_repo_state(this, repo_id, workdir);
             seed(&mut repo);
             push_test_state(this, app_state_with_repo(repo, repo_id), cx);
         });

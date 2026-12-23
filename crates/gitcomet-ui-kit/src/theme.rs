@@ -2052,6 +2052,21 @@ pub fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
     color
 }
 
+/// Relative luminance of an opaque sRGB color. Composite overlays first.
+pub(crate) fn relative_luminance(color: Rgba) -> f32 {
+    fn linear_channel(channel: f32) -> f32 {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    0.2126 * linear_channel(color.red)
+        + 0.7152 * linear_channel(color.green)
+        + 0.0722 * linear_channel(color.blue)
+}
+
 /// Flattens a translucent overlay onto an opaque base, giving the single color
 /// the eye sees where the two are stacked. Anything that has to blend into a
 /// surface it doesn't paint itself — a label fade over a hovered row, say —

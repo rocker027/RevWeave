@@ -98,10 +98,10 @@ fn structural_selection_maps_collapsed_rows_and_never_expands_a_block(
             repo.diff_state.diff = Loadable::Ready(Arc::new(gitcomet_core::domain::Diff::from_unified(target.clone(), "diff --git a/file.rs b/file.rs\n--- a/file.rs\n+++ b/file.rs\n@@ -1,6 +1,6 @@\n before\n-old\n+new\n hidden\n hidden\n-old tail\n+new tail\n after\n")));
             repo.diff_state.diff_file = Loadable::Ready(Some(Arc::new(FileDiffText::new("file.rs".into(), Some(old.to_owned()), Some(new.to_owned())))));
             pane.input = DiffPaneInput::selected(Arc::new(AppState { active_repo: Some(repo.id), repos: vec![repo], ..AppState::test_default() }));
-            pane.diff_cache_repo_id = Some(RepoId(811).into());
+            pane.diff_cache_repo_id = pane.diff_source_id();
             pane.diff_cache_rev = 1;
             pane.diff_cache_target = Some(target.clone());
-            pane.file_diff_cache_repo_id = Some(RepoId(811).into());
+            pane.file_diff_cache_repo_id = pane.diff_source_id();
             pane.file_diff_cache_rev = 1;
             pane.file_diff_cache_target = Some(target);
             pane.file_diff_cache_path = Some(workdir.join("file.rs"));
@@ -532,7 +532,7 @@ fn show_structural_rows(pane: &mut DiffRenderer, old: &str, new: &str, diff: Str
         repos: vec![repo],
         ..AppState::test_default()
     }));
-    pane.file_diff_cache_repo_id = Some(RepoId(812).into());
+    pane.file_diff_cache_repo_id = pane.diff_source_id();
     pane.file_diff_cache_rev = 1;
     pane.file_diff_cache_target = Some(target);
     pane.file_diff_cache_path = Some(workdir.join("file.js"));

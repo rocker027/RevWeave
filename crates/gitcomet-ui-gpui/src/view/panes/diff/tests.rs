@@ -943,6 +943,77 @@ fn output_line_range_for_conflict_block_in_text_maps_middle_blocks_exactly() {
     );
 }
 
+#[gpui::test]
+fn conflict_navigation_uses_only_current_editable_block_coordinates(cx: &mut gpui::TestAppContext) {
+    use crate::view::{GitCometView, test_support::TestBackend};
+    use gitcomet_state::store::AppStore;
+
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    cx.update(|_, app| {
+        let renderer = view.read(app).diff_renderer.clone();
+        renderer.update(app, |pane, _| {
+            let segments = vec![
+                ConflictSegment::Text("context\n".to_string().into()),
+                ConflictSegment::Block(ConflictBlock::unresolved("ours\n", "theirs\n")),
+            ];
+            let original = conflict_resolver::generate_resolved_text(&segments);
+            let mut model = TextModel::from(original);
+            pane.conflict_resolved_output_block_map = block_map_for(&segments);
+            pane.conflict_resolver.marker_segments = segments;
+            let first = model.snapshot_without_caches();
+            // With no known revision the strict text fallback still works.
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(0, Some(&first)),
+                Some(1)
+            );
+
+            let prefix = "合併 🦀\n";
+            model.replace_range(0..0, prefix);
+            assert!(
+                pane.conflict_resolved_output_block_map
+                    .apply_edit_delta(0..0, 0..prefix.len())
+            );
+            let edited = model.snapshot_without_caches();
+            pane.conflict_resolved_preview_source_revision =
+                Some(ResolvedOutputSourceRevision::from_snapshot(&edited));
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(0, Some(&edited)),
+                Some(2)
+            );
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(1, Some(&edited)),
+                None
+            );
+
+            // Equal byte length alone is insufficient to trust a stale map.
+            model.replace_range(prefix.len()..prefix.len() + 1, "\n");
+            let stale = model.snapshot_without_caches();
+            assert_eq!(stale.len(), edited.len());
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(0, Some(&stale)),
+                None
+            );
+            pane.conflict_resolver.output_is_protected = true;
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(0, Some(&edited)),
+                None
+            );
+            pane.conflict_resolver.output_is_protected = false;
+            pane.conflict_resolved_output_block_map = Default::default();
+            assert_eq!(
+                pane.conflict_resolver_output_line_for_conflict(0, Some(&edited)),
+                None
+            );
+            for snapshot in [first, edited, stale] {
+                assert!(!snapshot.is_materialized());
+                assert!(!snapshot.is_line_index_built());
+            }
+        });
+    });
+}
+
 #[test]
 fn output_line_range_for_conflict_block_in_text_maps_eof_block_without_newline() {
     let segments = vec![

@@ -15,12 +15,12 @@ use super::util::{
 use super::{diff_selection, repo_management};
 use crate::model::{
     AppState, BranchExistsPromptState, DiagnosticKind, InteractiveRebaseSetup, LoadKind, Loadable,
-    RepoId, SidebarMode,
+    RepoId, RepoState, SidebarMode,
 };
 use crate::msg::{Effect, RepoActionKind, RepoExternalChange, RepoPathList};
 use crate::msg::{PersistenceEffect, ReferenceEffect, StatusEffect};
 use crate::store::reducer::prepared::ReducerInputs;
-use gitcomet_core::domain::{DiffArea, DiffTarget, LogCursor, LogPage, LogScope};
+use gitcomet_core::domain::{DiffArea, DiffTarget, FileStatusKind, LogCursor, LogPage, LogScope};
 use gitcomet_core::error::Error;
 use gitcomet_core::services::{InteractiveRebaseEntry, SequencerState};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -84,9 +84,10 @@ pub(super) fn reload_repo(
     append_cancel_repo_loads_effect_for_repo(state, Some(repo_id), &mut effects);
     let repo_state = &mut state.repos[repo_ix];
     // Explicit background use must survive the budget pass until its read can
-    // start. A parked tab first needs a handle; its open completion refreshes it.
+    // start. A parked tab, a failed initial open, and an open just cancelled
+    // above all need a handle first. Open completion schedules the reads.
     repo_state.last_background_use_at = Some(inputs.now());
-    if repo_state.backend_parked {
+    if repo_state.backend_parked || !matches!(repo_state.open, Loadable::Ready(())) {
         if matches!(repo_state.open, Loadable::Error(_)) {
             repo_state.set_open(Loadable::NotLoaded);
         }
@@ -244,6 +245,8 @@ pub(super) fn repo_externally_changed(
     let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id) else {
         return Vec::new();
     };
+    // A watcher refresh can be in flight while the previous text is still Ready.
+    repo_state.selected_diff_during_action = false;
     // Outside the index/worktree chain below: an event that touched both must
     // still tell the view to look at the open file.
     if change.worktree {
@@ -1076,10 +1079,74 @@ fn finish_log_load(
     }
 }
 
-enum RepoActionCompletion {
-    Succeeded,
+enum RepoActionCompletion<'a> {
+    Succeeded(&'a [PathBuf]),
     ExpectedNoop,
     Failed(Error),
+    RefusedIndexEdit(Error),
+}
+
+/// Space selects the next file before the index command finishes. Only a
+/// completed, ordinary text diff for a different tracked modification can
+/// survive that command. Never infer this from an older tab's retained content.
+fn can_keep_advanced_diff(repo: &RepoState, action: RepoActionKind, paths: &[PathBuf]) -> bool {
+    let [changed] = paths else {
+        return false;
+    };
+    if !repo.selected_diff_during_action
+        || repo.local_actions_in_flight != 1
+        || !matches!(
+            action,
+            RepoActionKind::StagePath | RepoActionKind::UnstagePath
+        )
+    {
+        return false;
+    }
+    let diff = &repo.diff_state;
+    let Some(
+        target @ DiffTarget::WorkingTree {
+            path,
+            area,
+            worktree: None,
+            ..
+        },
+    ) = &diff.diff_target
+    else {
+        return false;
+    };
+    if action.status_diff_area() != Some(*area)
+        || path.starts_with(changed)
+        || changed.starts_with(path)
+        || changed.file_name().is_some_and(|name| {
+            [".gitattributes", ".gitmodules", ".gitignore"]
+                .iter()
+                .any(|special| name.eq_ignore_ascii_case(std::ffi::OsStr::new(special)))
+        })
+        || diff.diff_reload_in_flight
+        || diff.content_preview
+        || diff.inline_submodule_diff.is_some()
+        || diff.content_image_target.is_some()
+        || diff.text_attributes.ready().is_none()
+        || diff
+            .diff
+            .ready()
+            .is_none_or(|patch| patch.target != *target)
+        || selected_conflict_target(repo, target).is_some()
+    {
+        return false;
+    }
+    let Some(Some(text)) = diff.diff_file.ready() else {
+        return false;
+    };
+    text.path == *path
+        && text.old_large.is_none()
+        && text.new_large.is_none()
+        && [changed, path].into_iter().all(|file| {
+            repo.status_entry_for_path(*area, file)
+                .is_some_and(|entry| {
+                    entry.kind == FileStatusKind::Modified && entry.conflict.is_none()
+                })
+        })
 }
 
 fn finish_repo_action(
@@ -1087,10 +1154,11 @@ fn finish_repo_action(
     state: &mut AppState,
     repo_id: crate::model::RepoId,
     action: RepoActionKind,
-    completion: RepoActionCompletion,
+    completion: RepoActionCompletion<'_>,
 ) -> Vec<Effect> {
     let rebuild_selected_head_gitlink = repo_action_clears_head_dependent_state(action);
-    let refresh_worktrees = matches!(completion, RepoActionCompletion::Succeeded)
+    let refused_edit = matches!(completion, RepoActionCompletion::RefusedIndexEdit(_));
+    let refresh_worktrees = matches!(completion, RepoActionCompletion::Succeeded(_))
         && matches!(
             action,
             RepoActionKind::CheckoutBranch
@@ -1100,7 +1168,13 @@ fn finish_repo_action(
                 | RepoActionKind::CreateBranchAndCheckout
                 | RepoActionKind::RenameBranch
         );
+    let mut keep_advanced_diff = false;
+    let mut interrupted_attributes = false;
     if let Some(repo_state) = state.repos.iter_mut().find(|r| r.id == repo_id) {
+        interrupted_attributes = repo_state.diff_state.text_attributes.is_loading();
+        if let RepoActionCompletion::Succeeded(paths) = completion {
+            keep_advanced_diff = can_keep_advanced_diff(repo_state, action, paths);
+        }
         repo_state.local_actions_in_flight = repo_state.local_actions_in_flight.saturating_sub(1);
         if action == RepoActionKind::Bisect {
             repo_state.bisect_actions_in_flight =
@@ -1114,14 +1188,14 @@ fn finish_repo_action(
             repo_state.bump_local_worktree_write_rev();
         }
         match completion {
-            RepoActionCompletion::Succeeded => {
+            RepoActionCompletion::Succeeded(_) => {
                 repo_state.feedback_mut().last_error = None;
                 if repo_action_clears_head_dependent_state(action) {
                     repo_state.clear_head_dependent_cached_state();
                 }
             }
             RepoActionCompletion::ExpectedNoop => {}
-            RepoActionCompletion::Failed(e) => {
+            RepoActionCompletion::Failed(e) | RepoActionCompletion::RefusedIndexEdit(e) => {
                 if e.pending_repair_workdir().is_some() {
                     super::util::push_action_log(
                         inputs,
@@ -1140,6 +1214,12 @@ fn finish_repo_action(
                 push_diagnostic(inputs, repo_state, DiagnosticKind::Error, e.to_string());
             }
         }
+    }
+
+    // No edit ran. Restarting every read would replace good data with a
+    // cascade of unavailable-Git errors, hiding the actual refusal.
+    if refused_edit {
+        return Vec::new();
     }
 
     // HEAD-changing actions invalidate this cache when they start. Classify the
@@ -1200,7 +1280,7 @@ fn finish_repo_action(
         let history_reloads = selected_history_reloads_for_activation(repo_state);
         append_selected_history_reload_effects(repo_id, repo_state, history_reloads, &mut effects);
 
-        if let Some(target) = repo_state.diff_state.diff_target.clone() {
+        if !keep_advanced_diff && let Some(target) = repo_state.diff_state.diff_target.clone() {
             if let Some(conflict_target) = selected_conflict_target(repo_state, &target) {
                 match conflict_target {
                     SelectedConflictTarget::Current => {
@@ -1211,7 +1291,11 @@ fn finish_repo_action(
                     }
                 }
             } else {
-                effects.extend(diff_reload_effects(inputs, repo_state, repo_id, target));
+                super::util::reissue_selected_diff(inputs, repo_state, target, &mut effects);
+            }
+            // The individual patch and text effects don't read attributes.
+            if interrupted_attributes {
+                effects.extend(super::util::reload_selected_text_attributes(repo_state));
             }
         }
     }
@@ -1226,9 +1310,36 @@ pub(super) fn repo_action_finished(
     action: RepoActionKind,
     result: std::result::Result<(), Error>,
 ) -> Vec<Effect> {
+    // A cancelled operation can also have a plain completion and must
+    // refresh the log. Only the scheduler's specific refusal skips reads.
+    match result {
+        Err(error)
+            if action.status_diff_area().is_some()
+                && crate::store::IndexEditUnavailable::is_cause_of(&error) =>
+        {
+            finish_repo_action(
+                inputs,
+                state,
+                repo_id,
+                action,
+                RepoActionCompletion::RefusedIndexEdit(error),
+            )
+        }
+        result => finish_action_result(inputs, state, repo_id, action, &[], result),
+    }
+}
+
+fn finish_action_result(
+    inputs: &ReducerInputs,
+    state: &mut AppState,
+    repo_id: RepoId,
+    action: RepoActionKind,
+    paths: &[PathBuf],
+    result: Result<(), Error>,
+) -> Vec<Effect> {
     super::git_undo::repo_action_finished(state, repo_id, action, result.is_ok());
     let completion = match result {
-        Ok(()) => RepoActionCompletion::Succeeded,
+        Ok(()) => RepoActionCompletion::Succeeded(paths),
         Err(error) => RepoActionCompletion::Failed(error),
     };
     finish_repo_action(inputs, state, repo_id, action, completion)
@@ -1318,7 +1429,7 @@ pub(super) fn repo_paths_action_finished(
             );
         }
     }
-    repo_action_finished(inputs, state, repo_id, action, result)
+    finish_action_result(inputs, state, repo_id, action, paths.as_slice(), result)
 }
 
 pub(super) fn checkout_unchanged(

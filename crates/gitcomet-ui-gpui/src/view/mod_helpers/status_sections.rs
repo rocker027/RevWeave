@@ -32,7 +32,7 @@ pub(crate) enum StatusSectionFilter {
     ExcludeUntracked,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct StatusSectionEntries<'a> {
     entries: &'a [FileStatus],
     indexes: StatusSectionIndexes,
@@ -139,10 +139,6 @@ impl<'a> StatusSectionEntries<'a> {
     pub(crate) fn path_vec(&self) -> Vec<std::path::PathBuf> {
         self.iter().map(|entry| entry.path.clone()).collect()
     }
-
-    pub(crate) fn contains_path(&self, path: &std::path::Path) -> bool {
-        self.iter().any(|entry| entry.path == path)
-    }
 }
 
 pub(crate) struct StatusSectionIter<'a, 'indexes> {
@@ -212,15 +208,6 @@ pub(in crate::view) fn status_section_order_rev(
         return status_section_content_rev(repo, section);
     }
     status_section_rev(repo, section)
-}
-
-pub(crate) fn status_section_is_loading(repo: &RepoState, section: StatusSection) -> bool {
-    match section {
-        StatusSection::Staged => repo.staged_status_is_loading(),
-        StatusSection::CombinedUnstaged | StatusSection::Untracked | StatusSection::Unstaged => {
-            repo.worktree_status_is_loading()
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -294,19 +281,6 @@ impl StatusMultiSelection {
                 }
             }
             DiffArea::Staged => self.staged.as_slice(),
-        }
-    }
-
-    pub(crate) fn take_selected_paths_for_area(self, area: DiffArea) -> Vec<std::path::PathBuf> {
-        match area {
-            DiffArea::Unstaged => {
-                if !self.unstaged.is_empty() {
-                    self.unstaged
-                } else {
-                    self.untracked
-                }
-            }
-            DiffArea::Staged => self.staged,
         }
     }
 }

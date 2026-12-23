@@ -33,7 +33,6 @@ mod delete_permanently_confirm;
 mod delete_remote_branch_confirm;
 mod dialog_size;
 mod discard_changes_confirm;
-mod discard_folder_changes_confirm;
 mod discard_lines_confirm;
 mod error_details;
 mod extension_dialog;
@@ -67,6 +66,7 @@ mod repo_picker;
 mod repository_requirements;
 mod reset_prompt;
 mod revert_commit_confirm;
+mod review_dialog;
 pub(in crate::view) mod rows_cache;
 mod search_inputs;
 mod squash_prompt;
@@ -279,6 +279,8 @@ pub(in super::super) struct PopoverHost {
     /// The file a diff discard confirmation would rewrite, as it was when
     /// the confirmation opened.
     discard_confirm_source: Option<crate::view::panes::diff::WorktreeSourceFingerprint>,
+    discard_review: Option<discard_changes_confirm::Review>,
+    submodule_removal: Option<Rc<submodule_remove_confirm::Review>>,
     markdown_image_approval: Option<crate::view::markdown_interaction::MarkdownInteraction>,
     active_invoker: Option<SharedString>,
     /// Whether the open popover was invoked from inside the diff panel.
@@ -1191,10 +1193,12 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         | PopoverKind::RenameBranchPrompt { .. }
         | PopoverKind::CheckoutRemoteBranchPrompt { .. }
         | PopoverKind::BranchDeleteConfirm { .. }
-        | PopoverKind::BranchWorktreeCleanupConfirm { .. } => Some(DIALOG_540_WIDTH),
+        | PopoverKind::BranchWorktreeCleanupConfirm { .. }
+        | PopoverKind::DiscardAllConfirm { .. }
+        | PopoverKind::DiscardFolderChangesConfirm { .. }
+        | PopoverKind::DiscardChangesConfirm { .. } => Some(DIALOG_540_WIDTH),
         PopoverKind::StashDropConfirm { .. }
         | PopoverKind::DeleteTagConfirm { .. }
-        | PopoverKind::DiscardAllConfirm { .. }
         | PopoverKind::Repo {
             kind:
                 RepoPopoverKind::Remote(
@@ -1215,9 +1219,7 @@ pub(in super::super) fn popover_width_spec(kind: &PopoverKind) -> Option<Popover
         | PopoverKind::RejectedPushConfirm(_)
         | PopoverKind::ForceDeleteBranchConfirm(_)
         | PopoverKind::DeleteBranchesConfirm { .. }
-        | PopoverKind::DiscardChangesConfirm { .. }
         | PopoverKind::DiscardLinesConfirm { .. }
-        | PopoverKind::DiscardFolderChangesConfirm { .. }
         | PopoverKind::StageConflictMarkersConfirm { .. } => Some(DIALOG_420_WIDTH),
         PopoverKind::PushSetUpstreamPrompt { .. } => Some(DIALOG_320_WIDTH),
         PopoverKind::ResetPrompt { .. }

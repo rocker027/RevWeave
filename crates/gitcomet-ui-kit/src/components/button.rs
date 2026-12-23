@@ -1,3 +1,5 @@
+mod contrast;
+
 use super::shortcut_keys::{compact_keycap_plate, compact_keycaps};
 use super::tokens::{TOOLBAR_TILE_CONTENT_GAP_PX, toolbar_tile_caption_height};
 use crate::icons::svg_spinner;
@@ -528,22 +530,47 @@ impl Button {
             hover = hover.border_color(hover_border);
             pressed = pressed.border_color(active_border);
         }
+        let persistent = selected_bg.unwrap_or_else(|| super::control_open_background(theme));
+        let selected_fill = selected_bg.unwrap_or(theme.colors.interaction.pressed_background);
+        let mut text = text_color_override.unwrap_or(text);
+        if !disabled
+            && !label.is_empty()
+            && text.alpha == 1.0
+            && text_color_override.is_none()
+            && bg_override.is_none()
+            && hover_bg_override.is_none()
+            && selected_bg.is_none()
+        {
+            let [rest, over, down, chosen, expanded] = contrast::labels(
+                style,
+                theme.colors.surface,
+                text,
+                [bg, hover_bg, active_bg, selected_fill, persistent],
+            );
+            // Persistent fills replace both pointer styles in InteractionStyle.
+            text = if open || busy {
+                expanded
+            } else if selected {
+                chosen
+            } else {
+                hover = hover.text_color(over);
+                pressed = pressed.text_color(down);
+                rest
+            };
+        }
         let interaction = InteractionStyle::accent(theme)
-            .persistent_background(selected_bg.unwrap_or(super::control_open_background(theme)))
+            .persistent_background(persistent)
             .hover(hover)
             .pressed(pressed)
             .dim_when_disabled(true);
         let state = InteractionState::default()
-            .selected(
-                selected,
-                selected_bg.unwrap_or(theme.colors.interaction.pressed_background),
-            )
+            .selected(selected, selected_fill)
             .open(open)
             .busy(busy)
             .disabled(disabled);
         let state_color = |color: Rgba| interaction.color(color, state);
         let bg = state_color(bg_override.unwrap_or(bg));
-        let text = state_color(text_color_override.unwrap_or(text));
+        let text = state_color(text);
         let border = state_color(border);
         let separator_color = state_color(with_alpha(
             theme.colors.foreground.secondary,

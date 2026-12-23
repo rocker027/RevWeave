@@ -15,6 +15,8 @@ use rustc_hash::{FxHashMap, FxHasher};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
 
+mod untracked;
+
 type LineStatsKey = (DiffArea, Option<gix::ObjectId>, Option<gix::ObjectId>);
 
 /// The two lanes have different rules for pointers. Keep counts separate,
@@ -453,25 +455,44 @@ fn unstaged_line_stats(
     let mut worktree = Vec::new();
     let mut reader = WorktreeReader::new(repo, &gix_repo.spec.workdir);
 
-    for entry in entries.iter() {
-        // Conflicted has no single before.
-        if entry.kind == FileStatusKind::Conflicted {
-            continue;
+    for entries in entries.chunks(untracked::BATCH_SIZE) {
+        let mut prepared = untracked::prepare(&mut reader, &index, entries, memo, cancellation)
+            .unwrap_or_default()
+            .into_iter();
+        for entry in entries {
+            if let Some(slot) = prepared.next() {
+                // Workers can finish out of order. Even on cancellation,
+                // keep every trusted result beyond the first unfinished slot.
+                if let Some((identity, added)) = slot {
+                    let stats = memo.untracked(&entry.path, identity, || added);
+                    if !cancellation.is_cancelled() {
+                        out.insert(entry.path.clone(), stats);
+                    }
+                    continue;
+                }
+                if cancellation.is_cancelled() {
+                    continue;
+                }
+            }
+            // Conflicted has no single before.
+            if entry.kind == FileStatusKind::Conflicted {
+                continue;
+            }
+            // Per file: this loop reads both sides of each one.
+            cancellation.check_cancelled()?;
+            let stats = unstaged_entry_line_stats(
+                repo,
+                &index,
+                entry,
+                &mut index_blob,
+                &mut worktree,
+                &mut reader,
+                memo,
+            );
+            out.insert(entry.path.clone(), stats);
         }
-        // Per file: this loop reads both sides of each one.
         cancellation.check_cancelled()?;
-        let stats = unstaged_entry_line_stats(
-            repo,
-            &index,
-            entry,
-            &mut index_blob,
-            &mut worktree,
-            &mut reader,
-            memo,
-        );
-        out.insert(entry.path.clone(), stats);
     }
-
     Ok(out)
 }
 
@@ -600,6 +621,7 @@ struct FoundFile<'a, 'repo> {
     filters: &'a mut Filters<'repo>,
     relative: &'a std::path::Path,
     full: PathBuf,
+    size: u64,
     /// A clean or process program converts it.
     cleans: bool,
     /// It has a `working-tree-encoding`.
@@ -708,6 +730,7 @@ impl<'repo> WorktreeReader<'repo> {
             filters,
             relative,
             full,
+            size: metadata.len(),
             cleans,
             encoded,
             stamp,

@@ -1282,6 +1282,75 @@ fn conflict_navigation_places_the_editable_output_without_waiting_for_a_frame(
     fixture.cleanup();
 }
 
+#[gpui::test]
+#[ignore = "conflict navigation handler timing probe"]
+fn timing_conflict_navigation(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    let fixture = SyntheticLargeConflictFixture::new(
+        "resolver_navigation",
+        "fixtures/resolver_navigation.txt",
+        100_000,
+        24,
+    );
+    fixture.write();
+    let repo_id = gitcomet_state::model::RepoId(984);
+    let state = app_state_with_repo(fixture.repo_state(repo_id), repo_id);
+    let renderer = cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            push_test_state(this, state, cx);
+            this.diff_renderer.clone()
+        })
+    });
+    wait_for_main_pane_condition_with_timeout(
+        cx,
+        &view,
+        "keyboard navigation across a large conflict",
+        BACKGROUND_SYNTAX_MAIN_PANE_WAIT_TIMEOUT,
+        |pane| {
+            pane.conflict_resolver.path.as_ref() == Some(&fixture.file_rel)
+                && pane.conflict_resolver.nav_targets.len() == fixture.conflict_block_count
+                && !pane.conflict_resolved_output_is_streamed()
+        },
+        |pane| format!("targets={}", pane.conflict_resolver.nav_targets.len()),
+    );
+    draw_and_drain_test_window(cx);
+    draw_and_drain_test_window(cx);
+    for sample in 0..22 {
+        let far = sample % 2 == 0;
+        let index = if far {
+            fixture.conflict_block_count - 1
+        } else {
+            0
+        };
+        let elapsed = cx.update(|_, app| {
+            renderer.update(app, |pane, cx| {
+                let order = pane.conflict_resolver.nav_targets[index].order;
+                let scroll = &pane.conflict_resolved_output_editor_scroll;
+                let before = scroll.offset().y;
+                let start = std::time::Instant::now();
+                pane.conflict_jump_to_nav_target(index, cx);
+                let elapsed = start.elapsed();
+                let after = pane.conflict_resolved_output_editor_scroll.offset().y;
+                assert!(if far { after < before } else { after > before });
+                assert_eq!(
+                    pane.conflict_resolver.nav_anchor.map(|a| a.order_hint),
+                    Some(order)
+                );
+                elapsed
+            })
+        });
+        draw_and_drain_test_window(cx);
+        eprintln!(
+            "conflict_nav sample={sample} target={index} handler_ns={}",
+            elapsed.as_nanos()
+        );
+    }
+    fixture.cleanup();
+}
+
 /// Conflict navigation must not re-run the resolved output's edit pipeline.
 ///
 /// Moving the yellow wash rebinds the highlight provider, which notifies the

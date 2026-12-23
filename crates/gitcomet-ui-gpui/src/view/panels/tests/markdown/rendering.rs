@@ -169,10 +169,11 @@ fn markdown_diff_preview_cache_does_not_rebuild_when_rev_changes_with_identical_
     let new_text =
         format!("{old_text}\nA trailing paragraph keeps this markdown diff in preview mode.\n");
 
+    let opened = opening_repo_state(repo_id, &workdir);
     let set_state = |cx: &mut gpui::VisualTestContext, diff_file_rev: u64| {
         cx.update(|_window, app| {
             view.update(app, |this, cx| {
-                let mut repo = opening_repo_state(repo_id, &workdir);
+                let mut repo = opened.clone();
                 set_test_file_status(
                     &mut repo,
                     path.clone(),
@@ -341,7 +342,7 @@ fn worktree_markdown_diff_defaults_to_preview_mode_and_shows_preview_toggle(
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
             this.diff_renderer.update(cx, |pane, cx| {
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview = gitcomet_state::model::Loadable::Ready(Arc::new(
@@ -441,7 +442,7 @@ fn split_markdown_diff_keeps_an_empty_side_at_half_width(cx: &mut gpui::TestAppC
                 pane.diff_view = DiffViewMode::Split;
                 pane.rendered_preview_modes
                     .set(RenderedPreviewKind::Markdown, RenderedPreviewMode::Rendered);
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview = gitcomet_state::model::Loadable::Ready(Arc::new(
@@ -2902,7 +2903,7 @@ fn split_markdown_eof_ignores_trailing_alignment_padding(cx: &mut gpui::TestAppC
                 pane.diff_view = DiffViewMode::Split;
                 pane.rendered_preview_modes
                     .set(RenderedPreviewKind::Markdown, RenderedPreviewMode::Rendered);
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview =

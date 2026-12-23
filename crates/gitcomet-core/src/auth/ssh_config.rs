@@ -329,9 +329,12 @@ mod tests {
 
         let mut cmd = Command::new("git");
         cmd.arg("fetch");
-        let guard = configure_integration_ssh_command_with_bindings(&mut cmd, &[binding.clone()])
-            .expect("write config")
-            .expect("expected SSH config guard");
+        let guard = configure_integration_ssh_command_with_bindings(
+            &mut cmd,
+            std::slice::from_ref(&binding),
+        )
+        .expect("write config")
+        .expect("expected SSH config guard");
 
         #[cfg(unix)]
         {

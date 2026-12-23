@@ -1,5 +1,281 @@
 use super::*;
 
+fn loaded_file_after_advance(area: gitcomet_core::domain::DiffArea) -> AppState {
+    let mut state = status_action_state(DiffTarget::working_tree("a.txt".into(), area));
+    let repo = &mut state.repos[0];
+    let status = Loadable::Ready(Arc::new(
+        ["a.txt", "b.txt", ".gitattributes"]
+            .into_iter()
+            .map(|path| FileStatus {
+                path: path.into(),
+                kind: FileStatusKind::Modified,
+                conflict: None,
+            })
+            .collect::<Vec<_>>(),
+    ));
+    repo.worktree_status = status.clone();
+    repo.staged_status = status;
+    let target = DiffTarget::working_tree("b.txt".into(), area);
+    let repo_id = repo.id;
+    let path = "a.txt".into();
+    let start = match area {
+        gitcomet_core::domain::DiffArea::Unstaged => Msg::StagePath { repo_id, path },
+        gitcomet_core::domain::DiffArea::Staged => Msg::UnstagePath { repo_id, path },
+    };
+    let mut repos = Default::default();
+    let ids = AtomicU64::new(3);
+    reduce(&mut repos, &ids, &mut state, start);
+    reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        Msg::SelectDiff {
+            repo_id,
+            target: target.clone(),
+        },
+    );
+    let repo = &mut state.repos[0];
+    repo.diff_state.diff = Loadable::Ready(Arc::new(gitcomet_core::domain::Diff {
+        target,
+        lines: vec![],
+    }));
+    repo.diff_state.diff_file =
+        Loadable::Ready(Some(Arc::new(gitcomet_core::domain::FileDiffText::new(
+            "b.txt".into(),
+            Some("old\n".to_owned()),
+            Some("new\n".to_owned()),
+        ))));
+    repo.diff_state.text_attributes = Loadable::Ready(Arc::new(Default::default()));
+    state
+}
+
+fn finish_path(
+    state: &mut AppState,
+    action: RepoActionKind,
+    path: &str,
+    result: Result<()>,
+) -> Vec<Effect> {
+    reduce(
+        &mut Default::default(),
+        &AtomicU64::new(3),
+        state,
+        Msg::Internal(crate::msg::InternalMsg::RepoPathsActionFinished {
+            repo_id: RepoId(1),
+            action,
+            paths: vec![PathBuf::from(path)].into(),
+            result,
+        }),
+    )
+}
+
+#[test]
+fn successful_index_change_keeps_the_next_fully_loaded_modified_file() {
+    use gitcomet_core::domain::DiffArea;
+    for (area, action) in [
+        (DiffArea::Unstaged, RepoActionKind::StagePath),
+        (DiffArea::Staged, RepoActionKind::UnstagePath),
+    ] {
+        let mut state = loaded_file_after_advance(area);
+        let diff = &state.repos[0].diff_state;
+        let patch = Arc::clone(diff.diff.ready().unwrap());
+        let text = Arc::clone(diff.diff_file.ready().unwrap().as_ref().unwrap());
+        let rev = diff.diff_state_rev;
+        let effects = finish_path(&mut state, action, "a.txt", Ok(()));
+        let repo = &state.repos[0];
+        assert_eq!(repo.local_actions_in_flight, 0);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Control(crate::msg::ControlEffect::CancelRepoLoads { .. })
+        )));
+        assert!(!effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadDiff { .. } | Effect::LoadDiffFile { .. } | Effect::LoadSelectedDiff { .. }
+        )));
+        assert_eq!(repo.diff_state.diff_state_rev, rev);
+        assert!(Arc::ptr_eq(repo.diff_state.diff.ready().unwrap(), &patch));
+        assert!(Arc::ptr_eq(
+            repo.diff_state.diff_file.ready().unwrap().as_ref().unwrap(),
+            &text
+        ));
+        assert!(!repo.diff_state.diff_reload_in_flight);
+    }
+}
+
+#[test]
+fn a_failed_stage_all_still_refreshes_even_with_an_empty_path_list() {
+    for action in [RepoActionKind::StagePaths, RepoActionKind::UnstagePaths] {
+        let mut state = loaded_file_after_advance(action.status_diff_area().unwrap());
+        let epoch = state.repos[0].load_epoch;
+        let effects = reduce(
+            &mut Default::default(),
+            &AtomicU64::new(3),
+            &mut state,
+            Msg::Internal(crate::msg::InternalMsg::RepoPathsActionFinished {
+                repo_id: RepoId(1),
+                action,
+                paths: vec![].into(),
+                result: Err(Error::new(ErrorKind::Unsupported("partial failure"))),
+            }),
+        );
+        assert_ne!(state.repos[0].load_epoch, epoch);
+        assert!(has_status_refresh_effects(&effects, RepoId(1)));
+        assert!(effects.iter().any(|e| matches!(e, Effect::LoadDiff { .. })));
+        assert!(state.repos[0].feedback.last_error.is_some());
+        assert_eq!(state.repos[0].local_actions_in_flight, 0);
+    }
+}
+
+#[test]
+fn paths_that_could_affect_the_selected_file_always_revalidate_and_keep_ready_content() {
+    use gitcomet_core::domain::DiffArea;
+    for (action, path, failed) in [
+        (RepoActionKind::StagePath, ".gitattributes", false),
+        (RepoActionKind::StagePaths, "a.txt", false),
+        (RepoActionKind::StagePath, "b.txt/child", false),
+        (RepoActionKind::StagePath, "unknown", false),
+        (RepoActionKind::StagePath, "a.txt", true),
+        (RepoActionKind::UnstagePath, "b.txt", false),
+    ] {
+        let mut state = loaded_file_after_advance(DiffArea::Unstaged);
+        let patch = Arc::clone(state.repos[0].diff_state.diff.ready().unwrap());
+        let result = if failed {
+            Err(Error::new(ErrorKind::Unsupported("locked")))
+        } else {
+            Ok(())
+        };
+        let effects = finish_path(&mut state, action, path, result);
+        let diff = &state.repos[0].diff_state;
+        assert!(effects.iter().any(|e| matches!(e, Effect::LoadDiff { .. })));
+        assert!(Arc::ptr_eq(diff.diff.ready().unwrap(), &patch));
+        assert!(diff.diff_reload_in_flight);
+        let target = diff.diff_target.clone().unwrap();
+        reduce(
+            &mut Default::default(),
+            &AtomicU64::new(3),
+            &mut state,
+            Msg::Internal(crate::msg::InternalMsg::DiffLoaded {
+                repo_id: RepoId(1),
+                target,
+                result: Ok((*patch).clone()),
+            }),
+        );
+        assert!(!state.repos[0].diff_state.diff_reload_in_flight);
+        assert!(Arc::ptr_eq(
+            state.repos[0].diff_state.diff.ready().unwrap(),
+            &patch
+        ));
+    }
+}
+
+#[test]
+fn invalidated_or_retained_diffs_always_revalidate_after_staging_another_file() {
+    use crate::msg::RepoExternalChange;
+    use gitcomet_core::domain::DiffArea;
+    for change in [
+        RepoExternalChange::Worktree,
+        RepoExternalChange::Index,
+        RepoExternalChange::GitState,
+        RepoExternalChange {
+            text_attributes: true,
+            ..Default::default()
+        },
+    ] {
+        let mut state = loaded_file_after_advance(DiffArea::Unstaged);
+        reduce(
+            &mut Default::default(),
+            &AtomicU64::new(3),
+            &mut state,
+            Msg::RepoExternallyChanged {
+                repo_id: RepoId(1),
+                change,
+            },
+        );
+        let effects = finish_path(&mut state, RepoActionKind::StagePath, "a.txt", Ok(()));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadDiffFile { .. }))
+        );
+    }
+    let scenarios: [fn(&mut RepoState); 6] = [
+        |repo| {
+            repo.bump_load_epoch();
+        },
+        |repo| repo.bump_ops_rev(),
+        |repo| repo.diff_state.diff_reload_in_flight = true,
+        |repo| repo.local_actions_in_flight = 2,
+        |repo| repo.diff_state.text_attributes = Loadable::Loading,
+        |repo| repo.diff_state.diff_file = Loadable::Ready(None),
+    ];
+    for invalidate in scenarios {
+        let mut state = loaded_file_after_advance(DiffArea::Unstaged);
+        invalidate(&mut state.repos[0]);
+        let effects = finish_path(&mut state, RepoActionKind::StagePath, "a.txt", Ok(()));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadDiffFile { .. }))
+        );
+    }
+}
+
+#[test]
+fn next_file_does_not_wait_forever_for_cancelled_text_attributes() {
+    for pending in [true, false] {
+        let mut state = loaded_file_after_advance(gitcomet_core::domain::DiffArea::Unstaged);
+        state.repos[0].diff_state.diff_file = Loadable::Loading;
+        if pending {
+            state.repos[0].diff_state.text_attributes = Loadable::Loading;
+        }
+        let effects = finish_path(&mut state, RepoActionKind::StagePath, "a.txt", Ok(()));
+        let attributes = effects
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::LoadSelectedDiff {
+                        load_patch_diff: false,
+                        load_file_text: false,
+                        load_submodule_summary: false,
+                        preview_text_side: None,
+                        load_file_image: false,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(attributes, usize::from(pending));
+        assert_eq!(
+            state.repos[0].diff_state.text_attributes.is_loading(),
+            pending
+        );
+    }
+}
+
+#[test]
+fn next_file_still_loading_gets_one_replacement_for_each_cancelled_read() {
+    let mut state = loaded_file_after_advance(gitcomet_core::domain::DiffArea::Unstaged);
+    state.repos[0].diff_state.diff_file = Loadable::Loading;
+    let effects = finish_path(&mut state, RepoActionKind::StagePath, "a.txt", Ok(()));
+    let diff = &state.repos[0].diff_state;
+    assert!(diff.diff_file.is_loading());
+    assert!(diff.diff_reload_in_flight);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadDiffFile { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadDiff { .. }))
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn status_actions_close_only_matching_diffs_after_success() {
     use gitcomet_core::domain::DiffArea;

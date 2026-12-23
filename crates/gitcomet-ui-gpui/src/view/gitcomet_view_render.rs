@@ -1,4 +1,5 @@
 use super::gitcomet_view::NavKeyFocus;
+use super::repository_views::MainSlot;
 use super::*;
 use crate::kit::search_keys::{
     DiffNextSearchMatchOrChange, DiffPrevSearchMatchOrChange, OpenActiveViewSearch,
@@ -9,6 +10,67 @@ use crate::kit::window_chrome::{cursor_style_for_resize_edge, resize_edge};
 #[cfg(test)]
 use tooltip::clear_visible_tooltip_text_for_test;
 
+impl GitCometView {
+    // Keep keyboard review on the raw key-event path when its former focus
+    // disappears. The global keystroke observer has no repeat bit. The
+    // neutral window handle never restores a text caret after deactivation.
+    pub(super) fn restore_review_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.view_mode == GitCometViewMode::Normal
+            && !self.background_hovers_blocked(cx)
+            && self.main_slot() == MainSlot::History
+            && !self.review_notes.is_open()
+            && !self.review_snapshot_visible()
+            && !self.finish_workspace_is_open(cx)
+            && self.active_repo().is_some_and(|repo| {
+                matches!(
+                    repo.diff_state.diff_target,
+                    Some(DiffTarget::WorkingTree { .. })
+                )
+            })
+        {
+            window.focus(&self.review_window_focus, cx);
+        }
+    }
+
+    pub(crate) fn handle_repository_number(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if index >= 9 || !self.repository_tab_shortcuts_allowed(cx) {
+            return;
+        }
+        let digit = index + 1;
+        // A covered resolver retains its session, but the key belongs to
+        // the tab bar until that resolver is on screen again.
+        let resolver_shown = digit <= 3
+            && self.allows_global_diff_fallback(window, cx)
+            && self.diff_renderer.read(cx).is_conflict_resolver_active();
+        if !resolver_shown {
+            self.activate_repo_tab_at(index, cx);
+            return;
+        }
+        // A resolver owns digits 1–3 but never picks from an unrelated input.
+        let in_diff = self
+            .diff_renderer
+            .read(cx)
+            .diff_panel_focus_handle
+            .contains_focused(window, cx);
+        let typing_elsewhere = !in_diff
+            && window.context_stack().iter().any(|context| {
+                ["TextInput", "ContextMenu", "PopoverPrompt", "Terminal"]
+                    .iter()
+                    .any(|name| context.contains(name))
+            });
+        if !typing_elsewhere {
+            self.diff_renderer.update(cx, |pane, cx| {
+                pane.conflict_resolver_claims_digit_pick(digit, cx)
+            });
+        }
+    }
+}
+
 impl Render for GitCometView {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         self.process_native_transfers(window, cx);
@@ -17,6 +79,9 @@ impl Render for GitCometView {
         clear_visible_tooltip_text_for_test();
 
         let gate_content = self.window_gate_content(window, cx);
+        if window.focused(cx).is_none() {
+            self.restore_review_focus(window, cx);
+        }
 
         // The repository bar takes drops once repositories are open; Home
         // takes them before that.
@@ -543,10 +608,20 @@ impl Render for GitCometView {
         }
 
         let mut root = div()
+            .key_context("ReviewWindow")
             .size_full()
             .cursor(cursor)
             .text_color(theme.colors.foreground.primary);
-        root = root.relative();
+        // A focusable root takes keyboard focus on every unhandled mouse
+        // press, even when the title bar is preserving an input selection.
+        // Keep the fallback on the key dispatch path without a pointer target.
+        root = root.relative().child(
+            div()
+                .id("review_window_focus")
+                .absolute()
+                .size(px(0.0))
+                .track_focus(&self.review_window_focus),
+        );
         root = root.on_drop(
             cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 if let Some(transfer) = window.take_file_drop() {
@@ -575,6 +650,21 @@ impl Render for GitCometView {
             ));
         }
         root = root
+            .capture_key_down(|event: &gpui::KeyDownEvent, window, cx| {
+                if event.is_held
+                    && event.keystroke.key == "space"
+                    && is_diff_shortcut_candidate(&event.keystroke)
+                    && !window.context_stack().iter().any(|context| {
+                        context.contains("TextInput")
+                            || context.contains("Terminal")
+                            || context.contains("ContextMenu")
+                            || context.contains("PopoverPrompt")
+                            || context.contains("WorktreeFinish")
+                    })
+                {
+                    cx.stop_propagation();
+                }
+            })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.view_mode != GitCometViewMode::FocusedDiff
                     || event.keystroke.modifiers != gpui::Modifiers::default()
@@ -600,33 +690,7 @@ impl Render for GitCometView {
             .on_action(cx.listener(
                 |this, action: &crate::app::ActivateRepositoryTab, window, cx| {
                     cx.stop_propagation();
-                    let digit = action.index + 1;
-                    let resolver_shown = digit <= 3
-                        && !this.finish_workspace_is_open(cx)
-                        && this.diff_renderer.read(cx).is_conflict_resolver_active();
-                    if !resolver_shown {
-                        this.activate_repo_tab_at(action.index, cx);
-                        return;
-                    }
-                    // Typing in another field, a menu, a dialog or the
-                    // terminal leaves the resolver alone, as its own key
-                    // handling does; the key still never switches tabs.
-                    let in_diff = this
-                        .diff_renderer
-                        .read(cx)
-                        .diff_panel_focus_handle
-                        .contains_focused(window, cx);
-                    let typing_elsewhere = !in_diff
-                        && window.context_stack().iter().any(|context| {
-                            ["TextInput", "ContextMenu", "PopoverPrompt", "Terminal"]
-                                .iter()
-                                .any(|name| context.contains(name))
-                        });
-                    if !typing_elsewhere {
-                        this.diff_renderer.update(cx, |pane, cx| {
-                            pane.conflict_resolver_claims_digit_pick(digit, cx)
-                        });
-                    }
+                    this.handle_repository_number(action.index, window, cx);
                 },
             ))
             .on_action(cx.listener(|this, _: &OpenActiveViewSearch, window, cx| {
@@ -842,7 +906,7 @@ impl Render for GitCometView {
             }))
             .on_action(
                 cx.listener(|this, _: &TextInputDiffPrevChange, _window, cx| {
-                    this.defer_text_input_main_pane_action(cx, |pane, _window, cx| {
+                    this.defer_diff_pane_action(cx, |pane, _window, cx| {
                         pane.navigate_prev_diff_change(cx)
                     });
                     cx.stop_propagation();
@@ -850,7 +914,7 @@ impl Render for GitCometView {
             )
             .on_action(
                 cx.listener(|this, _: &TextInputDiffNextChange, _window, cx| {
-                    this.defer_text_input_main_pane_action(cx, |pane, _window, cx| {
+                    this.defer_diff_pane_action(cx, |pane, _window, cx| {
                         pane.navigate_next_diff_change(cx)
                     });
                     cx.stop_propagation();
@@ -935,6 +999,16 @@ impl Render for GitCometView {
 
         let framed_content = div().relative().size_full().child(body);
 
+        // Only the discard and submodule reviews must keep new notifications
+        // below their buttons. Activity still needs the progress card for
+        // switching to a running hook in another repository.
+        let popover = stable_overlay_view(self.popover_host.clone()).into_any_element();
+        let toasts = stable_cached_overlay_view(self.toast_host.clone()).into_any_element();
+        let (lower, upper) = if self.popover_host.read(cx).is_reviewing_discard_or_removal() {
+            (toasts, popover)
+        } else {
+            (popover, toasts)
+        };
         let frame_overlay = div()
             .absolute()
             .top_0()
@@ -945,8 +1019,8 @@ impl Render for GitCometView {
             .child(self.command_palette.clone())
             .child(self.document_picker.clone())
             .child(stable_overlay_view(self.reveal_commit_dialog.clone()))
-            .child(stable_overlay_view(self.popover_host.clone()))
-            .child(stable_cached_overlay_view(self.toast_host.clone()))
+            .child(lower)
+            .child(upper)
             .child(stable_overlay_view(self.tooltip_host.clone()));
 
         root = root.child(crate::kit::window_chrome::window_frame(

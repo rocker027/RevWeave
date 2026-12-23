@@ -1,4 +1,4 @@
-use super::tab::TAB_HEIGHT_PX;
+use super::tab::{TAB_HEIGHT_PX, Tab};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
@@ -255,7 +255,12 @@ impl TabBar {
             .overflow_x_scroll()
             .scrollbar_width(px(0.0))
             .when_some(scroll.as_ref(), |this, scroll| {
+                // GPUI measures scrollable width from the first child's
+                // left edge to the last child's right edge. The first tab's
+                // leading margin would otherwise clip the last tab even at
+                // the maximum offset.
                 this.track_scroll(&scroll.handle)
+                    .pr(px(Tab::HORIZONTAL_MARGIN_PX))
             })
             .children(tabs);
 

@@ -785,27 +785,34 @@ fn ctrl_s_stages_current_file_and_advances_diff(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn ctrl_s_stages_last_file_and_clears_diff(cx: &mut gpui::TestAppContext) {
+    use crate::test_support::git;
+    use gitcomet_core::services::GitBackend;
+
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    store.disable_repo_monitors_for_test();
     let (view, cx) = cx.add_window_view(|window, cx| {
         super::super::GitCometView::new(store, events, None, window, cx)
     });
 
     let repo_id = RepoId(70601);
     let commit_id = CommitId("abcdef00112233cc".into());
-    let workdir = std::env::temp_dir().join(format!(
-        "gitcomet_ui_test_{}_ctrl_s_last_file",
-        std::process::id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path();
+    git(workdir, &["init", "-q", "-b", "main"]);
     let path = std::path::PathBuf::from("src/lib.rs");
+    std::fs::create_dir(workdir.join("src")).unwrap();
+    std::fs::write(workdir.join(&path), "reviewed\n").unwrap();
+    let backend = gitcomet_git_gix::GixBackend.open(workdir).unwrap();
     let repo = simple_worktree_repo(
         repo_id,
-        &workdir,
+        workdir,
         &commit_id,
         std::slice::from_ref(&path),
         &path,
     );
 
     apply_state(cx, &view, app_state_with_active_repo(repo));
+    cx.update(|_, app| view.read(app).store.insert_repo_for_test(repo_id, backend));
     bind_app_keys_and_global_diff_fallback_for_test(cx);
     focus_diff_panel(cx, &view);
 
@@ -834,6 +841,7 @@ fn ctrl_s_stages_last_file_and_clears_diff(cx: &mut gpui::TestAppContext) {
         None,
         "expected Ctrl+S on the last unstaged file to stage it and clear the diff target"
     );
+    assert_eq!(git(workdir, &["show", ":src/lib.rs"]), b"reviewed\n");
 }
 
 #[gpui::test]

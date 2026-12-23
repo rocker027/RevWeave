@@ -48,11 +48,16 @@ impl Default for WorktreeMarkdownPreview {
 impl WorktreeMarkdownPreview {
     /// Forget the parsed document: another file, or none, is on screen.
     pub(in crate::view) fn invalidate(&mut self) {
-        self.disclosures = Default::default();
-        self.path = None;
-        self.source_rev = 0;
-        self.document = Loadable::NotLoaded;
-        self.inflight = None;
+        if self.path.is_some() || !matches!(self.document, Loadable::NotLoaded) {
+            // The block cache itself owns the old document. Drop it along with
+            // its layout. Sequence numbers and waits for shared image resources
+            // outlive a file, so old completions cannot claim a new request.
+            *self = Self {
+                seq: self.seq,
+                image_waits: std::mem::take(&mut self.image_waits),
+                ..Self::default()
+            };
+        }
     }
 }
 
@@ -70,7 +75,8 @@ pub(in crate::view) struct DiffMarkdownPreview {
     /// As the file preview keeps them, for the old, new, and inline documents,
     /// whose row indices overlap.
     pub(in crate::view) block_scrolls: [rows::MarkdownDocumentBlockScrolls; 3],
-    pub(in crate::view) layouts: [rows::MarkdownDocumentLayoutCache; 3],
+    /// A single band layout for both split columns and a separate inline layout.
+    pub(in crate::view) layouts: [rows::MarkdownDocumentLayoutCache; 2],
     /// Where the diff drew its changes last frame, which preview and layout
     /// that frame drew, and the one a follow-up frame was already asked for to
     /// measure.
@@ -101,12 +107,12 @@ impl Default for DiffMarkdownPreview {
 impl DiffMarkdownPreview {
     /// Drop the built preview and what it was built from.
     pub(in crate::view) fn clear_cache(&mut self) {
-        self.cache_repo_id = None;
-        self.cache_target = None;
-        self.cache_rev = 0;
-        self.cache_content_signature = None;
-        self.preview = Loadable::NotLoaded;
-        self.inflight = None;
+        if self.cache_repo_id.is_some() || !matches!(self.preview, Loadable::NotLoaded) {
+            *self = Self {
+                seq: self.seq,
+                ..Self::default()
+            };
+        }
     }
 }
 

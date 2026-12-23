@@ -101,6 +101,7 @@ pub(in crate::view) enum RootRequest {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     InstallLinuxDesktopIntegration,
     Toast(components::ToastKind, String),
+    StageShortcutSkipped(&'static str),
     CopyCommitSha(CommitId),
     ClearPendingTerminalShutdownPrompt,
     ConfirmTerminalShutdown(TerminalShutdownPrompt),
@@ -243,6 +244,9 @@ impl GitCometView {
                 self.install_linux_desktop_integration(cx)
             }
             RootRequest::Toast(kind, message) => self.push_toast(kind, message, cx),
+            RootRequest::StageShortcutSkipped(message) => self
+                .toast_host
+                .update(cx, |host, cx| host.stage_shortcut_skipped(message, cx)),
             RootRequest::CopyCommitSha(commit_id) => self.copy_commit_sha(commit_id, cx),
             RootRequest::ClearPendingTerminalShutdownPrompt => {
                 self.clear_pending_terminal_shutdown_prompt(cx)

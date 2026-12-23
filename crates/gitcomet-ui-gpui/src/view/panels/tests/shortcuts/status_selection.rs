@@ -731,3 +731,273 @@ fn ctrl_u_in_the_unstaged_list_asks_to_discard(cx: &mut gpui::TestAppContext) {
     // discards, as the list's Discard button does.
     assert_eq!(discard_prompt(cx), Some((DiffArea::Unstaged, None)));
 }
+
+fn focus_changes(cx: &mut gpui::VisualTestContext, view: &View) {
+    cx.update(|window, app| {
+        view.read(app).details_pane.clone().update(app, |pane, cx| {
+            pane.focus_status_section(StatusSection::CombinedUnstaged, window, cx);
+        });
+    });
+    draw_and_drain_test_window(cx);
+}
+
+#[track_caller]
+fn check_space_skipped(cx: &mut gpui::VisualTestContext, view: &View, held: bool) {
+    let target = preview(cx, view);
+    let selection = selected(cx, view, DiffArea::Unstaged);
+    let before = crate::view::test_support::repo_ops_rev(view, cx, REPO);
+    let warning_count = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            view.read(app)
+                .toast_host
+                .read(app)
+                .toasts_for_tests(app)
+                .into_iter()
+                .filter(|(kind, _)| *kind == crate::view::components::ToastKind::Warning)
+                .count()
+        })
+    };
+    let previous_warnings = warning_count(cx);
+    for _ in 0..3 {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+            is_held: held,
+            prefer_character_input: false,
+        });
+        draw_and_drain_test_window(cx);
+        crate::view::test_support::drain_store_worker(view, cx);
+        assert_eq!(preview(cx, view), target);
+        assert_eq!(
+            crate::view::test_support::repo_ops_rev(view, cx, REPO),
+            before
+        );
+        assert_eq!(selected(cx, view, DiffArea::Unstaged), selection);
+    }
+    assert_eq!(warning_count(cx), previous_warnings + usize::from(!held));
+}
+
+#[gpui::test]
+fn space_repeated_before_the_store_snapshot_changes_submits_just_once(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = fixture(cx);
+    focus_diff_panel(cx, &view);
+    let start = crate::view::test_support::repo_ops_rev(&view, cx, REPO);
+    let before = cx.update(|window, app| {
+        let root = view.read(app);
+        let previous = root.toast_host.read(app).toasts_for_tests(app).len();
+        root.diff_renderer.clone().update(app, |pane, cx| {
+            for _ in 0..5 {
+                assert!(pane.toggle_stage_shown_file(window, cx));
+            }
+        });
+        previous
+    });
+    draw_and_drain_test_window(cx);
+    crate::view::test_support::drain_store_worker(&view, cx);
+    cx.update(|_, app| {
+        let state = view.read(app).store.snapshot();
+        let repo = &state.repos[0];
+        // A started action bumps this revision once and finishing bumps it again.
+        assert_eq!(
+            repo.ops_rev - start + u64::from(repo.local_actions_in_flight),
+            2
+        );
+    });
+    let warnings = cx.update(|_, app| {
+        view.read(app)
+            .toast_host
+            .read(app)
+            .toasts_for_tests(app)
+            .into_iter()
+            .skip(before)
+            .filter(|(kind, _)| *kind == crate::view::components::ToastKind::Warning)
+            .count()
+    });
+    assert_eq!(warnings, 1, "duplicate presses need a single retry hint");
+    assert_eq!(
+        preview(cx, &view),
+        Some(DiffTarget::working_tree("b.rs".into(), DiffArea::Unstaged))
+    );
+}
+
+#[gpui::test]
+fn held_space_never_advances_from_the_diff_list_or_global_fallback(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    check_space_skipped(cx, &view, true);
+    focus_diff_panel(cx, &view);
+    check_space_skipped(cx, &view, true);
+    focus_changes(cx, &view);
+    check_space_skipped(cx, &view, true);
+    focus_detached_window_focus(cx);
+    check_space_skipped(cx, &view, true);
+    cx.update(|window, app| window.blur(app));
+    draw_and_drain_test_window(cx);
+    check_space_skipped(cx, &view, true);
+}
+
+#[gpui::test]
+fn repeated_list_space_after_a_batch_cannot_fall_back_to_the_preview(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = fixture(cx);
+    focus_changes(cx, &view);
+    cx.simulate_keystrokes("secondary-a");
+    draw_and_drain_test_window(cx);
+    assert_eq!(selected(cx, &view, DiffArea::Unstaged).len(), 5);
+    let start = crate::view::test_support::repo_ops_rev(&view, cx, REPO);
+    cx.update(|window, app| {
+        let details = view.read(app).details_pane.clone();
+        details.update(app, |pane, cx| {
+            let key = gpui::Keystroke::parse("space").unwrap();
+            for _ in 0..5 {
+                assert!(pane.handle_status_section_shortcut(
+                    StatusSection::CombinedUnstaged,
+                    &key,
+                    window,
+                    cx
+                ));
+            }
+        });
+    });
+    draw_and_drain_test_window(cx);
+    crate::view::test_support::drain_store_worker(&view, cx);
+    cx.update(|_, app| {
+        let state = view.read(app).store.snapshot();
+        let repo = &state.repos[0];
+        assert_eq!(
+            repo.ops_rev - start + u64::from(repo.local_actions_in_flight),
+            2
+        );
+    });
+}
+
+#[gpui::test]
+#[ignore = "bulk selection and conflict confirmation timing probe"]
+fn timing_stage_preflight(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    for count in [1_000, 50_000] {
+        let paths = (0..count)
+            .map(|i| std::path::PathBuf::from(format!("src/components/list/row_{i:06}.rs")))
+            .collect::<Vec<_>>();
+        let repo = simple_worktree_repo(
+            REPO,
+            Path::new("/tmp/status-selection"),
+            &CommitId("7317317317317317".into()),
+            &paths,
+            &paths[0],
+        );
+        let state = app_state_with_active_repo(repo);
+        apply_state(cx, &view, state.clone());
+        cx.update(|_, app| {
+            view.read(app).details_pane.clone().update(app, |pane, _| {
+                pane.status_multi_selection
+                    .entry(REPO)
+                    .or_default()
+                    .unstaged = paths.clone();
+                for sample in 0..12 {
+                    let start = std::time::Instant::now();
+                    let single = pane.status_section_stage_and_advance_target(
+                        REPO,
+                        StatusSection::CombinedUnstaged,
+                    );
+                    let selected = start.elapsed();
+                    let unresolved =
+                        crate::view::conflict_markers::unresolved_conflict_marker_paths(
+                            &state, REPO, &paths,
+                        );
+                    let total = start.elapsed();
+                    assert!(single.is_none());
+                    assert!(unresolved.is_empty());
+                    eprintln!(
+                        "bulk count={count} sample={sample} single_ns={} preflight_ns={}",
+                        selected.as_nanos(),
+                        total.as_nanos()
+                    );
+                }
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn busy_space_keeps_the_batch_and_gives_one_retry_hint(cx: &mut gpui::TestAppContext) {
+    for from_list in [true, false] {
+        let (view, cx) = fixture(cx);
+        let mut repo = status_repo();
+        repo.local_actions_in_flight = 1;
+        repo.ops_rev += 1;
+        apply_state(cx, &view, app_state_with_active_repo(repo));
+        focus_changes(cx, &view);
+        cx.simulate_keystrokes("secondary-a");
+        draw_and_drain_test_window(cx);
+        assert_eq!(selected(cx, &view, DiffArea::Unstaged).len(), 5);
+        if !from_list {
+            focus_diff_panel(cx, &view);
+        }
+        check_space_skipped(cx, &view, false);
+    }
+}
+
+#[gpui::test]
+fn diff_progress_waits_for_the_current_file_and_leaves_as_soon_as_it_settles(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = fixture(cx);
+    let mut repo = status_repo();
+    repo.diff_state.diff = Loadable::Loading;
+    repo.diff_state.diff_file = Loadable::Loading;
+    repo.diff_state.diff_state_rev += 1;
+    apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
+    let tick = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        draw_and_drain_test_window(cx);
+        cx.debug_bounds("diff_progress_notice").is_some()
+    };
+    assert!(!tick(cx, 99));
+    repo.diff_state.diff_target = Some(DiffTarget::working_tree("b.rs".into(), DiffArea::Unstaged));
+    repo.diff_state.diff_target_rev += 1;
+    repo.diff_state.diff_state_rev += 1;
+    apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
+    assert!(
+        !tick(cx, 1),
+        "the first file's timer must not show the notice"
+    );
+    assert!(!tick(cx, 98));
+    assert!(tick(cx, 1));
+
+    repo.diff_state.diff = Loadable::Error("cannot load patch".to_owned());
+    repo.diff_state.diff_file = Loadable::Error("cannot load file".to_owned());
+    repo.diff_state.diff_state_rev += 1;
+    apply_state(cx, &view, app_state_with_active_repo(repo.clone()));
+    assert!(!tick(cx, 0));
+    repo.diff_state.diff = Loadable::Loading;
+    repo.diff_state.diff_file = Loadable::Loading;
+    repo.diff_state.diff_state_rev += 1;
+    apply_state(cx, &view, app_state_with_active_repo(repo));
+    assert!(!tick(cx, 10), "retry starts a fresh delay");
+    let mut ready = status_repo();
+    ready.diff_state.diff_state_rev += 10;
+    apply_state(cx, &view, app_state_with_active_repo(ready));
+    assert!(!tick(cx, 110), "a late timeout must not cover a ready diff");
+}
+
+#[gpui::test]
+fn space_during_a_loading_diff_does_not_consume_or_advance(cx: &mut gpui::TestAppContext) {
+    for from_list in [false, true] {
+        let (view, cx) = fixture(cx);
+        let mut repo = status_repo();
+        repo.diff_state.diff = Loadable::Loading;
+        repo.diff_state.diff_state_rev += 1;
+        apply_state(cx, &view, app_state_with_active_repo(repo));
+        if from_list {
+            focus_changes(cx, &view);
+        } else {
+            focus_diff_panel(cx, &view);
+        }
+        check_space_skipped(cx, &view, false);
+    }
+}
+
+mod file_burst;

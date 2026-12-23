@@ -1,5 +1,6 @@
 use super::*;
 use crate::localization::{Language, text};
+use gitcomet_state::store::RepoTabTarget;
 
 fn listed_worktree<'a>(
     state: &'a AppState,
@@ -55,46 +56,6 @@ fn initialize_repository(path: &std::path::Path) -> Result<(), String> {
         &output.stdout,
         &output.stderr,
     )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RepoTabDirection {
-    Previous,
-    Next,
-}
-
-fn adjacent_repo_tab_id(
-    repo_ids: &[RepoId],
-    active_repo: Option<RepoId>,
-    direction: RepoTabDirection,
-) -> Option<RepoId> {
-    if repo_ids.is_empty() {
-        return None;
-    }
-
-    let Some(active_ix) = active_repo.and_then(|repo_id| {
-        repo_ids
-            .iter()
-            .position(|candidate_repo_id| *candidate_repo_id == repo_id)
-    }) else {
-        return repo_ids.first().copied();
-    };
-
-    if repo_ids.len() == 1 {
-        return None;
-    }
-
-    let next_ix = match direction {
-        RepoTabDirection::Previous => {
-            if active_ix == 0 {
-                repo_ids.len() - 1
-            } else {
-                active_ix - 1
-            }
-        }
-        RepoTabDirection::Next => (active_ix + 1) % repo_ids.len(),
-    };
-    repo_ids.get(next_ix).copied()
 }
 
 impl GitCometView {
@@ -222,14 +183,27 @@ impl GitCometView {
         cx: &mut gpui::Context<Self>,
     ) -> bool {
         let was_document = self.documents_active;
-        self.show_repository_canvas(cx);
-        if self.state.active_repo == Some(repo_id) {
-            return was_document;
-        }
+        self.prepare_repo_tab_activation(cx);
+        // The visible tab can still be the destination of a return trip.
+        self.file_navigation
+            .select_tab(&self.store, RepoTabTarget::Id(repo_id));
+        was_document || self.state.active_repo != Some(repo_id)
+    }
 
-        self.store.dispatch(Msg::SetActiveRepo { repo_id });
-        cx.notify();
-        true
+    /// Don't paint the old repository while waiting for SetActiveRepo. The
+    /// arriving snapshot invalidates the panes. Leaving a document or
+    /// cancelling a worktree action still changes the current frame.
+    fn prepare_repo_tab_activation(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.documents_active
+            || self.worktree_action.is_some()
+            || self.worktree_switch_task.is_some()
+            || self.pending_finish_file.is_some()
+            || self.worktree_sync_handoff.is_some()
+        {
+            self.show_repository_canvas(cx);
+        } else {
+            self.supersede_document_routing();
+        }
     }
 
     /// Select a repository known to belong to this window, even if its saved
@@ -256,9 +230,8 @@ impl GitCometView {
             .find(|repo| repo.spec.workdir == path && matches!(repo.open, Loadable::Ready(_)))
         {
             self.show_repository_canvas(cx);
-            if snapshot.active_repo != Some(repo.id) {
-                self.store.dispatch(Msg::SetActiveRepo { repo_id: repo.id });
-            }
+            self.file_navigation
+                .select_tab(&self.store, RepoTabTarget::Id(repo.id));
             cx.notify();
             return;
         }
@@ -441,11 +414,11 @@ impl GitCometView {
     }
 
     pub(crate) fn activate_previous_repo_tab(&mut self, cx: &mut gpui::Context<Self>) -> bool {
-        self.activate_repo_tab_in_direction(RepoTabDirection::Previous, cx)
+        self.activate_adjacent_repo_tab(RepoTabTarget::Previous, cx)
     }
 
     pub(crate) fn activate_next_repo_tab(&mut self, cx: &mut gpui::Context<Self>) -> bool {
-        self.activate_repo_tab_in_direction(RepoTabDirection::Next, cx)
+        self.activate_adjacent_repo_tab(RepoTabTarget::Next, cx)
     }
 
     /// Activates the `index`th repository tab (0-based), if there is one.
@@ -457,10 +430,8 @@ impl GitCometView {
         let Some(repo_id) = self.state.repos.get(index).map(|repo| repo.id) else {
             return false;
         };
-        if self.state.active_repo == Some(repo_id) {
-            return true;
-        }
-        self.activate_repo(repo_id, cx)
+        self.activate_repo(repo_id, cx);
+        true
     }
 
     fn repo_id_for_path(&self, path: &std::path::Path) -> Option<RepoId> {
@@ -471,17 +442,22 @@ impl GitCometView {
             .map(|repo| repo.id)
     }
 
-    fn activate_repo_tab_in_direction(
+    pub(super) fn repository_tab_shortcuts_allowed(&self, cx: &App) -> bool {
+        !self.background_hovers_blocked(cx)
+            && self.shell_action_allowed(super::shell_policy::ShellAction::Repository)
+    }
+
+    fn activate_adjacent_repo_tab(
         &mut self,
-        direction: RepoTabDirection,
+        target: RepoTabTarget,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let repo_ids: Vec<RepoId> = self.state.repos.iter().map(|repo| repo.id).collect();
-        let Some(next_repo_id) = adjacent_repo_tab_id(&repo_ids, self.state.active_repo, direction)
-        else {
+        if self.state.repos.len() < 2 || !self.repository_tab_shortcuts_allowed(cx) {
             return false;
-        };
-        self.activate_repo(next_repo_id, cx)
+        }
+        self.prepare_repo_tab_activation(cx);
+        self.file_navigation.select_tab(&self.store, target);
+        true
     }
 
     pub(crate) fn open_repo_path(
@@ -852,41 +828,5 @@ mod tests {
             interpret_initialize_repository_output(false, "exit status: 1", b"", b""),
             Err("Git init failed with exit status: 1.".to_string())
         );
-    }
-
-    #[test]
-    fn adjacent_repo_tab_id_wraps_left_from_first_repo() {
-        let repo_ids = [RepoId(1), RepoId(2), RepoId(3)];
-
-        let target = adjacent_repo_tab_id(&repo_ids, Some(RepoId(1)), RepoTabDirection::Previous);
-
-        assert_eq!(target, Some(RepoId(3)));
-    }
-
-    #[test]
-    fn adjacent_repo_tab_id_wraps_right_from_last_repo() {
-        let repo_ids = [RepoId(1), RepoId(2), RepoId(3)];
-
-        let target = adjacent_repo_tab_id(&repo_ids, Some(RepoId(3)), RepoTabDirection::Next);
-
-        assert_eq!(target, Some(RepoId(1)));
-    }
-
-    #[test]
-    fn adjacent_repo_tab_id_defaults_to_first_when_no_repo_is_active() {
-        let repo_ids = [RepoId(4), RepoId(5)];
-
-        let target = adjacent_repo_tab_id(&repo_ids, None, RepoTabDirection::Next);
-
-        assert_eq!(target, Some(RepoId(4)));
-    }
-
-    #[test]
-    fn adjacent_repo_tab_id_noops_for_single_active_repo() {
-        let repo_ids = [RepoId(9)];
-
-        let target = adjacent_repo_tab_id(&repo_ids, Some(RepoId(9)), RepoTabDirection::Next);
-
-        assert_eq!(target, None);
     }
 }

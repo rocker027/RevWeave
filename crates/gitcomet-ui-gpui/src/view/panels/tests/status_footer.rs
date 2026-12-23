@@ -85,6 +85,150 @@ fn assert_matches_previous_path(
     })
 }
 
+#[test]
+fn status_row_hint_checks_source_area_path_and_does_not_retain_files() {
+    use crate::view::status_position_cache::status_entry_for_path;
+    let mut repo = status_repo(RepoId(711), 3);
+    let area = DiffArea::Unstaged;
+    let source = repo.status_source_for_area(area).unwrap();
+    let previous = Arc::downgrade(source);
+    let path = source[2].path.clone();
+    let other = source[0].path.clone();
+    let mut replacement = source.as_ref().clone();
+    replacement[0].path = path.clone();
+    replacement[0].kind = FileStatusKind::Deleted;
+    for _ in 0..3 {
+        assert_eq!(
+            status_entry_for_path(&repo, area, &path).unwrap().kind,
+            FileStatusKind::Modified
+        );
+        assert!(status_entry_for_path(&repo, area, Path::new("missing.rs")).is_none());
+    }
+    assert_eq!(
+        status_entry_for_path(&repo, area, &other).unwrap().kind,
+        FileStatusKind::Untracked
+    );
+    assert_eq!(
+        status_entry_for_path(&repo, area, &path).unwrap().kind,
+        FileStatusKind::Modified
+    );
+    repo.worktree_status = Loadable::Ready(Arc::new(replacement));
+    assert!(previous.upgrade().is_none());
+    // Same path still occupies the old index. A new earlier match must win.
+    assert_eq!(
+        status_entry_for_path(&repo, area, &path).unwrap().kind,
+        FileStatusKind::Deleted
+    );
+    assert!(status_entry_for_path(&repo, DiffArea::Staged, &path).is_none());
+    repo.worktree_status = Loadable::Error("read failed".into());
+    assert!(status_entry_for_path(&repo, area, &path).is_none());
+}
+
+#[gpui::test]
+fn status_footer_uses_first_displayed_duplicate_without_rebuilding_tree_order(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut repo = status_repo(RepoId(712), 4);
+    let Loadable::Ready(rows) = &mut repo.worktree_status else {
+        unreachable!()
+    };
+    let entries = Arc::make_mut(rows);
+    entries[3].kind = FileStatusKind::Deleted;
+    entries[0].path = entries[3].path.clone();
+    let (root, cx) = fixture(cx, repo);
+    for layout in [
+        FileListLayout::Tree,
+        FileListLayout::Groups,
+        FileListLayout::Flat,
+    ] {
+        configure(
+            cx,
+            &root,
+            ChangeTrackingView::Combined,
+            layout,
+            CommitFileSort::PathDescending,
+        );
+        cx.update(|_, app| {
+            let renderer = root.read(app).diff_renderer.clone();
+            renderer.update(app, |renderer, cx| {
+                let id = renderer.active_repo_id().unwrap();
+                DetailsPaneView::take_status_footer_work();
+                let actual = renderer.diff_file_place(id, cx);
+                let work = DetailsPaneView::take_status_footer_work();
+                assert_eq!(work.order_materializations, 0, "{layout:?}");
+                assert_eq!(work.position_lookups, 1, "{layout:?}");
+                assert!(actual.is_some());
+                assert_eq!(
+                    actual,
+                    renderer.uncached_diff_file_place_for_test(id, cx),
+                    "{layout:?}"
+                );
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn status_footer_steps_and_reveals_follow_the_current_filter_and_sort(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::view::rows::FileListId;
+    let id = RepoId(713);
+    let (root, cx) = fixture(cx, status_repo(id, 45));
+    for view in [
+        ChangeTrackingView::Combined,
+        ChangeTrackingView::SplitUntracked,
+    ] {
+        let section = match view {
+            ChangeTrackingView::Combined => StatusSection::CombinedUnstaged,
+            ChangeTrackingView::SplitUntracked => StatusSection::Unstaged,
+        };
+        for layout in [
+            FileListLayout::Tree,
+            FileListLayout::Groups,
+            FileListLayout::Flat,
+        ] {
+            configure(cx, &root, view, layout, CommitFileSort::PathDescending);
+            cx.update(|_, app| {
+                let pane = root.read(app).details_pane.read(app);
+                let repo = pane.active_repo().unwrap();
+                let source = repo.worktree_status_entries().unwrap();
+                let controller = pane.file_controller(id, FileListId::Status(section));
+                for query in ["", "file_00004", ""] {
+                    controller.borrow_mut().set_query(query.into());
+                    let location = pane
+                        .status_footer_position(repo, &source[44].path, DiffArea::Unstaged, view)
+                        .unwrap()
+                        .unwrap();
+                    let drawn = pane.active_status_section_order(id, section).unwrap();
+                    assert_eq!(location.section, section);
+                    assert_eq!(location.count(), drawn.len());
+                    assert!(drawn.len() > 1);
+                    assert_eq!(location.file_at(location.index), Some(&source[44]));
+                    assert!(location.file_at(drawn.len()).is_none());
+                    for (position, &index) in drawn.iter().enumerate() {
+                        let file = &source[index];
+                        assert_eq!(location.file_at(position), Some(file));
+                        // A keypress and the subsequent reveal can see different orders.
+                        for hint in [position, (position + 1) % drawn.len(), usize::MAX] {
+                            assert_eq!(
+                                pane.status_path_display_position(section, &file.path, Some(hint)),
+                                Some(position),
+                            );
+                        }
+                    }
+                    if !query.is_empty() {
+                        assert_eq!(
+                            pane.status_path_display_position(section, &source[1].path, Some(0)),
+                            None
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
 /// Exercise WindowNavigation and the real DetailsPaneView caches, including
 /// projection/plan acquisition. A cache around only the final path scan would
 /// still materialize a whole tree order on every call and fail this test.
@@ -286,6 +430,12 @@ fn status_footer_resolved_missing_and_unavailable_provider_are_distinct(
                     .is_none(),
                 "separately updated panes must not reuse different source snapshots"
             );
+            let place = renderer.diff_file_place(repo.id, cx).unwrap();
+            assert_eq!(
+                (place.index, place.count),
+                (4, 5),
+                "mismatched fallback must use source order"
+            );
             assert_eq!(
                 renderer.diff_file_place(repo.id, cx),
                 renderer.uncached_diff_file_place_for_test(repo.id, cx)
@@ -338,12 +488,15 @@ fn status_footer_resolved_missing_and_unavailable_provider_are_distinct(
 }
 
 #[gpui::test]
-fn status_footer_uses_ready_split_source_then_legacy_fallback(cx: &mut gpui::TestAppContext) {
+fn status_footer_falls_back_only_until_the_split_source_succeeds_or_fails(
+    cx: &mut gpui::TestAppContext,
+) {
     let repo_id = RepoId(717);
     let mut repo = status_repo(repo_id, 3);
     let Loadable::Ready(split) = &repo.worktree_status else {
         panic!("ready source")
     };
+    let restored = Arc::clone(split);
     let legacy = Arc::new(vec![split[2].clone()]);
     repo.status = Loadable::Ready(
         gitcomet_core::domain::RepoStatus {
@@ -361,10 +514,14 @@ fn status_footer_uses_ready_split_source_then_legacy_fallback(cx: &mut gpui::Tes
         CommitFileSort::PathAscending,
     );
     assert_eq!(assert_matches_previous_path(cx, &root), Some((2, 3)));
-    for lane in [
-        Loadable::Loading,
-        Loadable::NotLoaded,
-        Loadable::Error("transient status error".into()),
+    // An explicit read failure supersedes the combined snapshot. Do not
+    // offer navigation into stale files that the status list cannot show.
+    for (lane, expected) in [
+        (Loadable::Loading, Some((0, 1))),
+        (Loadable::NotLoaded, Some((0, 1))),
+        (Loadable::Error("transient status error".into()), None),
+        (Loadable::Ready(restored), Some((2, 3))),
+        (Loadable::NotLoaded, Some((0, 1))),
     ] {
         cx.update(|_window, app| {
             root.update(app, |root, cx| {
@@ -375,7 +532,7 @@ fn status_footer_uses_ready_split_source_then_legacy_fallback(cx: &mut gpui::Tes
             });
         });
         draw_and_drain_test_window(cx);
-        assert_eq!(assert_matches_previous_path(cx, &root), Some((0, 1)));
+        assert_eq!(assert_matches_previous_path(cx, &root), expected);
     }
     cx.update(|_window, app| {
         root.update(app, |root, cx| {
@@ -412,6 +569,55 @@ fn status_footer_uses_ready_split_source_then_legacy_fallback(cx: &mut gpui::Tes
     });
     draw_and_drain_test_window(cx);
     assert_eq!(assert_matches_previous_path(cx, &root), Some((0, 1)));
+}
+
+#[gpui::test]
+fn status_neighbor_matches_the_displayed_order_after_warming_the_footer(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut repo = status_repo(RepoId(723), 81);
+    let Loadable::Ready(files) = &mut repo.worktree_status else {
+        unreachable!()
+    };
+    let mut duplicate = files[2].clone();
+    duplicate.kind = FileStatusKind::Untracked;
+    Arc::make_mut(files).push(duplicate);
+    let (root, cx) = fixture(cx, repo);
+    for view in [
+        ChangeTrackingView::Combined,
+        ChangeTrackingView::SplitUntracked,
+    ] {
+        for layout in [
+            FileListLayout::Flat,
+            FileListLayout::Tree,
+            FileListLayout::Groups,
+        ] {
+            for sort in [
+                CommitFileSort::PathAscending,
+                CommitFileSort::PathDescending,
+            ] {
+                configure(cx, &root, view, layout, sort);
+                cx.update(|_, app| {
+                    let renderer = root.read(app).diff_renderer.read(app);
+                    let repo = renderer.active_repo().unwrap();
+                    for file in repo.worktree_status_entries().unwrap() {
+                        let target =
+                            DiffTarget::working_tree(file.path.clone(), DiffArea::Unstaged);
+                        let previous =
+                            renderer.status_neighbor_from_order(repo, &target, view, app);
+                        let actual = renderer.status_neighbor(repo, &target, view, app);
+                        assert_eq!(actual, previous, "{view:?} {layout:?} {sort:?} {target:?}");
+                        DetailsPaneView::take_status_footer_work();
+                        assert_eq!(renderer.status_neighbor(repo, &target, view, app), previous);
+                        assert_eq!(
+                            DetailsPaneView::take_status_footer_work(),
+                            Default::default()
+                        );
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// Measures the real caller and DetailsPaneView cache acquisition, with the old
@@ -466,6 +672,31 @@ fn timing_status_footer_lookup_with_large_status(cx: &mut gpui::TestAppContext) 
                     let work = DetailsPaneView::take_status_footer_work();
                     assert_eq!(work, Default::default());
                     println!("status_footer entries={entries} view={view:?} layout={layout:?} previous_ns={previous_ns:?} cached_ns={cached_ns:?} previous_allocations={previous_allocations:?} cached_allocations={cached_allocations:?} warm_work={work:?}");
+                    // Compare both ways of finding the neighbor, including obtaining
+                    // the display order. Each route clones the chosen path.
+                    let repo = renderer.active_repo().unwrap();
+                    let target = repo.diff_state.diff_target.as_ref().unwrap();
+                    let previous = || renderer.status_neighbor_from_order(repo, target, view, cx);
+                    let cached = || renderer.status_neighbor(repo, target, view, cx);
+                    let expected = previous();
+                    assert!(expected.is_some());
+                    assert_eq!(cached(), expected);
+                    let mut before = Vec::new();
+                    let mut after = Vec::new();
+                    for sample in 0..20 {
+                        for old in [sample % 2 == 0, sample % 2 != 0] {
+                            let start = Instant::now();
+                            let next = black_box(if old { previous() } else { cached() });
+                            let ns = start.elapsed().as_nanos();
+                            assert_eq!(next, expected);
+                            if old { before.push(ns); } else { after.push(ns); }
+                        }
+                    }
+                    let (_, old) = crate::perf_alloc::measure_allocations(previous);
+                    DetailsPaneView::take_status_footer_work();
+                    let (_, new) = crate::perf_alloc::measure_allocations(cached);
+                    assert_eq!(DetailsPaneView::take_status_footer_work(), Default::default());
+                    println!("status_neighbor entries={entries} view={view:?} layout={layout:?} previous_ns={before:?} cached_ns={after:?} previous_bytes={} cached_bytes={}", old.alloc_bytes, new.alloc_bytes);
                 });
             });
         }

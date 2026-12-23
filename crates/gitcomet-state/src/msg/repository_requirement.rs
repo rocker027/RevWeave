@@ -45,6 +45,7 @@ impl Msg {
             | Self::CreateBranchAndCheckout { repo_id, .. }
             | Self::DiscardWorktreeChangesPath { repo_id, .. }
             | Self::DiscardWorktreeChangesPaths { repo_id, .. }
+            | Self::DiscardReviewed { repo_id, .. }
             | Self::DropStash { repo_id, .. }
             | Self::InteractiveCherryPick { repo_id, .. }
             | Self::InteractiveRebase { repo_id, .. }

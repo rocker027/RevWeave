@@ -6,7 +6,7 @@ use crate::view::{
     PopoverRequest, StatusSection, components,
 };
 use gitcomet_core::domain::{DiffArea, DiffTarget};
-use gitcomet_state::model::RepoId;
+use gitcomet_state::model::{RepoId, RepoState};
 use gpui::{AnyWindowHandle, App, Bounds, Entity, Pixels, Point, SharedString, WeakEntity};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,6 +32,7 @@ pub(in crate::view) enum DiffCommand {
     Preference(DiffPreference),
     Error(ErrorReport),
     Toast(components::ToastKind, SharedString),
+    StageShortcutSkipped(&'static str),
     OpenExternal(PathBuf),
     OpenSubmodule {
         path: PathBuf,
@@ -44,6 +45,7 @@ pub(in crate::view) enum DiffCommand {
     RevealStatus {
         section: StatusSection,
         path: PathBuf,
+        position_hint: Option<usize>,
         after_transfer: Option<(RepoId, u64, u64)>,
     },
     RevealCommitFile {
@@ -93,15 +95,20 @@ pub(in crate::view) trait DiffNavigation {
     /// fall back to source order. `Some(None)` is a resolved missing file.
     fn status_position(
         &self,
-        _repo: &gitcomet_state::model::RepoState,
+        _repo: &RepoState,
         _path: &Path,
         _area: DiffArea,
         _view: ChangeTrackingView,
         _cx: &App,
-    ) -> Option<Option<(StatusSection, usize, usize)>> {
+    ) -> Option<Option<crate::view::status_position_cache::StatusLocation>> {
         None
     }
-    fn status_order(&self, repo: RepoId, section: StatusSection, cx: &App) -> Option<Arc<[usize]>>;
+    fn status_order(
+        &self,
+        repo: &RepoState,
+        section: StatusSection,
+        cx: &App,
+    ) -> Option<Arc<[usize]>>;
     fn file_order(&self, repo: RepoId, range: bool, cx: &App) -> Option<Arc<[usize]>>;
     fn worktree_order(&self, repo: RepoId, path: &Path, cx: &App) -> Option<Arc<[usize]>>;
 }

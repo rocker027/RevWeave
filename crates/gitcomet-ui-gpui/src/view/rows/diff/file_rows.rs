@@ -228,6 +228,7 @@ pub(super) fn render_collapsed_diff_rows(
     pass: DiffRowsRenderPass,
     cx: &mut gpui::Context<DiffRenderer>,
 ) -> Vec<AnyElement> {
+    let _batch = gitcomet_core::file_diff::batch_file_slice_handles();
     let mark_lines = !this.structural_diff_active();
     let DiffRowsRenderPass {
         tab_width,
@@ -493,6 +494,7 @@ pub(super) fn render_file_diff_rows(
     pass: DiffRowsRenderPass,
     cx: &mut gpui::Context<DiffRenderer>,
 ) -> Vec<AnyElement> {
+    let _batch = gitcomet_core::file_diff::batch_file_slice_handles();
     let mark_lines = !this.structural_diff_active();
     let DiffRowsRenderPass {
         tab_width,
@@ -843,6 +845,7 @@ pub(super) fn render_collapsed_diff_split_rows(
     pass: SplitDiffRowsRenderPass,
     cx: &mut gpui::Context<DiffRenderer>,
 ) -> Vec<AnyElement> {
+    let _batch = gitcomet_core::file_diff::batch_file_slice_handles();
     let mark_lines = !this.structural_diff_active();
     let SplitDiffRowsRenderPass {
         common,
@@ -1087,6 +1090,7 @@ pub(super) fn render_file_diff_split_rows(
     pass: SplitDiffRowsRenderPass,
     cx: &mut gpui::Context<DiffRenderer>,
 ) -> Vec<AnyElement> {
+    let _batch = gitcomet_core::file_diff::batch_file_slice_handles();
     let mark_lines = !this.structural_diff_active();
     let SplitDiffRowsRenderPass {
         common,

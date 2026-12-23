@@ -2,6 +2,7 @@ use super::*;
 use crate::kit::search_keys::OpenActiveViewSearch;
 use crate::view::review_navigation::{self, ReviewNavigation};
 use crate::view::rows::{FileListId, FileListPlan, FileListRow, RowIx};
+use gitcomet_state::store::ReviewFile;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ReviewRow {
@@ -12,6 +13,65 @@ pub(super) enum ReviewRow {
 
 pub(super) struct ReviewList {
     pub(super) plan: Arc<FileListPlan>,
+}
+
+/// The projection and backing data for a single file lookup. Scanning a
+/// filtered list resolves these once, then compares borrowed paths.
+struct ReviewFiles<'a> {
+    order: Arc<[usize]>,
+    source: ReviewSource<'a>,
+}
+
+enum ReviewSource<'a> {
+    Status(DiffArea, &'a [FileStatus]),
+    Commit(&'a gitcomet_core::domain::CommitDetails),
+    Range(
+        &'a gitcomet_state::model::RangeSelection,
+        &'a [gitcomet_core::domain::CommitFileChange],
+    ),
+    Worktree(Arc<[gitcomet_state::model::InlineSubmoduleDiffEntry]>),
+}
+
+impl ReviewFiles<'_> {
+    /// Materialize a target only when opening a row or confirming a path
+    /// match. The full target distinguishes lanes, revisions and checkouts.
+    fn target(&self, ordinal: usize, matching: Option<&std::path::Path>) -> Option<DiffTarget> {
+        let index = *self.order.get(ordinal)?;
+        let matches = |path: &std::path::Path| matching.is_none_or(|wanted| wanted == path);
+        match &self.source {
+            ReviewSource::Status(area, entries) => {
+                let file = entries.get(index)?;
+                matches(&file.path).then(|| DiffTarget::working_tree(file.path.clone(), *area))
+            }
+            ReviewSource::Commit(details) => {
+                let file = details.files.get(index)?;
+                matches(&file.path).then(|| {
+                    DiffTarget::commit(details.id.clone(), file.path.clone())
+                        .with_old_path(file.old_path.clone())
+                })
+            }
+            ReviewSource::Range(range, files) => {
+                let file = files.get(index)?;
+                matches(&file.path).then(|| {
+                    DiffTarget::commit_range(range.diff_from().clone(), range.to.clone(), None)
+                        .for_change(file)
+                })
+            }
+            ReviewSource::Worktree(entries) => {
+                let target = &entries.get(index)?.target;
+                matching
+                    .is_none_or(|path| target.file_path() == Some(path))
+                    .then(|| target.clone())
+            }
+        }
+    }
+}
+
+/// Only the last successful lookup, without retaining an old list or paths.
+/// Hits still verify the complete target against the current source.
+pub(super) struct LocatedFile {
+    plan: std::sync::Weak<FileListPlan>,
+    row: usize,
 }
 
 impl DetailsPaneView {
@@ -110,34 +170,31 @@ impl DetailsPaneView {
         Some(ReviewList { plan })
     }
 
-    // Resolve only the requested file from the existing cached projection.
-    // Holding an arrow key must not clone every path in a large commit.
-    fn review_target(&self, list: FileListId, ordinal: usize) -> Option<DiffTarget> {
+    fn review_files(&self, list: FileListId) -> Option<ReviewFiles<'_>> {
         let repo = self.active_repo()?;
+        let history = &repo.history_state;
         Some(match list {
             FileListId::CommitFiles => {
-                let details = repo.history_state.commit_details.ready()?;
+                let details = history.commit_details.ready()?;
                 let projection = self.cached_commit_file_projection(
                     repo.id,
-                    repo.history_state.commit_details_rev,
+                    history.commit_details_rev,
                     &details.files,
                 );
-                let file = details
-                    .files
-                    .get(*projection.source_indices.get(ordinal)?)?;
-                DiffTarget::commit(details.id.clone(), file.path.clone())
-                    .with_old_path(file.old_path.clone())
+                ReviewFiles {
+                    order: Arc::clone(&projection.source_indices),
+                    source: ReviewSource::Commit(details),
+                }
             }
             FileListId::RangeFiles => {
-                let range = repo.history_state.range_selection.as_ref()?;
-                let files = repo.history_state.range_files.ready()?;
-                let projection = self.cached_range_file_projection(
-                    repo.id,
-                    repo.history_state.range_files_rev,
-                    files,
-                );
-                DiffTarget::commit_range(range.diff_from().clone(), range.to.clone(), None)
-                    .for_change(files.get(*projection.source_indices.get(ordinal)?)?)
+                let range = history.range_selection.as_ref()?;
+                let files = history.range_files.ready()?;
+                let projection =
+                    self.cached_range_file_projection(repo.id, history.range_files_rev, files);
+                ReviewFiles {
+                    order: Arc::clone(&projection.source_indices),
+                    source: ReviewSource::Range(range, files),
+                }
             }
             FileListId::WorktreeFiles => {
                 let summary = self.selected_worktree_summary()?;
@@ -149,21 +206,23 @@ impl DetailsPaneView {
                     &summary.path,
                     &input.files,
                 );
-                input
-                    .entries
-                    .get(*projection.source_indices.get(ordinal)?)?
-                    .target
-                    .clone()
+                ReviewFiles {
+                    order: Arc::clone(&projection.source_indices),
+                    source: ReviewSource::Worktree(Arc::clone(&input.entries)),
+                }
             }
             FileListId::Status(section) => {
-                let entries = repo.status_entries_for_area(section.diff_area())?;
-                let order = self.status_section_order(repo, section)?;
-                DiffTarget::working_tree(
-                    entries.get(*order.get(ordinal)?)?.path.clone(),
-                    section.diff_area(),
-                )
+                let area = section.diff_area();
+                ReviewFiles {
+                    order: self.status_section_order(repo, section)?,
+                    source: ReviewSource::Status(area, repo.status_entries_for_area(area)?),
+                }
             }
         })
+    }
+
+    fn review_target(&self, list: FileListId, ordinal: usize) -> Option<DiffTarget> {
+        self.review_files(list)?.target(ordinal, None)
     }
 
     fn review_row_key(&self, list: FileListId, data: &ReviewList, row: usize) -> Option<ReviewRow> {
@@ -193,8 +252,14 @@ impl DetailsPaneView {
             .review_cursor
             .as_ref()
             .filter(|(id, current, _, _)| *id == repo.id && *current == list)
+            .filter(|(_, _, key, _)| {
+                list == FileListId::WorktreeFiles || !matches!(key, ReviewRow::File(_))
+            })
             .map(|(_, _, key, _)| key.clone())
             .or_else(|| {
+                if let Some(request) = self.file_navigation.pending(repo) {
+                    return request.target().cloned().map(ReviewRow::File);
+                }
                 repo.diff_state
                     .inline_submodule_diff
                     .as_ref()
@@ -210,8 +275,30 @@ impl DetailsPaneView {
         {
             return Some(*row);
         }
-        (0..data.plan.row_len())
-            .find(|&row| self.review_row_key(list, data, row).as_ref() == Some(&key))
+        if let ReviewRow::File(target) = &key {
+            let files = self.review_files(list)?;
+            let matches =
+                |ordinal| files.target(ordinal, target.file_path()).as_ref() == Some(target);
+            if let Some(cached) = self.last_located_file.borrow().as_ref()
+                && cached.plan.ptr_eq(&Arc::downgrade(&data.plan))
+                && let Some(FileListRow::File { ordinal, .. }) = data.plan.row_at(RowIx(cached.row))
+                && matches(ordinal.0)
+            {
+                return Some(cached.row);
+            }
+            let row = data.plan.find_file_row(matches)?;
+            self.last_located_file.replace(Some(LocatedFile {
+                plan: Arc::downgrade(&data.plan),
+                row,
+            }));
+            return Some(row);
+        }
+        // Folders and group headers don't need a diff target.
+        (0..data.plan.row_len()).find(|&row| match (&key, data.plan.row_at(RowIx(row))) {
+            (ReviewRow::Directory(path), Some(FileListRow::Directory { key, .. })) => *path == key,
+            (ReviewRow::Group(ix), Some(FileListRow::Group { group, .. })) => *ix == group,
+            _ => false,
+        })
     }
 
     pub(in crate::view) fn restore_review_file_focus(
@@ -306,26 +393,21 @@ impl DetailsPaneView {
                     self.preview_worktree_file_diff(repo_id, &path, &target);
                 }
             } else {
-                let selected = self
-                    .active_repo()
-                    .is_some_and(|repo| repo.diff_state.diff_target.as_ref() == Some(&target));
+                let selected = self.review_file_selected(repo_id, &target);
                 if !selected {
                     self.file_list_selection.remove(&(repo_id, list));
                     if matches!(list, FileListId::Status(_)) {
                         self.clear_status_multi_selection(repo_id);
                     }
                     let conflicted = matches!(&target, DiffTarget::WorkingTree { path, area: DiffArea::Unstaged, .. } if self.active_repo().and_then(|repo| repo.status_entry_for_path(DiffArea::Unstaged, path)).is_some_and(|entry| entry.kind == FileStatusKind::Conflicted));
-                    self.store.dispatch(if conflicted {
-                        Msg::SelectConflictDiff {
-                            repo_id,
-                            path: target.file_path().unwrap().to_owned(),
-                        }
-                    } else {
-                        Msg::SelectDiff {
-                            repo_id,
-                            target: target.clone(),
-                        }
-                    });
+                    self.select_review_file(
+                        repo_id,
+                        if conflicted {
+                            ReviewFile::Conflict(target.file_path().unwrap().to_owned())
+                        } else {
+                            ReviewFile::Diff(target)
+                        },
+                    );
                 }
             }
         }

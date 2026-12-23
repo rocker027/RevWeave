@@ -53,14 +53,10 @@ impl SettingsWindowView {
         let id: SharedString = id.into();
         let debug_id = id.clone();
         let text_color = if selected {
-            theme.colors.foreground.primary
+            theme.colors.interaction.selected_foreground
         } else {
             theme.colors.foreground.secondary
         };
-        let selected_bg = with_alpha(
-            theme.colors.accent.foreground,
-            if theme.is_dark { 0.16 } else { 0.10 },
-        );
 
         div()
             .id(id)
@@ -74,8 +70,9 @@ impl SettingsWindowView {
             .gap_2()
             .rounded(px(theme.radii.row))
             .control_interaction(
-                InteractionStyle::new(theme),
-                InteractionState::default().selected(selected, selected_bg),
+                InteractionStyle::list_row(theme),
+                InteractionState::default()
+                    .selected(selected, theme.colors.interaction.selected_background),
             )
             .child(
                 div()
@@ -112,7 +109,7 @@ impl SettingsWindowView {
                             .flex_1()
                             .min_w(px(0.0))
                             .text_size(theme.ui_text(12.0))
-                            .text_color(theme.colors.foreground.secondary)
+                            .text_color(text_color)
                             .line_clamp(1)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -1287,7 +1284,7 @@ impl SettingsWindowView {
         theme: AppTheme,
         cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let query = self.search_query.clone();
+        use search::SettingsPage;
 
         let mut list = div()
             .id("settings_window_nav_list")
@@ -1301,25 +1298,19 @@ impl SettingsWindowView {
             .flex_col()
             .gap(px(1.0));
 
-        let mut any_match = false;
-        let extension_selected = self.extension_page.is_some();
-        for category in SettingsCategory::ALL.iter().copied() {
-            if !category.matches_query(&query) {
-                continue;
-            }
-            any_match = true;
-            list = list.child(self.settings_nav_item(
-                category,
-                !extension_selected && category == active,
-                theme,
-                cx,
-            ));
+        for &page in &self.search_results {
+            list = list.child(match page {
+                SettingsPage::Builtin(category) => self.settings_nav_item(
+                    category,
+                    self.extension_page.is_none() && category == active,
+                    theme,
+                    cx,
+                ),
+                SettingsPage::Extension(index) => self.extension_nav_item(index, theme, cx),
+            });
         }
-        let extension_items = self.extension_nav_items(&query, theme, cx);
-        any_match |= !extension_items.is_empty();
-        list = list.children(extension_items);
 
-        if !any_match {
+        if self.search_results.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -1345,6 +1336,26 @@ impl SettingsWindowView {
             .child(
                 div()
                     .id("settings_window_nav_search")
+                    .capture_action(cx.listener(|this, _: &crate::kit::Down, window, cx| {
+                        this.step_search(true, window, cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &crate::kit::Up, window, cx| {
+                        this.step_search(false, window, cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &crate::kit::Enter, window, cx| {
+                        if this.selected_search_index().is_none() {
+                            this.step_search(true, window, cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape"
+                            && !event.keystroke.modifiers.modified()
+                            && !this.search_input.read(cx).text().is_empty()
+                        {
+                            this.clear_search(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .flex_none()
                     .w_full()
                     .child(self.search_input.clone()),

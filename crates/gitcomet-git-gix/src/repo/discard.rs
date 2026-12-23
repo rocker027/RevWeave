@@ -1,88 +1,132 @@
 use super::GixRepo;
 use crate::util::run_git_simple_with_paths;
-use gitcomet_core::domain::FileStatusKind;
+use gitcomet_core::domain::{DiffArea, DiscardTarget, FileStatus, FileStatusKind, Submodule};
 use gitcomet_core::error::{Error, ErrorKind};
 use gitcomet_core::services::{ConflictSide, Result};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(super) enum Selection<'a> {
+    Paths(&'a [&'a Path]),
+    Unstaged(&'a [&'a Path]),
+    Reviewed(&'a [DiscardTarget]),
+}
+
+fn changed_since_review() -> Error {
+    Error::new(ErrorKind::Backend(
+        "The selected files have changed. Review them again. Nothing was discarded.".to_string(),
+    ))
+}
+
+fn check_review(
+    expected: Option<&DiscardTarget>,
+    entry: &FileStatus,
+    area: DiffArea,
+    module: Option<&Submodule>,
+) -> Result<()> {
+    if let Some(target) = expected
+        && (target.entry != *entry || target.area != area || target.submodule.as_deref() != module)
+    {
+        return Err(changed_since_review());
+    }
+    Ok(())
+}
+
 impl GixRepo {
-    pub(super) fn discard_worktree_changes_impl(
-        &self,
-        paths: &[&Path],
-        unstaged_only: bool,
-    ) -> Result<()> {
-        if paths.is_empty() {
+    pub(super) fn discard_worktree_changes_impl(&self, selection: Selection<'_>) -> Result<()> {
+        let unstaged_only = matches!(selection, Selection::Unstaged(_));
+        let reviewed = matches!(selection, Selection::Reviewed(_));
+        let mut selected: FxHashMap<&Path, Option<&DiscardTarget>> = FxHashMap::default();
+        match selection {
+            Selection::Paths(paths) | Selection::Unstaged(paths) => {
+                selected.extend(paths.iter().map(|&path| (path, None)));
+            }
+            Selection::Reviewed(targets) => {
+                selected.reserve(targets.len());
+                for target in targets {
+                    if selected.insert(&target.entry.path, Some(target)).is_some() {
+                        return Err(changed_since_review());
+                    }
+                }
+            }
+        }
+        if selected.is_empty() {
             return Ok(());
         }
 
         let status = self.status_impl()?;
-        let mut selected: FxHashSet<&Path> =
-            FxHashSet::with_capacity_and_hasher(paths.len(), Default::default());
-        selected.extend(paths.iter().copied());
+        let modules = self.list_submodules_impl()?;
+        let by_path: FxHashMap<_, _> = modules.iter().map(|m| (m.path.as_path(), m)).collect();
+        let mut checkout_paths = Vec::new();
+        let mut submodule_update_paths = Vec::new();
+        let mut clean_paths = Vec::new();
+        let mut conflicted_paths = Vec::new();
+        let mut remove_paths = Vec::new();
 
-        let mut checkout_paths: Vec<&Path> = Vec::with_capacity(paths.len());
-        let mut submodule_update_paths: Vec<&Path> = Vec::with_capacity(paths.len());
-        let mut clean_paths: Vec<&Path> = Vec::with_capacity(paths.len());
-        let mut unstaged_selected: FxHashSet<&Path> =
-            FxHashSet::with_capacity_and_hasher(paths.len(), Default::default());
-        // Discarding a conflict keeps our side, as "Resolve using ours" does.
-        let mut conflicted_paths: Vec<&Path> = Vec::new();
-        let submodule_paths: FxHashSet<std::path::PathBuf> = self
-            .list_submodules_impl()?
-            .into_iter()
-            .map(|submodule| submodule.path)
-            .collect();
-
+        // Consume each path at most once. A worktree change takes precedence
+        // over a staged addition, which would otherwise remove the whole file.
+        // Validate against this same read before issuing any Git writes.
         for entry in status.unstaged.iter() {
             let path = entry.path.as_path();
-            if !selected.contains(path) || (unstaged_only && submodule_paths.contains(path)) {
+            let Some(expected) = selected.remove(path) else {
+                continue;
+            };
+            let module = by_path.get(path).copied();
+            if unstaged_only && module.is_some() {
                 continue;
             }
-
-            unstaged_selected.insert(path);
+            check_review(expected, entry, DiffArea::Unstaged, module)?;
             match entry.kind {
                 FileStatusKind::Conflicted => conflicted_paths.push(path),
                 FileStatusKind::Untracked => clean_paths.push(path),
-                _ if submodule_paths.contains(path) => submodule_update_paths.push(path),
+                _ if module.is_some() => submodule_update_paths.push(path),
                 _ => checkout_paths.push(path),
             }
         }
 
-        let mut remove_paths: Vec<&Path> = Vec::with_capacity(paths.len());
-        for entry in status.staged.iter() {
-            let path = entry.path.as_path();
-            if unstaged_only || !selected.contains(path) {
-                continue;
-            }
-
-            match entry.kind {
-                FileStatusKind::Conflicted if !unstaged_selected.contains(path) => {
-                    conflicted_paths.push(path)
+        if !unstaged_only && !selected.is_empty() {
+            for entry in status.staged.iter() {
+                let path = entry.path.as_path();
+                let Some(expected) = selected.remove(path) else {
+                    continue;
+                };
+                let module = by_path.get(path).copied();
+                check_review(expected, entry, DiffArea::Staged, module)?;
+                match entry.kind {
+                    FileStatusKind::Conflicted => conflicted_paths.push(path),
+                    // git rm of a gitlink also edits .gitmodules, outside
+                    // the set of files approved in a folder review.
+                    FileStatusKind::Added if reviewed && module.is_some() => {
+                        return Err(Error::new(ErrorKind::Backend(
+                            "Remove newly added submodules separately. Nothing was discarded."
+                                .to_string(),
+                        )));
+                    }
+                    FileStatusKind::Added => remove_paths.push(path),
+                    _ if reviewed => return Err(changed_since_review()),
+                    _ => {}
                 }
-                FileStatusKind::Added if !unstaged_selected.contains(path) => {
-                    remove_paths.push(path)
-                }
-                _ => {}
             }
         }
-
+        if reviewed && !selected.is_empty() {
+            return Err(changed_since_review());
+        }
         if conflicted_paths
             .iter()
-            .any(|path| submodule_paths.contains(*path))
+            .any(|path| by_path.contains_key(*path))
         {
             return Err(Error::new(ErrorKind::Backend(
                 "Cannot discard changes for conflicted submodules.".to_string(),
             )));
         }
 
-        // `git checkout --` forces its way through whatever stands where a
-        // path goes and deletes it, so refuse unless this discard removes all
-        // of it anyway.
+        // Both regular checkout and checkout --ours can delete an entire
+        // directory that replaced the file. Check every destination before
+        // resolving even the first conflict or removing any selected path.
         let discarded: FxHashSet<&Path> =
             clean_paths.iter().chain(&remove_paths).copied().collect();
-        for path in &checkout_paths {
+        for path in checkout_paths.iter().chain(&conflicted_paths) {
             if let Some(blocker) = checkout_blocker(&self.spec.workdir, path, &discarded) {
                 return Err(Error::new(ErrorKind::Backend(blocked_discard_message(
                     path, &blocker,

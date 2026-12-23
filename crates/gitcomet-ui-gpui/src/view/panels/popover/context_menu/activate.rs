@@ -233,7 +233,7 @@ impl PopoverHost {
                     && let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                         &self.state,
                         repo_id,
-                        paths.clone(),
+                        &paths,
                         // No selection was consumed, so cancelling must leave it.
                         false,
                     )
@@ -1009,7 +1009,7 @@ impl PopoverHost {
                 if let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                     &self.state,
                     repo_id,
-                    paths.clone(),
+                    &paths,
                     used_selection,
                 ) {
                     let anchor = crate::view::conflict_markers::centered_dialog_anchor(window);

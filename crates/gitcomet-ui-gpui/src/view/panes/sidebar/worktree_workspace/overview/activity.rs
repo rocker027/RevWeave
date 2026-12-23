@@ -85,12 +85,15 @@ impl SidebarPaneView {
         let Some(page) = self.worktree_overview.as_mut() else {
             return;
         };
-        for row in &mut page.data.rows {
-            if only.is_some_and(|id| id != row.source.id) {
+        for row in page.data.rows_mut() {
+            if only.is_some_and(|id| id != row.info.source.id) {
                 continue;
             }
             row.activity = Observation::default();
-            if !row.status.available || row.tree.bare || !row.source.valid(&self.state) {
+            if !row.info.status.available
+                || row.info.tree.bare
+                || !row.info.source.valid(&self.state)
+            {
                 row.activity.result =
                     Some((cx.background_executor().now(), AgentActivity::Unknown));
             }
@@ -107,9 +110,8 @@ impl SidebarPaneView {
         };
         let Some(row) = page
             .data
-            .rows
-            .iter()
-            .find(|r| r.activity.result.is_none() && r.source.valid(&self.state))
+            .rows()
+            .find(|r| r.activity.result.is_none() && r.info.source.valid(&self.state))
         else {
             return;
         };
@@ -117,8 +119,8 @@ impl SidebarPaneView {
         let page_token = page.token.clone();
         let token = row.activity.token.clone();
         let request = token.clone();
-        let key = row.key.clone();
-        let (id, lifetime, tree) = (row.source.id, row.source.lifetime, row.tree.clone());
+        let key = row.info.clone();
+        let (id, lifetime, tree) = (key.source.id, key.source.lifetime, key.tree.clone());
         let store = self.store.clone();
         let query = cx.background_spawn(async move {
             store.worktree_agent_activity(id, lifetime, &tree, &request)
@@ -134,12 +136,8 @@ impl SidebarPaneView {
                 };
                 page.agent_running = false;
                 if !token.is_cancelled()
-                    && let Some(row) = page
-                        .data
-                        .rows
-                        .iter_mut()
-                        .find(|r| Arc::ptr_eq(&r.key, &key))
-                    && row.source.valid(&this.state)
+                    && let Some(row) = page.data.rows_mut().find(|r| Arc::ptr_eq(&r.info, &key))
+                    && row.info.source.valid(&this.state)
                 {
                     row.activity.result = Some((cx.background_executor().now(), value));
                     cx.notify();

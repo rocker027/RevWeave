@@ -2,6 +2,57 @@
 
 [繁體中文](review-workflows.zh-TW.md)
 
+## Return to a worktree or stage a file
+
+In a narrow window or at large text sizes, open **Filter** to see the
+options. Choose **All** to clear the filter.
+
+Reopen **Worktrees → All repositories** in the same window to resume your
+search, filter and scroll position while at least one original repository
+remains. Rows marked **Updating… Previous results** are read-only until
+that repository finishes refreshing.
+
+Press `F4` to move to the next file or `F1` to go back. You can keep
+stepping while the preview loads. Check the filename before acting.
+
+In the changes list or a working-tree text diff, press and release `Space`
+to stage or unstage one file and inspect the next. If RevWeave is switching
+files, loading or busy, check the selection and try again once it is ready.
+Skipped actions are never queued. To change several files at once,
+select them together in the list and press `Space` once.
+
+To keep a single file open, click **Stage** or **Unstage** in the diff
+bar. The same file opens in the other list. To stage only part of a
+file, select lines or focus a change block in the diff and press `S`.
+Wait for the diff to refresh and review what remains before acting again.
+
+## Check which files will be discarded
+
+From the unstaged list or an unstaged working-tree diff, press `Cmd-U` on
+macOS or `Ctrl-U` elsewhere. Review the filenames and the action beside each
+one. Deletions appear first. Press `End` to see the last row or `Esc` to
+cancel. RevWeave cannot undo a discard.
+
+- **Restore** replaces unstaged edits with the staged version.
+- **Delete** removes an untracked file directly. **Delete added** removes a
+  newly staged file from the index and disk. Check the list before confirming
+  a selection that contains both staged and unstaged edits.
+- Conflicts take Git’s **ours** side and are staged as resolved. If that side
+  has no file, the path is deleted.
+- Discarding all unstaged changes skips submodules. Resetting a submodule
+  from its own row can discard local changes inside it.
+
+A folder discard cannot remove a newly staged submodule, because that
+would also edit `.gitmodules` outside the folder. If you intend to remove
+the submodule, first back up local files and any unpushed commits.
+**Remove submodule** removes its local checkout and Git data.
+
+If the selection or status changes, review the updated list and confirm
+again. A refused discard keeps the remaining files selected.
+RevWeave checks the requested paths against Git before writing. This check does not
+lock files against other editors or detect every edit within the same
+status. Save a copy first if you might need the original contents.
+
 ## Pick up a review
 
 Compare two commits. Click the circle beside a file to mark that version as

@@ -125,6 +125,9 @@ pub(super) fn for_window(root: WeakEntity<GitCometView>) -> DiffCommands {
                 },
                 DiffCommand::Error(report) => root.report_error(report, cx),
                 DiffCommand::Toast(kind, message) => root.push_toast(kind, message.to_string(), cx),
+                DiffCommand::StageShortcutSkipped(message) => root
+                    .toast_host
+                    .update(cx, |host, cx| host.stage_shortcut_skipped(message, cx)),
                 DiffCommand::OpenExternal(path) => root.open_path_in_external_code_editor(path, cx),
                 DiffCommand::OpenSubmodule { path, target } => {
                     let bootstrap = SubmoduleDiffBootstrap::new(path, target);
@@ -155,6 +158,7 @@ pub(super) fn for_window(root: WeakEntity<GitCometView>) -> DiffCommands {
                 DiffCommand::RevealStatus {
                     section,
                     path,
+                    position_hint,
                     after_transfer,
                 } => {
                     let snapshot = after_transfer.and_then(|(repo_id, lifetime, generation)| {
@@ -192,7 +196,8 @@ pub(super) fn for_window(root: WeakEntity<GitCometView>) -> DiffCommands {
                         } else {
                             section
                         };
-                        let Some(position) = pane.status_path_display_position(section, &path)
+                        let Some(position) =
+                            pane.status_path_display_position(section, &path, position_hint)
                         else {
                             return;
                         };
@@ -301,12 +306,17 @@ impl DiffNavigation for WindowNavigation {
             .read_with(cx, |root, _| root.change_tracking_view)
             .unwrap_or(ChangeTrackingView::Combined)
     }
-    fn status_order(&self, repo: RepoId, section: StatusSection, cx: &App) -> Option<Arc<[usize]>> {
+    fn status_order(
+        &self,
+        repo: &RepoState,
+        section: StatusSection,
+        cx: &App,
+    ) -> Option<Arc<[usize]>> {
         self.0
             .read_with(cx, |root, cx| {
-                root.details_pane
-                    .read(cx)
-                    .active_status_section_order(repo, section)
+                let pane = root.details_pane.read(cx);
+                pane.matching_status_repo(repo, section.diff_area())?;
+                pane.active_status_section_order(repo.id, section)
             })
             .ok()
             .flatten()
@@ -318,7 +328,7 @@ impl DiffNavigation for WindowNavigation {
         area: DiffArea,
         view: ChangeTrackingView,
         cx: &App,
-    ) -> Option<Option<(StatusSection, usize, usize)>> {
+    ) -> Option<Option<crate::view::status_position_cache::StatusLocation>> {
         self.0
             .read_with(cx, |root, cx| {
                 root.details_pane

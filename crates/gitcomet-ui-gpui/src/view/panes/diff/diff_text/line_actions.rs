@@ -31,7 +31,7 @@ pub(in crate::view) enum DiffLineAction {
 
 impl DiffLineAction {
     /// The entry a key names in a diff of `area`. Only the bare letter, as the
-    /// menu shows it: Ctrl/Cmd+S and Ctrl/Cmd+D act on the whole file.
+    /// menu shows it. Ctrl/Cmd+S and Ctrl/Cmd+U act on the whole file.
     pub(in crate::view) fn from_keystroke(
         keystroke: &gpui::Keystroke,
         area: DiffArea,
@@ -482,7 +482,13 @@ impl DiffRenderer {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        if !self.diff_line_action_available(DiffLineAction::Discard) || self.diff_actions_busy() {
+        if !self.diff_line_action_available(DiffLineAction::Discard) {
+            return false;
+        }
+        if self.skip_pending_file_action(cx) {
+            return true;
+        }
+        if self.diff_actions_busy() {
             return false;
         }
         // What the confirmation discards is fixed now, from the selection as
@@ -557,6 +563,9 @@ impl DiffRenderer {
     ) -> bool {
         if !self.diff_line_action_available(action) {
             return false;
+        }
+        if self.skip_pending_file_action(cx) {
+            return true;
         }
         if self.structural_diff_active() {
             let Some(selection) = self

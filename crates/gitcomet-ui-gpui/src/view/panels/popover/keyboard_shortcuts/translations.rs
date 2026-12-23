@@ -60,7 +60,6 @@ pub(super) fn action(source: &str) -> Option<&'static str> {
         "Decrease UI scale" => "縮小介面",
         "Delete to line start / end" => "刪除至行首／行尾",
         "Delete word to the left / right" => "刪除左／右側的字詞",
-        "Discard current file changes" => "捨棄目前檔案的變更",
         "Discard the file's changes" => "捨棄檔案的變更",
         "Discard the selected lines" => "捨棄選取的行",
         "Drop the selected commit" => "捨棄選取的提交",
@@ -219,8 +218,8 @@ pub(super) fn note(source: &str) -> Option<&'static str> {
         "Also the × button. Focus returns to the history list." => {
             "也可按 ×。焦點會回到歷史清單。"
         }
-        "As in GitKraken. The conflict resolver keeps Cmd-1–Cmd-3 / Ctrl-1–Ctrl-3 for picking a side." => {
-            "操作方式與 GitKraken 相同。Cmd-1 至 Cmd-3／Ctrl-1 至 Ctrl-3 在衝突解決器中用於選擇來源。"
+        "Only a visible conflict resolver uses Cmd-1–Cmd-3 / Ctrl-1–Ctrl-3 to pick a side." => {
+            "只有顯示衝突解決器時，Cmd-1 至 Cmd-3／Ctrl-1 至 Ctrl-3 才用來選擇來源。"
         }
         "Available from the palette and terminal controls." => "可從命令面板與終端機控制項開啟。",
         "Case-insensitive path substring. Enter or Down focuses the results; Escape clears the filter. Diff navigation follows the filtered list." => {
@@ -331,7 +330,6 @@ pub(super) fn note(source: &str) -> Option<&'static str> {
         "Opens the branch creation dialog." => "開啟建立分支對話框。",
         "Opens the branch picker." => "開啟分支選擇器。",
         "Opens the details pane if hidden." => "若詳情面板已隱藏，會先開啟。",
-        "Opens the existing confirmation dialog." => "開啟既有確認對話框。",
         "Opens the find bar over the history. Matches the commit summary or the author (each on its own), or the start of the SHA (4+ hex characters), across the whole history, not only the loaded rows. Typing selects the first match. With the bar already open, refocuses it with the query selected." => {
             "在提交歷史上方開啟搜尋列。搜尋涵蓋完整歷史，包括尚未載入的列。可比對提交摘要、作者，或至少 4 碼的十六進位 SHA 開頭。輸入時會選取第一筆結果。若搜尋列已開啟，焦點會回到搜尋列並全選查詢。"
         }

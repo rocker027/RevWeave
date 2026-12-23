@@ -319,7 +319,12 @@ fn closing_the_viewer_resets_its_override_without_rebuilding_the_file(
                 && pane.file_diff_cache_inflight.is_none()
                 && pane.diff_engine_status == DiffEngineStatus::LineByLine
         },
-        |pane| (pane.file_diff_cache_inflight, pane.diff_engine_status),
+        |pane| {
+            (
+                pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
+                pane.diff_engine_status,
+            )
+        },
     );
     let built =
         cx.update(|_window, app| view.read(app).diff_renderer.read(app).file_diff_cache_seq);

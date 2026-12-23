@@ -941,6 +941,8 @@ impl PopoverHost {
             menu_invoker_focus: None,
             focus_return: None,
             discard_confirm_source: None,
+            discard_review: None,
+            submodule_removal: None,
             markdown_image_approval: None,
             active_invoker: None,
             popover_opened_from_diff_panel: false,
@@ -1458,6 +1460,8 @@ impl PopoverHost {
         self.save_commit_prompt_draft(cx);
         self.clear_truncated_tooltip(cx);
         crate::view::tooltip::set_tooltips_suppressed_by_overlay(false, cx);
+        self.discard_review = None;
+        self.submodule_removal = None;
         self.popover = None;
         self.popover_anchor = None;
         if self.diff_renderer.entity_id() != self.primary_diff_renderer.entity_id() {
@@ -1963,6 +1967,8 @@ impl PopoverHost {
         }
         self.focus_return = focus_return;
         self.markdown_image_approval = markdown_image_approval;
+        self.discard_review = discard_changes_confirm::Review::open(&kind, self.active_repo());
+        self.submodule_removal = submodule_remove_confirm::Review::open(&kind, self.active_repo());
         self.discard_confirm_source = match &kind {
             PopoverKind::DiscardLinesConfirm { patch: Some(_), .. } => {
                 self.diff_renderer.read(cx).worktree_source_fingerprint()
@@ -1999,6 +2005,14 @@ impl PopoverHost {
         // The anchor stays hovered behind the opened surface; keep its
         // tooltip from re-showing on top of the popover.
         crate::view::tooltip::set_tooltips_suppressed_by_overlay(true, cx);
+        if self.discard_review.is_some()
+            && self.store.admits_file_discard()
+            && let Some(repo) = self.active_repo()
+            && matches!(repo.submodules, Loadable::NotLoaded | Loadable::Error(_))
+        {
+            self.store
+                .dispatch(Msg::LoadSubmodules { repo_id: repo.id });
+        }
         self.request_lazy_popover_repo_data(&kind);
         if matches!(
             kind,
@@ -2115,7 +2129,13 @@ impl PopoverHost {
         ) {
             self.pending_worktree_add_prefill = None;
         }
-        self.popover_anchor = Some(anchor);
+        self.popover_anchor = Some(
+            if self.discard_review.is_some() || self.submodule_removal.is_some() {
+                PopoverAnchor::Centered
+            } else {
+                anchor
+            },
+        );
         self.cancel_tag_push_previews();
         self.push_upstream_tag_mode = None;
         self.context_menu_scroll.set_offset(point(px(0.0), px(0.0)));

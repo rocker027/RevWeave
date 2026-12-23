@@ -82,9 +82,8 @@ impl DiffRenderer {
 
         let mut hasher = FxHasher::default();
         input.source_id().hash(&mut hasher);
-        match input {
-            DiffPaneInput::Repository { binding, .. } => binding.hash(&mut hasher),
-            DiffPaneInput::Snapshot { path, .. } => path.hash(&mut hasher),
+        if let DiffPaneInput::Snapshot { path, .. } = input {
+            path.hash(&mut hasher);
         }
         if let Some(diff) = input.diff() {
             if let Some(target) = &diff.diff_target {
@@ -211,7 +210,11 @@ impl DiffRenderer {
         match clear_diff_selection_action(self.view_mode) {
             ClearDiffSelectionAction::ClearSelection => {
                 self.end_diff_engine_override_with_target();
-                self.store.dispatch(Msg::ClearDiffSelection { repo_id });
+                if self.store.binding.is_none() && self.active_repo_id() == Some(repo_id) {
+                    self.select_review_file(repo_id, gitcomet_state::store::ReviewFile::Clear);
+                } else {
+                    self.store.dispatch(Msg::ClearDiffSelection { repo_id });
+                }
             }
             ClearDiffSelectionAction::ExitFocusedMergetool => {
                 self.set_focused_mergetool_exit_code(FOCUSED_MERGETOOL_EXIT_CANCELED);
@@ -1180,6 +1183,22 @@ impl DiffRenderer {
         self.input.repository()
     }
 
+    pub(in crate::view) fn skip_pending_file_action(&self, cx: &mut App) -> bool {
+        let Some(state) = self.input.repository_state() else {
+            return false;
+        };
+        let Some(message) = self.active_repo().and_then(|repo| {
+            self.file_navigation
+                .warning(state, repo, cx)
+                .or_else(|| crate::view::status_actions::stage_busy_warning(repo, Some(self), cx))
+        }) else {
+            return false;
+        };
+        self.commands
+            .send(DiffCommand::StageShortcutSkipped(message), cx);
+        true
+    }
+
     pub(in crate::view) fn repositories(&self) -> &[RepoState] {
         // A hosted presenter owns documents in its bound repository. The
         // primary presenter can resolve documents across all open repositories.
@@ -1428,18 +1447,10 @@ impl DiffRenderer {
             }
         } else {
             // Invoked from a source column: reveal the resolved output chunk.
-            let output_text = (!self.conflict_resolved_output_is_streamed()).then(|| {
-                self.conflict_resolver_input
-                    .read_with(cx, |input, _| input.text().to_string())
-            });
-            let line_count = output_text
-                .as_ref()
-                .map(|text| text.split('\n').count().max(1))
-                .unwrap_or_else(|| self.conflict_resolved_preview_line_count.max(1));
-            if let Some(line) = self.conflict_resolver_output_line_for_conflict(
-                conflict_ix,
-                output_text.as_deref().unwrap_or(""),
-            ) {
+            let (output, line_count) = self.conflict_output_for_navigation(cx);
+            if let Some(line) =
+                self.conflict_resolver_output_line_for_conflict(conflict_ix, output.as_ref())
+            {
                 self.conflict_resolver_reveal_resolved_output_line(line, line_count);
             }
         }
@@ -1769,7 +1780,7 @@ impl DiffRenderer {
     /// so [`Self::clear_status_selection_for_shortcut`] is a separate step the
     /// caller owes once it commits to the action.
     pub(in crate::view) fn status_selection_for_shortcut(
-        &mut self,
+        &self,
         repo_id: RepoId,
         area: DiffArea,
         path: &std::path::Path,
@@ -1822,7 +1833,7 @@ impl DiffRenderer {
         &mut self,
         repo_id: RepoId,
         area: DiffArea,
-        paths: Vec<std::path::PathBuf>,
+        paths: &[std::path::PathBuf],
         clear_selection: bool,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
@@ -1895,12 +1906,14 @@ impl DiffRenderer {
         &mut self,
         section: StatusSection,
         path: &std::path::Path,
+        position_hint: Option<usize>,
         cx: &mut gpui::Context<Self>,
     ) {
         self.commands.send(
             DiffCommand::RevealStatus {
                 section,
                 path: path.to_path_buf(),
+                position_hint,
                 after_transfer: None,
             },
             cx,
@@ -1990,9 +2003,8 @@ impl DiffRenderer {
             return false;
         }
         self.notify_fingerprint = fingerprint;
-        let prev_active_repo_id = self.active_repo_id();
+        let source_changed = self.diff_source_id() != next.source_id();
         let prev_diff_target = self.rendered_diff_target().cloned();
-        let next_repo_id = next.repository().map(|repo| repo.id);
         let next_diff_target = next.diff().and_then(|diff| {
             diff.inline_submodule_diff
                 .as_ref()
@@ -2000,7 +2012,8 @@ impl DiffRenderer {
                 .or_else(|| diff.diff_target.clone())
         });
 
-        if prev_active_repo_id != next_repo_id || prev_diff_target != next_diff_target {
+        let file_changed = source_changed || prev_diff_target != next_diff_target;
+        if file_changed {
             self.remote_markdown_images.approved_urls = Arc::default();
             self.remote_markdown_images.approval_revision = self
                 .remote_markdown_images
@@ -2008,17 +2021,15 @@ impl DiffRenderer {
                 .wrapping_add(1);
             // Another repository's file at the same path is another file.
             self.rendered_preview_modes.end_markdown_budget_fallback();
-        }
-        if prev_diff_target != next_diff_target {
             self.clear_diff_selection_state();
             self.diff_stage_advance = None;
             self.diff_autoscroll_pending = next_diff_target.is_some();
             self.worktree_preview_path = None;
             self.worktree_preview = Loadable::NotLoaded;
-            // Never back to 0: the rev keys cached parses, and a repeat would
-            // hand a returning file the parse of its old contents.
-            self.worktree_preview_content_rev = self.worktree_preview_content_rev.wrapping_add(1);
+            self.worktree_preview_restore_scroll_offset = None;
             self.worktree_markdown.invalidate();
+            self.diff_markdown.clear_cache();
+            self.patch_signature_memo = None;
             self.worktree_preview_syntax_language = None;
             self.reset_worktree_preview_source_state();
             self.reset_diff_horizontal_scroll_state();
@@ -2032,15 +2043,15 @@ impl DiffRenderer {
         self.release_stale_submodule_summary_cache();
         // Absolute buffer identities survive tab closure in Documents.
         self.prune_orphaned_file_editor_stash(cx);
-        self.sync_file_disk_check(
-            prev_active_repo_id != next_repo_id || prev_diff_target != next_diff_target,
-            cx,
-        );
+        self.sync_file_disk_check(file_changed, cx);
 
         self.sync_conflict_resolver(cx);
         self.ensure_file_image_diff_cache(cx);
         if self.current_main_diff_supports_diff_content_toggle() {
             self.ensure_file_diff_cache(cx);
+        } else if file_changed && self.file_diff_cache_repo_id.is_some() {
+            // No file diff will be requested to displace the previous one.
+            self.clear_file_diff_cache();
         }
 
         self.ensure_rendered_patch_diff_cache(cx);

@@ -337,6 +337,7 @@ pub(crate) fn msg_requires_available_git(msg: &Msg) -> bool {
             | Msg::UnstagePaths { .. }
             | Msg::DiscardWorktreeChangesPath { .. }
             | Msg::DiscardWorktreeChangesPaths { .. }
+            | Msg::DiscardReviewed { .. }
             | Msg::SaveWorktreeFile { .. }
             | Msg::AppendGitignorePatterns { .. }
             | Msg::RunLargeFileCommand { .. }
@@ -498,7 +499,33 @@ pub(crate) fn fill_select_diff_inline(
     diff_selection::fill_select_diff_inline(inputs, state, repo_id, target, mode, effects)
 }
 
-/// Starts a stage or unstage `effect` unless the repository is bare.
+/// A rejected edit produces no completion message. Release the window's
+/// pending shortcut without starting work or changing the selected file.
+fn settle_refused_file_edit(state: &mut AppState, repo_id: RepoId) {
+    if let Some(repo) = state.repos.iter_mut().find(|repo| repo.id == repo_id) {
+        repo.bump_ops_rev();
+    }
+}
+
+fn refused_edit_repo(msg: &Msg) -> Option<RepoId> {
+    match msg {
+        Msg::StageHunk { repo_id, .. }
+        | Msg::UnstageHunk { repo_id, .. }
+        | Msg::ApplyPreparedDiffPatch { repo_id, .. }
+        | Msg::ApplyWorktreePatch { repo_id, .. }
+        | Msg::StagePath { repo_id, .. }
+        | Msg::StagePaths { repo_id, .. }
+        | Msg::UnstagePath { repo_id, .. }
+        | Msg::UnstagePaths { repo_id, .. }
+        | Msg::DiscardWorktreeChangesPath { repo_id, .. }
+        | Msg::DiscardWorktreeChangesPaths { repo_id, .. }
+        | Msg::DiscardReviewed { repo_id, .. } => Some(*repo_id),
+        _ => None,
+    }
+}
+
+/// Bare repositories reject here. For unavailable Git the effect scheduler
+/// already reports a failure and settles the started action exactly once.
 #[inline]
 pub(crate) fn fill_path_action_inline(
     state: &mut AppState,
@@ -507,6 +534,7 @@ pub(crate) fn fill_path_action_inline(
     effects: &mut PathActionEffects,
 ) {
     if refuse_bare_worktree_action(state, repo_id) {
+        settle_refused_file_edit(state, repo_id);
         return;
     }
     begin_local_action(state, repo_id);
@@ -581,7 +609,43 @@ pub(super) fn reduce_prepared(
     state: &mut AppState,
     msg: Msg,
 ) -> Vec<Effect> {
+    // Check identity before other refusal paths can update feedback or
+    // operation counters on a new repo which happens to have the old ID.
+    if let Msg::DiscardReviewed {
+        repo_id,
+        lifetime,
+        targets,
+    } = &msg
+    {
+        let Some(repo) = state.repos.iter().find(|repo| {
+            repo.id == *repo_id
+                && Some(repo.id) == state.active_repo
+                && repo.lifetime_id() == *lifetime
+                && repo.open.ready().is_some()
+        }) else {
+            report_error(
+                inputs,
+                state,
+                None,
+                "The reviewed repository is no longer active. Nothing was discarded.".to_owned(),
+            );
+            return Vec::new();
+        };
+        if targets.is_empty() || repo.file_discard_busy() {
+            let message = if targets.is_empty() {
+                "No files were selected. Nothing was discarded."
+            } else {
+                "Git is busy. Nothing was discarded. Review the files again when Git finishes."
+            };
+            report_error(inputs, state, Some(*repo_id), message.to_owned());
+            settle_refused_file_edit(state, *repo_id);
+            return Vec::new();
+        }
+    }
     if refuse_for_repository_requirement(inputs, state, &msg) {
+        if let Some(repo_id) = refused_edit_repo(&msg) {
+            settle_refused_file_edit(state, repo_id);
+        }
         return Vec::new();
     }
     // History shows the repository's own worktree; a linked worktree's file
@@ -676,7 +740,9 @@ fn refuse_for_repository_requirement(
                         | crate::model::BareModeConversionState::Reopening
                 )
             });
-    let refused = converting || {
+    let refused = if converting {
+        refuse_bare_worktree_action(state, repo_id)
+    } else {
         let annex_routes_pull = matches!(msg, Msg::Pull { .. })
             && state
                 .repos
@@ -1190,6 +1256,7 @@ fn worktree_finish_blocked_repo_id(state: &AppState, msg: &Msg) -> Option<RepoId
         | Msg::ApplyPatch { repo_id, .. }
         | Msg::ApplyFileChange { repo_id, .. }
         | Msg::ApplyWorktreePatch { repo_id, .. }
+        | Msg::DiscardReviewed { repo_id, .. }
         | Msg::Pull { repo_id, .. }
         | Msg::PullBranch { repo_id, .. }
         | Msg::Stash { repo_id, .. }
@@ -1229,6 +1296,9 @@ fn reduce_inner(
                 },
             ),
         );
+        if refused_edit_repo(&msg).is_some() {
+            settle_refused_file_edit(state, repo_id);
+        }
         return Vec::new();
     }
     if msg_requires_available_git(&msg)
@@ -1240,6 +1310,15 @@ fn reduce_inner(
                 | Msg::RebaseContinue { .. }
         )
     {
+        if let Some(repo_id) = refused_edit_repo(&msg) {
+            settle_refused_file_edit(state, repo_id);
+            let reason = state
+                .git_runtime
+                .unavailable_detail()
+                .unwrap_or("Git executable is unavailable.")
+                .to_owned();
+            report_error(inputs, state, Some(repo_id), reason);
+        }
         return Vec::new();
     }
 
@@ -1314,21 +1393,21 @@ fn reduce_inner(
                 repo.file_browser
                     .selection
                     .click(path, &visible, toggle, range, context_menu);
-                repo.file_browser.bump_rev();
+                repo.file_browser.bump_selection_rev();
             }
             vec![]
         }
         Msg::FocusExplorerPath { repo_id, path } => {
             if let Some(repo) = state.repos.iter_mut().find(|r| r.id == repo_id) {
                 repo.file_browser.selection.focused = Some(path);
-                repo.file_browser.bump_rev();
+                repo.file_browser.bump_selection_rev();
             }
             Vec::new()
         }
         Msg::SelectAllExplorerPaths { repo_id, visible } => {
             if let Some(repo) = state.repos.iter_mut().find(|r| r.id == repo_id) {
                 repo.file_browser.selection.select_all(&visible);
-                repo.file_browser.bump_rev();
+                repo.file_browser.bump_selection_rev();
             }
             vec![]
         }
@@ -1772,11 +1851,7 @@ fn reduce_inner(
                         )
                 });
             if !valid {
-                // A refused action still settles: the diff's next-file
-                // advance waits for `ops_rev` to move.
-                if let Some(repo) = state.repos.iter_mut().find(|repo| repo.id == repo_id) {
-                    repo.bump_ops_rev();
-                }
+                settle_refused_file_edit(state, repo_id);
                 util::push_notification(
                     inputs,
                     state,
@@ -2212,6 +2287,12 @@ fn reduce_inner(
                 paths,
                 unstaged_only,
             }]
+        }
+        Msg::DiscardReviewed {
+            repo_id, targets, ..
+        } => {
+            begin_local_action(state, repo_id);
+            vec![Effect::DiscardReviewed { repo_id, targets }]
         }
         Msg::SaveWorktreeFile {
             repo_id,

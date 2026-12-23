@@ -19,6 +19,7 @@ mod bare_conversion;
 mod effects;
 mod executor;
 mod fetch_guard;
+mod file_selection;
 pub mod finish_temporary;
 pub(crate) mod finish_windows;
 mod mutation_gate;
@@ -31,6 +32,7 @@ mod reducer_diagnostics;
 mod repair_gate;
 mod repo_load_trace;
 mod repo_monitor;
+mod repo_tabs;
 mod repository_budget;
 mod repository_preferences;
 mod repository_registry;
@@ -60,7 +62,28 @@ use repository_runtime::RepositoryRuntimes;
 use send_diagnostics::try_send_state_changed_or_log;
 use worker_channel::{StoreInstanceId, StoreWorkerCommand, StoreWorkerSender};
 
+pub use file_selection::{ReviewFile, ReviewFileRequest};
 pub use reducer_diagnostics::StoreReducerDiagnostics;
+pub use repo_tabs::{RepoTabRequest, RepoTabTarget};
+
+/// Only the scheduler knows that an index edit never reached Git. Keep that
+/// fact with the error even if Git recovers before the worker sees the reply.
+#[derive(Debug)]
+struct IndexEditUnavailable;
+
+impl std::fmt::Display for IndexEditUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Git was unavailable before the index edit started")
+    }
+}
+
+impl std::error::Error for IndexEditUnavailable {}
+
+impl IndexEditUnavailable {
+    fn is_cause_of(error: &gitcomet_core::error::Error) -> bool {
+        std::error::Error::source(error).is_some_and(|cause| cause.is::<Self>())
+    }
+}
 
 /// Which filesystem engine and submission queue a store's file operations use.
 #[derive(Clone, Copy)]
@@ -193,9 +216,13 @@ fn is_control_command(command: &StoreWorkerCommand) -> bool {
     match command {
         StoreWorkerCommand::Msg(msg) | StoreWorkerCommand::Traced(msg, _) => is_control_msg(msg),
         StoreWorkerCommand::Shutdown => true,
-        StoreWorkerCommand::SetAutoFetchAllowed(_) | StoreWorkerCommand::FinishChanged => true,
+        StoreWorkerCommand::SetAutoFetchAllowed(_)
+        | StoreWorkerCommand::SelectRepoTab(..)
+        | StoreWorkerCommand::FinishChanged => true,
         StoreWorkerCommand::Repository { .. } => true,
-        StoreWorkerCommand::ActivationRefresh(_) => false,
+        StoreWorkerCommand::ActivationRefresh(_) | StoreWorkerCommand::SelectReviewFile(..) => {
+            false
+        }
         #[cfg(any(test, feature = "test-support"))]
         StoreWorkerCommand::InsertRepoForTest { .. } => true,
         #[cfg(any(test, feature = "test-support"))]
@@ -942,8 +969,23 @@ impl AppStore {
             let mut auto_fetch_inputs = None;
 
             while let Ok(command) = recv_next_worker_command(&command_rx, &mut deferred_commands) {
+                let mut file_request = None;
+                let mut tab_request = None;
                 let (mut msg, stamp) = match command {
                     StoreWorkerCommand::Msg(msg) => (*msg, None),
+                    StoreWorkerCommand::SelectReviewFile(msg, request, stamp) => {
+                        file_request = Some(request);
+                        (*msg, stamp)
+                    }
+                    StoreWorkerCommand::SelectRepoTab(target, request, stamp) => {
+                        let state = thread_state.read().unwrap_or_else(|e| e.into_inner());
+                        let Some(repo_id) = target.resolve(&state) else {
+                            request.resolve(state.repo_tab_revision);
+                            continue;
+                        };
+                        tab_request = Some(request);
+                        (Msg::SetActiveRepo { repo_id }, stamp)
+                    }
                     StoreWorkerCommand::FinishChanged => {
                         let mut state=thread_state.write().unwrap_or_else(|e|e.into_inner());
                         Arc::make_mut(&mut state).finish_window_revision=thread_publication.fetch_add(1,Ordering::Relaxed)+1;
@@ -1187,6 +1229,10 @@ impl AppStore {
                                     unchanged,
                                     &mut effects,
                                 );
+                                if let Some(request) = tab_request {
+                                    app_state.repo_tab_revision = app_state.repo_tab_revision.saturating_add(1);
+                                    request.resolve(app_state.repo_tab_revision);
+                                }
                                 effects
                             },
                         );
@@ -1298,7 +1344,12 @@ impl AppStore {
                         worker_ctx.reduce_and_handle(
                             &mut repos,
                             &id_alloc,
-                            |app_state, repos, id| reduce_prepared(&inputs, repos, id, app_state, msg),
+                            |app_state, repos, id| {
+                                if file_request.is_some_and(|request| !request.acknowledge(app_state)) {
+                                    return Vec::new();
+                                }
+                                reduce_prepared(&inputs, repos, id, app_state, msg)
+                            },
                         );
                     }
                 }

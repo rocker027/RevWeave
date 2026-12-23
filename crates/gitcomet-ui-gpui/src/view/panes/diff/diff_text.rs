@@ -268,7 +268,13 @@ impl DiffRenderer {
         let Some((visible_ix, attempts_left)) = self.diff_search_horizontal_reveal else {
             return;
         };
-        if self.diff_text_hitboxes.is_empty() && self.conflict_text_hitboxes.is_empty() {
+        let markdown = self
+            .markdown_search_surface()
+            .filter(|surface| *surface != MarkdownSearchSurface::Conflict);
+        if markdown.is_none()
+            && self.diff_text_hitboxes.is_empty()
+            && self.conflict_text_hitboxes.is_empty()
+        {
             // Nothing painted at all — the pane has not drawn since the jump.
             // Keep the request without spending an attempt on it, and ask for
             // the frame it is waiting on: neither `set_offset` nor
@@ -278,13 +284,23 @@ impl DiffRenderer {
             return;
         }
 
-        let matcher = self.diff_search_current_matcher();
-        if matcher.is_empty() || matcher.regex_error().is_some() {
+        // A pending jump can outlive the visible search field. The overlay
+        // then has no matcher, but the original query still owns the jump.
+        let matcher = if self.diff_search_active {
+            self.diff_search_query_matcher_shared()
+        } else {
+            Some(Arc::new(self.diff_search_current_matcher()))
+        };
+        let Some(matcher) =
+            matcher.filter(|matcher| !matcher.is_empty() && matcher.regex_error().is_none())
+        else {
             self.diff_search_horizontal_reveal = None;
             return;
-        }
+        };
 
-        let revealed = if self.conflict_text_hitboxes.is_empty() {
+        let revealed = if let Some(surface) = markdown {
+            self.reveal_markdown_search_match_horizontally(visible_ix, surface, &matcher)
+        } else if self.conflict_text_hitboxes.is_empty() {
             // Every region, not the first that matches: the split columns are
             // separate scrollables and a hit can be in both.
             let mut painted = false;
@@ -317,6 +333,78 @@ impl DiffRenderer {
             window.request_animation_frame();
             Some((visible_ix, attempts_left - 1))
         };
+    }
+
+    /// A flowing document pans a code block or table independently of the
+    /// page. Read the hitboxes from the frame after its vertical reveal.
+    fn reveal_markdown_search_match_horizontally(
+        &self,
+        visible_ix: usize,
+        surface: MarkdownSearchSurface,
+        matcher: &super::diff_search::DiffSearchMatcher,
+    ) -> bool {
+        use crate::view::markdown_preview::MarkdownPreviewRowKind;
+        let reveal = |region, scrolls: &rows::MarkdownDocumentBlockScrolls| {
+            let Some(row) = self.markdown_preview_row_at(visible_ix, region) else {
+                return true;
+            };
+            if !matches!(
+                row.kind,
+                MarkdownPreviewRowKind::CodeLine { .. } | MarkdownPreviewRowKind::TableRow { .. }
+            ) {
+                return true;
+            }
+            if self.markdown_interaction.reveal.pending().is_some() {
+                return false;
+            }
+            // The search scans the original row. Its text geometry knows how
+            // to place a byte offset inside a tab-expanded line or table cell.
+            let mut ranges = Vec::new();
+            matcher.find_ranges_into(&row.text, &mut ranges, 1);
+            let Some(range) = ranges.pop() else {
+                return true;
+            };
+            let Some(hitbox) = self.diff_text_hitboxes.get(&(visible_ix, region)) else {
+                return false;
+            };
+            let Some(handle) = scrolls.for_row(visible_ix) else {
+                return false;
+            };
+            let viewport = handle.bounds();
+            if viewport.size.width <= px(0.) {
+                return false;
+            }
+            let Some(hit) = self.diff_text_bounds_in_hitbox(hitbox, range, viewport.origin) else {
+                return true;
+            };
+            let offset = handle.offset();
+            let to_content = |x: Pixels| x - viewport.left() - offset.x;
+            if let Some(x) = super::helpers::reveal_scroll_x(
+                to_content(hit.left()),
+                to_content(hit.right()),
+                viewport.size.width,
+                handle.max_offset().x,
+                offset.x,
+            ) {
+                handle.set_offset(point(x, offset.y));
+            }
+            true
+        };
+        match surface {
+            MarkdownSearchSurface::Worktree => reveal(
+                DiffTextRegion::Inline,
+                &self.worktree_markdown.block_scrolls,
+            ),
+            MarkdownSearchSurface::DiffInline => {
+                reveal(DiffTextRegion::Inline, &self.diff_markdown.block_scrolls[2])
+            }
+            MarkdownSearchSurface::DiffSplit => {
+                let [old, new, _] = &self.diff_markdown.block_scrolls;
+                // An unresolved old side must not delay the new one.
+                reveal(DiffTextRegion::SplitLeft, old) & reveal(DiffTextRegion::SplitRight, new)
+            }
+            MarkdownSearchSurface::Conflict => true,
+        }
     }
 
     /// Find the match inside a row's *painted* text.

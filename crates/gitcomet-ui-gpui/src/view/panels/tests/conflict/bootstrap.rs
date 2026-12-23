@@ -1572,7 +1572,7 @@ fn large_conflict_two_way_views_upgrade_to_prepared_document_syntax(cx: &mut gpu
     std::fs::remove_dir_all(&workdir).expect("cleanup fixture");
 }
 
-#[ignore = "manual stress: 500k-line whole-file conflict bootstrap"]
+#[ignore = "manual stress: 500k-line whole-file conflict bootstrap and editable output"]
 #[gpui::test]
 fn very_large_whole_file_conflict_bootstrap_manual_regression_stays_streamed(
     cx: &mut gpui::TestAppContext,
@@ -1593,7 +1593,7 @@ fn very_large_whole_file_conflict_bootstrap_manual_regression_stays_streamed(
     wait_for_main_pane_condition_with_timeout(
         cx,
         &view,
-        "very large whole-file conflict streamed bootstrap",
+        "very large whole-file conflict with paged input and editable output",
         BACKGROUND_SYNTAX_MAIN_PANE_WAIT_TIMEOUT,
         |pane| {
             pane.conflict_resolver.path.as_ref() == Some(&fixture.file_rel)
@@ -1603,7 +1603,8 @@ fn very_large_whole_file_conflict_bootstrap_manual_regression_stays_streamed(
                 && pane.conflict_resolver.rendering_mode()
                     == crate::view::conflict_resolver::ConflictRenderingMode::StreamedLargeFile
                 && pane.conflict_resolver.split_row_index().is_some()
-                && pane.conflict_resolved_output_projection.is_some()
+                && pane.conflict_resolver.two_way_split_projection().is_some()
+                && !pane.conflict_resolved_output_is_streamed()
         },
         |pane| {
             format!(
@@ -1621,40 +1622,55 @@ fn very_large_whole_file_conflict_bootstrap_manual_regression_stays_streamed(
         },
     );
 
-    cx.update(|_window, app| {
-        view.update(app, |this, _cx| {
-            this.diff_renderer.update(_cx, |pane, _cx| {
-                assert_streamed_whole_file_two_way_state(pane, fixture.line_count);
-                assert!(
-                    pane.conflict_resolved_output_projection.is_some(),
-                    "500k-line whole-file bootstrap should keep resolved output streamed",
-                );
-            });
-        });
+    let renderer = cx.update(|_, app| view.read(app).diff_renderer.clone());
+    cx.update(|_, app| {
+        let pane = renderer.read(app);
+        assert_streamed_whole_file_two_way_state(pane, fixture.line_count);
+        // Input size does not make the output read-only. A single unresolved
+        // block occupies one placeholder row until the user picks a side.
+        let before = pane.conflict_resolver_input.read(app).text();
+        assert_eq!(before.lines().count(), 1);
+        assert_eq!(before.trim_end(), "<Merge Conflict>");
     });
 
-    cx.update(|_window, app| {
-        let pane = view.read(app).diff_renderer.read(app);
-        assert_eq!(
-            pane.conflict_resolver_input.read(app).text(),
-            "",
-            "500k-line whole-file bootstrap should not materialize the resolved output buffer",
-        );
-    });
-
-    cx.update(|_window, app| {
-        view.update(app, |this, cx| {
-            this.diff_renderer.update(cx, |pane, cx| {
-                pane.conflict_resolver_set_view_mode(ConflictResolverViewMode::TwoWayDiff, cx);
-                pane.conflict_resolver_set_view_mode(ConflictResolverViewMode::ThreeWay, cx);
-                assert_eq!(
-                    pane.conflict_resolver.view_mode,
-                    ConflictResolverViewMode::ThreeWay,
-                    "500k-line whole-file conflict should survive switching back to three-way mode",
-                );
-                assert_streamed_whole_file_three_way_state(pane, fixture.line_count);
-            });
+    cx.update(|_, app| {
+        renderer.update(app, |pane, cx| {
+            pane.conflict_resolver_set_view_mode(ConflictResolverViewMode::TwoWayDiff, cx);
+            pane.conflict_resolver_set_view_mode(ConflictResolverViewMode::ThreeWay, cx);
+            assert_eq!(
+                pane.conflict_resolver.view_mode,
+                ConflictResolverViewMode::ThreeWay
+            );
+            assert_streamed_whole_file_three_way_state(pane, fixture.line_count);
+            pane.conflict_resolver_pick_at(
+                0,
+                crate::view::conflict_resolver::ConflictChoice::Ours,
+                cx,
+            );
         });
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let pane = renderer.read(app);
+        assert!(!pane.conflict_resolved_output_is_streamed());
+        let input = pane.conflict_resolver_input.clone();
+        let output = input.read(app).text();
+        assert_eq!(output.lines().count(), fixture.line_count);
+        assert!(output.strip_suffix('\n').unwrap_or(output) == fixture.ours_text.as_ref());
+        let end = output.len();
+        input.update(app, |input, cx| {
+            input.replace_utf8_range(end..end, "edited", cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        let _ = window.draw(app);
+        let pane = renderer.read(app);
+        let edited = pane.conflict_resolver_input.read(app).text();
+        let original = edited
+            .strip_suffix("edited")
+            .expect("the edit must survive a redraw");
+        assert!(original.strip_suffix('\n').unwrap_or(original) == fixture.ours_text.as_ref());
     });
 
     fixture.cleanup();

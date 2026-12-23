@@ -2,6 +2,10 @@ use super::*;
 use crate::kit::click::PointerClickExt as _;
 
 impl PopoverHost {
+    pub(in crate::view) fn is_reviewing_discard_or_removal(&self) -> bool {
+        self.discard_review.is_some() || self.submodule_removal.is_some()
+    }
+
     pub(in crate::view) fn popover_view(
         &mut self,
         kind: PopoverKind,
@@ -28,7 +32,8 @@ impl PopoverHost {
         }
         let menu_layout =
             is_context_menu.then(|| self.context_menu_layout(&kind, window, ui_scale));
-        let center_hook_workflow = matches!(&kind, PopoverKind::HookActivity { .. });
+        let review_open = self.is_reviewing_discard_or_removal();
+        let center_workflow = review_open || matches!(&kind, PopoverKind::HookActivity { .. });
         let mut anchor_corner = popover_anchor_corner(&kind);
 
         let anchor_for_corner = |corner: Anchor| match &anchor_source {
@@ -121,8 +126,10 @@ impl PopoverHost {
                 name,
                 remote,
             } => destructive_confirms::delete_tag_panel(self, repo_id, name, remote, cx),
-            PopoverKind::DiscardAllConfirm { repo_id } => {
-                destructive_confirms::discard_all_panel(self, repo_id, cx)
+            PopoverKind::DiscardAllConfirm { .. }
+            | PopoverKind::DiscardChangesConfirm { .. }
+            | PopoverKind::DiscardFolderChangesConfirm { .. } => {
+                discard_changes_confirm::panel(self, window, cx)
             }
             PopoverKind::CloneRepo => clone_repo::panel(self, cx),
             PopoverKind::ResetPrompt {
@@ -241,7 +248,7 @@ impl PopoverHost {
                         submodule_picker::panel(self, repo_id, true, cx)
                     }
                     SubmodulePopoverKind::RemoveConfirm { path } => {
-                        submodule_remove_confirm::panel(self, repo_id, path, cx)
+                        submodule_remove_confirm::panel(self, &path, window, cx)
                     }
                 },
             },
@@ -282,21 +289,11 @@ impl PopoverHost {
             PopoverKind::ForceRemoveWorktreeConfirm(prompt) => {
                 force_remove_worktree_confirm::panel(self, prompt, cx)
             }
-            PopoverKind::DiscardChangesConfirm {
-                repo_id,
-                area,
-                path,
-            } => discard_changes_confirm::panel(self, repo_id, area, path.clone(), cx),
             PopoverKind::DiscardLinesConfirm {
                 repo_id,
                 scope,
                 patch,
             } => discard_lines_confirm::panel(self, repo_id, scope, patch.clone(), cx),
-            PopoverKind::DiscardFolderChangesConfirm {
-                repo_id,
-                section,
-                folder,
-            } => discard_folder_changes_confirm::panel(self, repo_id, section, folder, cx),
             PopoverKind::AddToGitignorePrompt {
                 repo_id,
                 area,
@@ -892,6 +889,9 @@ impl PopoverHost {
             div()
                 .track_focus(&self.prompt_tab_group_focus_handle)
                 .tab_group()
+                .when(review_open, |group| {
+                    group.on_key_down(cx.listener(review_dialog::navigate))
+                })
                 .child(panel)
                 .child(
                     div()
@@ -933,7 +933,7 @@ impl PopoverHost {
             .p_1()
             .child(panel);
 
-        if prompt_tab_navigation_enabled || center_hook_workflow {
+        if prompt_tab_navigation_enabled || center_workflow {
             popover_container = popover_container
                 .key_context("PopoverPrompt")
                 .on_action(cx.listener(Self::dismiss_prompt))
@@ -955,10 +955,10 @@ impl PopoverHost {
                 .w_full()
                 .flex()
                 .justify_center()
-                .when(center_hook_workflow, |placement| {
+                .when(center_workflow, |placement| {
                     placement.top_0().h_full().items_center()
                 })
-                .when(!center_hook_workflow, |placement| placement.top(top_offset))
+                .when(!center_workflow, |placement| placement.top(top_offset))
                 .child(div().child(popover_container));
             div()
                 .absolute()

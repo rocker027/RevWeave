@@ -559,6 +559,10 @@ fn parking_keeps_the_inline_selection_for_the_resumed_summary() {
             Effect::LoadSubmoduleSummary { target, .. } if *target == parent_target)),
         "status is not loaded yet, so the kept submodule list classifies the selection"
     );
+    let diff = &state.repos[0].diff_state;
+    assert!(diff.submodule_summary.is_loading());
+    assert!(matches!(diff.diff, Loadable::NotLoaded));
+    assert!(!diff.diff_reload_in_flight);
     let effects = reduce(
         &mut repos,
         &id_alloc,

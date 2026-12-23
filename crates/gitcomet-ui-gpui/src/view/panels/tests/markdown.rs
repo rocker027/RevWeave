@@ -327,7 +327,7 @@ fn open_rendered_markdown_diff(
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
             this.diff_renderer.update(cx, |pane, cx| {
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview = gitcomet_state::model::Loadable::Ready(Arc::new(
@@ -458,10 +458,15 @@ fn open_conflict_markdown_preview(
 
 mod diagrams;
 mod images;
+mod layout_identity;
 mod links;
+mod long_code;
+mod long_list;
+mod long_table;
 mod rendering;
 mod selection_search;
 mod task_editing;
+mod wide_search;
 
 #[gpui::test]
 fn file_history_controls_live_in_the_bottom_bar(cx: &mut gpui::TestAppContext) {

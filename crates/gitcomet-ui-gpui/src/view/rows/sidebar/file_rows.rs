@@ -4,6 +4,7 @@
 
 use super::*;
 use gitcomet_core::domain::{ApplyChangeSource, CommitFileChange};
+use gitcomet_state::store::ReviewFile;
 use std::path::Path;
 
 /// Which changed-file list a row belongs to: its element and selector ids,
@@ -370,17 +371,14 @@ impl DetailsPaneView {
                                 (*path_for_click).clone(),
                             )
                             .with_old_path(old_path_for_click.clone());
-                            let selected = this.active_repo().is_some_and(|repo| {
-                                repo.id == repo_id
-                                    && repo.diff_state.diff_target.as_ref() == Some(&target)
-                            });
+                            let selected = this.review_file_selected(repo_id, &target);
 
                             if selected {
                                 this.file_list_selection.remove(&(repo_id, list));
-                                this.store.dispatch(Msg::ClearDiffSelection { repo_id });
+                                this.select_review_file(repo_id, ReviewFile::Clear);
                             } else {
                                 this.focus_diff_panel(window, cx);
-                                this.store.dispatch(Msg::SelectDiff { repo_id, target });
+                                this.select_review_file(repo_id, ReviewFile::Diff(target));
                             }
                             cx.notify();
                         }),
@@ -755,20 +753,16 @@ impl DetailsPaneView {
                                 cx.notify();
                                 return;
                             }
-                            let selected = this.active_repo().is_some_and(|repo| {
-                                repo.id == repo_id
-                                    && repo.diff_state.diff_target.as_ref()
-                                        == Some(&*target_for_click)
-                            });
+                            let selected = this.review_file_selected(repo_id, &target_for_click);
                             if selected {
                                 this.file_list_selection.remove(&(repo_id, list));
-                                this.store.dispatch(Msg::ClearDiffSelection { repo_id });
+                                this.select_review_file(repo_id, ReviewFile::Clear);
                             } else {
                                 this.focus_diff_panel(window, cx);
-                                this.store.dispatch(Msg::SelectDiff {
+                                this.select_review_file(
                                     repo_id,
-                                    target: (*target_for_click).clone(),
-                                });
+                                    ReviewFile::Diff((*target_for_click).clone()),
+                                );
                             }
                             cx.notify();
                         }),

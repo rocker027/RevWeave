@@ -2,12 +2,16 @@ use super::*;
 use crate::view::rows::FileListId;
 use gitcomet_state::model::{Loadable, RepoId};
 
+mod discard_review;
+
 fn leaked(selector: String) -> &'static str {
     Box::leak(selector.into_boxed_str())
 }
 
 fn repo_with_unstaged(repo_id: RepoId, paths: &[&str]) -> gitcomet_state::model::RepoState {
     let mut repo = opening_repo_state(repo_id, Path::new("/tmp/repo-folder-menus"));
+    repo.open = Loadable::Ready(());
+    repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
     repo.worktree_status = Loadable::Ready(Arc::new(
         paths
             .iter()
@@ -19,6 +23,7 @@ fn repo_with_unstaged(repo_id: RepoId, paths: &[&str]) -> gitcomet_state::model:
             .collect(),
     ));
     repo.worktree_status_rev = 1;
+    repo.submodules = Loadable::Ready(Arc::new(Vec::new()));
     repo
 }
 
@@ -31,6 +36,7 @@ fn status_tree_view<'a>(
     &'a mut gpui::VisualTestContext,
 ) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    store.disable_repo_monitors_for_test();
     let (view, cx) = cx.add_window_view(|window, cx| {
         super::super::GitCometView::new(store, events, None, window, cx)
     });

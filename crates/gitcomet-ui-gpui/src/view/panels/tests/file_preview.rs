@@ -3399,7 +3399,7 @@ fn select_untracked_preview_file(
 ) {
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, workdir);
+            let mut repo = refreshing_repo_state(this, repo_id, workdir);
             set_test_file_status(
                 &mut repo,
                 file_rel.to_path_buf(),

@@ -377,6 +377,8 @@ impl DiffRenderer {
             diff_stage_advance: None,
             next_file_advance: None,
             stage_file_transfer: None,
+            stage_submission: None,
+            file_navigation: Default::default(),
             diff_text_selecting: false,
             diff_text_selection_owner: Default::default(),
             diff_text_anchor: None,

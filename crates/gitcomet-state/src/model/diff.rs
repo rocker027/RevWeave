@@ -638,6 +638,7 @@ impl RepoState {
     }
 
     pub(crate) fn set_diff_target(&mut self, target: Option<DiffTarget>) {
+        self.selected_diff_during_action = false;
         if self.diff_state.diff_target != target {
             self.diff_state.diff_target_rev = self.diff_state.diff_target_rev.wrapping_add(1);
             // Another target's side until its own plan is applied.

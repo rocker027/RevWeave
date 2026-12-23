@@ -498,4 +498,23 @@ fn clone_repo_remote_search_populates_ssh_and_https_urls(cx: &mut gpui::TestAppC
             .to_string()
     });
     assert_eq!(https_selected, "https://github.com/rocker027/RevWeave.git");
+
+    // The result row has focus. Activating it again must only populate the
+    // URL, without forwarding Enter to the dialog's submit action.
+    cx.update(|window, app| {
+        let url = view
+            .read(app)
+            .popover_host
+            .read(app)
+            .clone_repo_url_input
+            .clone();
+        url.update(app, |input, cx| input.set_text("", cx));
+        let _ = window.draw(app);
+    });
+    simulate_key_press(cx, "enter");
+    cx.update(|_, app| {
+        let host = view.read(app).popover_host.read(app);
+        assert!(matches!(host.popover, Some(PopoverKind::CloneRepo)));
+        assert_eq!(host.clone_repo_url_input.read(app).text(), https_selected);
+    });
 }

@@ -383,7 +383,7 @@ impl PopoverHost {
                     .staged_status_entries()
                     .is_some_and(|entries| !entries.is_empty())
                     || merge_in_progress(repo)
-                    || stage_all_commit_paths(repo, false).is_ok())
+                    || stage_all_commit_entries(repo, false).is_ok())
         }) && self
             .commit_prompt_message_input
             .read_with(cx, |input, _| !input.text().trim().is_empty())

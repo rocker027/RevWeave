@@ -15,10 +15,14 @@ pub(super) fn extension_pages(cx: &App) -> ExtensionPages {
 }
 
 pub(super) fn page_matches_query(page: &SettingsPageDescriptor, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty()
-        || page.title.to_lowercase().contains(&query)
-        || page.keywords.to_lowercase().contains(&query)
+    if query.is_empty() {
+        return true;
+    }
+    let title = page.title.to_lowercase();
+    let keywords = page.keywords.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|term| title.contains(term) || keywords.contains(term))
 }
 
 impl SettingsWindowView {
@@ -69,34 +73,28 @@ impl SettingsWindowView {
         )
     }
 
-    pub(super) fn extension_nav_items(
+    pub(super) fn extension_nav_item(
         &self,
-        query: &str,
+        index: usize,
         theme: AppTheme,
         cx: &mut gpui::Context<Self>,
-    ) -> Vec<Stateful<gpui::Div>> {
+    ) -> Stateful<gpui::Div> {
+        let (id, page) = &self.extension_pages[index];
         let selected = self.extension_page.as_ref().map(|(index, _)| *index);
-        self.extension_pages
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, page))| page_matches_query(page, query))
-            .map(|(index, (id, page))| {
-                components::settings_nav_item(
-                    format!("settings_window_nav_extension_{id}"),
-                    page.icon.clone(),
-                    page.title.clone(),
-                    selected == Some(index),
-                    theme,
-                    self.row_scale(theme),
-                )
-                .on_activate(
-                    false,
-                    controls::ControlActivation::Action,
-                    cx.listener(move |this, _e: &ClickEvent, window, cx| {
-                        this.select_extension_page(index, window, cx);
-                    }),
-                )
-            })
-            .collect()
+        components::settings_nav_item(
+            format!("settings_window_nav_extension_{id}"),
+            page.icon.clone(),
+            page.title.clone(),
+            selected == Some(index),
+            theme,
+            self.row_scale(theme),
+        )
+        .on_activate(
+            false,
+            controls::ControlActivation::Action,
+            cx.listener(move |this, _e: &ClickEvent, window, cx| {
+                this.select_extension_page(index, window, cx);
+            }),
+        )
     }
 }

@@ -1849,7 +1849,7 @@ fn a_link_on_the_old_side_of_a_commit_diff_opens_the_parent_version(cx: &mut gpu
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
             this.diff_renderer.update(cx, |pane, cx| {
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview = gitcomet_state::model::Loadable::Ready(Arc::new(
@@ -2111,7 +2111,7 @@ fn a_link_on_the_old_copy_of_a_modified_paragraph_opens_the_parent_version(
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
             this.diff_renderer.update(cx, |pane, cx| {
-                pane.diff_markdown.cache_repo_id = Some(repo_id.into());
+                pane.diff_markdown.cache_repo_id = pane.diff_source_id();
                 pane.diff_markdown.cache_rev = 1;
                 pane.diff_markdown.cache_target = Some(target.clone());
                 pane.diff_markdown.preview = gitcomet_state::model::Loadable::Ready(Arc::new(

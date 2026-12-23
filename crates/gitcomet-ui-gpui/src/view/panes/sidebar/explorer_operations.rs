@@ -210,7 +210,11 @@ impl SidebarPaneView {
         self.store.dispatch(Msg::SelectExplorerPath {
             repo_id,
             path,
-            visible: self.explorer_visible_paths(cx),
+            visible: if modifiers.shift {
+                self.explorer_visible_paths(cx)
+            } else {
+                Vec::new()
+            },
             toggle: modifiers.control || modifiers.platform,
             range: modifiers.shift,
             context_menu: menu,
@@ -460,35 +464,22 @@ impl SidebarPaneView {
         let primary = modifiers.secondary();
         let path = self.explorer_focused_path().map(Path::to_path_buf);
         if matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end") {
-            let visible = self.explorer_visible_paths(cx);
+            let nav = self.file_navigation(cx);
+            let entries = self.file_entries();
+            let key = event.keystroke.key.as_str();
             let current = path
-                .as_ref()
-                .and_then(|p| visible.iter().position(|v| v == p));
-            let index = match event.keystroke.key.as_str() {
-                "up" => current.unwrap_or(0).saturating_sub(1),
-                "home" => 0,
-                "end" => visible.len().saturating_sub(1),
-                _ => current.map_or(0, |index| (index + 1).min(visible.len().saturating_sub(1))),
-            };
-            if let Some(path) = visible.get(index) {
+                .as_deref()
+                .filter(|_| matches!(key, "up" | "down"))
+                .and_then(|p| nav.focused_row(entries, p, true));
+            if let Some(row) = nav.tree_destination(key, current)
+                && let Some(path) = nav.rows[row].path(entries)
+            {
+                nav.cursor.set(Some(row));
                 if primary && !modifiers.shift {
-                    self.explorer_focus_path(path.clone(), window, cx);
+                    self.explorer_focus_path(path.to_path_buf(), window, cx);
                 } else {
-                    self.explorer_select(path.clone(), modifiers, false, window, cx);
+                    self.explorer_select(path.to_path_buf(), modifiers, false, window, cx);
                 }
-                let row = self
-                    .active_repo()
-                    .and_then(|r| match &r.file_browser.entries {
-                        Loadable::Ready(entries) => {
-                            self.file_browser_visible_rows(cx).iter().position(|row| {
-                                row.entry_index()
-                                    .and_then(|i| entries.get(i))
-                                    .is_some_and(|entry| entry.path.as_path() == path)
-                            })
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(index);
                 self.file_browser_scroll
                     .scroll_to_item(row, gpui::ScrollStrategy::Center);
             }
@@ -535,7 +526,14 @@ impl SidebarPaneView {
                 }
                 "enter" | "right" | "left" => {
                     if let (Some(repo), Some(path)) = (self.active_repo(), path.clone()) {
-                        let directory = matches!(&repo.file_browser.entries, Loadable::Ready(entries) if entries.iter().any(|e| e.path.as_path() == path && e.kind == FileEntryKind::Directory));
+                        let nav = self.file_navigation(cx);
+                        let entries = self.file_entries();
+                        let row = nav.focused_row(entries, &path, true);
+                        let directory = row
+                            .and_then(|ix| nav.rows[ix].entry_index())
+                            .and_then(|ix| entries.get(ix))
+                            .or_else(|| entries.iter().find(|entry| entry.path.as_path() == path))
+                            .is_some_and(|entry| entry.kind == FileEntryKind::Directory);
                         let expanded = repo.file_browser.expanded_dirs.contains(&path);
                         let key = event.keystroke.key.as_str();
                         if directory
@@ -557,14 +555,16 @@ impl SidebarPaneView {
                                 );
                             }
                         } else if key == "right" && directory && expanded {
-                            let visible = self.explorer_visible_paths(cx);
-                            if let Some(index) = visible.iter().position(|p| p == &path)
-                                && let Some(child) = visible
-                                    .get(index + 1)
+                            if let Some(ix) = row
+                                && let Some(child) = nav
+                                    .rows
+                                    .get(ix + 1)
+                                    .and_then(|next| next.path(entries))
                                     .filter(|child| child.starts_with(&path))
                             {
+                                nav.cursor.set(Some(ix + 1));
                                 self.explorer_select(
-                                    child.clone(),
+                                    child.to_path_buf(),
                                     gpui::Modifiers::default(),
                                     false,
                                     window,

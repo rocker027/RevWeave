@@ -638,7 +638,7 @@ impl GitCometView {
                 if let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                     &self.state,
                     repo_id,
-                    paths.clone(),
+                    &paths,
                     false,
                 ) {
                     if let Some(window) = window {
@@ -841,15 +841,7 @@ impl GitCometView {
                             repo_id,
                             purpose: RefPickerPurpose::DeleteRemoteBranch,
                         },
-                        _ => {
-                            // The dialog leaves submodules out, so it needs their list.
-                            if self.active_repo().is_some_and(|repo| {
-                                matches!(repo.submodules, Loadable::NotLoaded | Loadable::Error(_))
-                            }) {
-                                self.store.dispatch(Msg::LoadSubmodules { repo_id });
-                            }
-                            PopoverKind::DiscardAllConfirm { repo_id }
-                        }
+                        _ => PopoverKind::DiscardAllConfirm { repo_id },
                     };
                     self.open_popover_centered(kind, window, cx);
                 }

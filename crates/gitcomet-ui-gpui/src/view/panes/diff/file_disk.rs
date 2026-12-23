@@ -452,6 +452,9 @@ impl DiffRenderer {
     ) {
         let offset = self.worktree_preview_scroll.0.borrow().base_handle.offset();
         self.worktree_preview_restore_scroll_offset = Some(offset);
+        // A queued read can still land before the next render starts its
+        // replacement. It must not cancel this reload by publishing Ready.
+        self.worktree_preview_content_rev = self.worktree_preview_content_rev.wrapping_add(1);
         self.worktree_preview = Loadable::NotLoaded;
         cx.notify();
     }

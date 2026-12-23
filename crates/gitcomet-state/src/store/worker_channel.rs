@@ -26,7 +26,7 @@ impl StoreInstanceId {
 impl StoreWorkerCommand {
     pub(super) fn msg(&self) -> Option<&Msg> {
         match self {
-            Self::Msg(msg) | Self::Traced(msg, _) => Some(msg),
+            Self::Msg(msg) | Self::Traced(msg, _) | Self::SelectReviewFile(msg, ..) => Some(msg),
             _ => None,
         }
     }
@@ -34,6 +34,16 @@ impl StoreWorkerCommand {
 
 pub(super) enum StoreWorkerCommand {
     Msg(Box<Msg>),
+    SelectReviewFile(
+        Box<Msg>,
+        super::file_selection::FileRequestId,
+        Option<op_trace::Stamp>,
+    ),
+    SelectRepoTab(
+        super::RepoTabTarget,
+        super::RepoTabRequest,
+        Option<op_trace::Stamp>,
+    ),
     SetAutoFetchAllowed(bool),
     FinishChanged,
     /// A message sent while operation tracing is on, carrying the sender's
@@ -103,6 +113,62 @@ impl StoreWorkerSender {
             &repo.spec().workdir,
             &super::auto_fetch::repository_key(repo),
         );
+    }
+
+    pub(super) fn select_review_file(
+        &self,
+        msg: Msg,
+        id: super::file_selection::FileRequestId,
+    ) -> bool {
+        match &self.inner {
+            StoreWorkerSenderInner::Command(tx) => {
+                let stamp = op_trace::Stamp::capture();
+                if let Some(stamp) = &stamp {
+                    op_trace::record(
+                        op_trace::Stage::Dispatch,
+                        stamp.op,
+                        repo_load_trace::stage_label(&msg),
+                        0,
+                        0,
+                    );
+                }
+                send_diagnostics::send_or_log(
+                    tx,
+                    StoreWorkerCommand::SelectReviewFile(Box::new(msg), id, stamp),
+                    SendFailureKind::StoreDispatch,
+                    "AppStore::select_review_file",
+                )
+            }
+            #[cfg(test)]
+            StoreWorkerSenderInner::MsgForTest(_) => {
+                unreachable!("file selection requires a store worker")
+            }
+        }
+    }
+
+    pub(super) fn select_repo_tab(
+        &self,
+        target: super::RepoTabTarget,
+        request: super::RepoTabRequest,
+    ) -> bool {
+        match &self.inner {
+            StoreWorkerSenderInner::Command(tx) => {
+                let stamp = op_trace::Stamp::capture();
+                if let Some(stamp) = &stamp {
+                    op_trace::record(op_trace::Stage::Dispatch, stamp.op, "SetActiveRepo", 0, 0);
+                }
+                send_diagnostics::send_or_log(
+                    tx,
+                    StoreWorkerCommand::SelectRepoTab(target, request, stamp),
+                    SendFailureKind::StoreDispatch,
+                    "AppStore::select_repo_tab",
+                )
+            }
+            #[cfg(test)]
+            StoreWorkerSenderInner::MsgForTest(_) => {
+                unreachable!("tab selection requires a store worker")
+            }
+        }
     }
 
     pub(super) fn set_auto_fetch_allowed(&self, allowed: bool) {

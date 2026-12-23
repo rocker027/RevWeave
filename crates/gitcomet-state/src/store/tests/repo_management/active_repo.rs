@@ -1139,6 +1139,15 @@ fn set_active_repo_refreshes_repo_state_and_selected_diff() {
         has_selected_diff_reload,
         "expected combined selected-diff reload on activation"
     );
+    let diff = &state
+        .repos
+        .iter()
+        .find(|repo| repo.id == repo1)
+        .unwrap()
+        .diff_state;
+    assert!(diff.diff.is_loading());
+    assert!(diff.diff_file.is_loading());
+    assert!(diff.text_attributes.is_loading());
     assert!(
         matches!(
             state
@@ -2447,6 +2456,96 @@ fn switching_to_a_changed_or_incomplete_tab_still_refreshes() {
         switch_reloads(&effects).contains(&"status"),
         "an incomplete tab refreshes: {effects:?}"
     );
+}
+
+#[test]
+fn switching_back_to_a_conflict_resumes_cancelled_attributes_without_loading_a_patch() {
+    use gitcomet_core::domain::DiffArea;
+    let mut repos: RepositoryRuntimes = Default::default();
+    let id_alloc = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let first = open_repo_ready(&mut repos, &id_alloc, &mut state, "/tmp/conflicted");
+    let other = open_repo_ready(&mut repos, &id_alloc, &mut state, "/tmp/other");
+    switch_to(&repos, &mut state, first, false);
+    mark_switch_state_complete(&mut state, first);
+    let path = PathBuf::from("conflict.rs");
+    let repo = state.repos.iter_mut().find(|r| r.id == first).unwrap();
+    repo.set_diff_target(Some(DiffTarget::working_tree(
+        path.clone(),
+        DiffArea::Unstaged,
+    )));
+    repo.set_conflict_file_path(Some(path));
+    repo.diff_state.text_attributes = Loadable::Loading;
+
+    switch_to(&repos, &mut state, other, false);
+    let effects = switch_to(&repos, &mut state, first, true);
+    let repo = state.repos.iter().find(|r| r.id == first).unwrap();
+    assert!(repo.conflict_state.conflict_file.is_loading());
+    assert!(repo.diff_state.text_attributes.is_loading());
+    assert!(!repo.diff_state.diff.is_loading());
+    assert!(!repo.diff_state.diff_reload_in_flight);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::LoadSelectedDiff {
+            repo_id,
+            load_patch_diff: false,
+            load_file_text: false,
+            preview_text_side: None,
+            load_file_image: false,
+            load_submodule_summary: false,
+        } if *repo_id == first
+    )));
+}
+
+#[test]
+fn switching_away_during_a_selected_read_cannot_make_an_incomplete_tab_look_ready() {
+    use gitcomet_core::domain::{Diff, DiffArea};
+    for pending in ["file", "attributes", "neither"] {
+        let mut repos: RepositoryRuntimes = Default::default();
+        let id_alloc = AtomicU64::new(1);
+        let mut state = AppState::test_default();
+        let first = open_repo_ready(&mut repos, &id_alloc, &mut state, "/tmp/repo1");
+        let other = open_repo_ready(&mut repos, &id_alloc, &mut state, "/tmp/repo2");
+        switch_to(&repos, &mut state, first, false);
+        mark_switch_state_complete(&mut state, first);
+        let repo = state.repos.iter_mut().find(|r| r.id == first).unwrap();
+        let target = DiffTarget::working_tree("readme.txt".into(), DiffArea::Unstaged);
+        repo.set_diff_target(Some(target.clone()));
+        let patch = Arc::new(Diff {
+            target,
+            lines: vec![],
+        });
+        repo.diff_state.diff = Loadable::Ready(patch.clone());
+        repo.diff_state.diff_file = if pending == "file" {
+            Loadable::Loading
+        } else {
+            Loadable::Ready(None)
+        };
+        repo.diff_state.text_attributes = if pending == "attributes" {
+            Loadable::Loading
+        } else {
+            Loadable::Ready(Arc::new(Default::default()))
+        };
+        switch_to(&repos, &mut state, other, false);
+        let effects = switch_to(&repos, &mut state, first, true);
+        let diff = &state
+            .repos
+            .iter()
+            .find(|r| r.id == first)
+            .unwrap()
+            .diff_state;
+        assert!(Arc::ptr_eq(diff.diff.ready().unwrap(), &patch));
+        let requests = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadSelectedDiff { .. }))
+            .count();
+        assert_eq!(requests, usize::from(pending != "neither"), "{pending}");
+        assert_eq!(diff.diff_file.is_loading(), pending == "file");
+        assert_eq!(diff.text_attributes.is_loading(), pending == "attributes");
+        if pending == "neither" {
+            assert!(switch_reloads(&effects).is_empty());
+        }
+    }
 }
 
 #[test]

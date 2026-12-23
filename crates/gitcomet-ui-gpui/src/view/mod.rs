@@ -287,6 +287,7 @@ mod external_drag;
 mod fetch_ref;
 mod file_diff_display;
 mod file_list_controller;
+mod file_navigation;
 mod file_operations;
 mod fingerprint;
 mod git_version_notice;

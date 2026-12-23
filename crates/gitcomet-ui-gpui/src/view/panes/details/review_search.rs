@@ -1,20 +1,87 @@
 use super::*;
-use crate::view::rows::{FileListId, FileListRow, RowIx};
+use crate::view::rows::{FileListId, FileListPlan, FileListRow};
 use std::hash::{Hash, Hasher};
 
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug)]
+enum SearchRows {
+    Flat(usize),
+    // Only visible files; folders, section headers and their hidden children
+    // are not search stops.
+    Shown(Arc<[usize]>),
+}
+
+impl SearchRows {
+    fn from_plan(plan: &FileListPlan) -> Self {
+        match plan {
+            FileListPlan::Flat { len } => Self::Flat(*len),
+            FileListPlan::Tree { rows, .. } | FileListPlan::Grouped { rows, .. } => Self::Shown(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(index, row)| {
+                        matches!(row, FileListRow::File { .. }).then_some(index)
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Flat(len) => *len,
+            Self::Shown(rows) => rows.len(),
+        }
+    }
+
+    fn position(&self, row: usize) -> Option<usize> {
+        match self {
+            Self::Flat(len) => (row < *len).then_some(row),
+            Self::Shown(rows) => rows.binary_search(&row).ok(),
+        }
+    }
+
+    fn row(&self, index: usize) -> usize {
+        match self {
+            Self::Flat(_) => index,
+            Self::Shown(rows) => rows[index],
+        }
+    }
+}
+
+/// One filter is active at a time. A changed projection, layout or collapse
+/// creates a new immutable plan. Never keep the old tree alive for a lookup.
+pub(super) struct SearchIndex {
+    plan: std::sync::Weak<FileListPlan>,
+    files: SearchRows,
+}
+
 impl DetailsPaneView {
+    // A change in review progress can add or remove files before sorting.
+    // Plain search edits only filter the resulting order.
+    pub(super) fn review_subset_key(&self, repo: RepoId, key: u64) -> u64 {
+        let controller = self.file_controller(repo, FileListId::RangeFiles);
+        let mut hash = rustc_hash::FxHasher::default();
+        key.hash(&mut hash);
+        controller.borrow().review.filter.hash(&mut hash);
+        self.review_fingerprint(repo).hash(&mut hash);
+        hash.finish()
+    }
+
     pub(super) fn review_projection_key(&self, repo: RepoId, list: FileListId, key: u64) -> u64 {
+        let key = if list == FileListId::RangeFiles {
+            self.review_subset_key(repo, key)
+        } else {
+            key
+        };
         let controller = self.file_controller(repo, list);
         let controller = controller.borrow();
-        if controller.query.is_empty() && list != FileListId::RangeFiles {
+        if controller.query.is_empty() {
             return key;
         }
         let mut hash = rustc_hash::FxHasher::default();
         key.hash(&mut hash);
-        if list == FileListId::RangeFiles {
-            controller.review.filter.hash(&mut hash);
-            self.review_fingerprint(repo).hash(&mut hash);
-        }
         controller.query.hash(&mut hash);
         controller.search_options.hash(&mut hash);
         hash.finish()
@@ -59,6 +126,7 @@ impl DetailsPaneView {
 
     pub(super) fn reset_review_search(&mut self, cx: &mut gpui::Context<Self>) {
         self.review_search_bar.dismiss_menu();
+        self.review_search_index.get_mut().take();
         if let Some((repo, list)) = self.review_search_list.take() {
             self.file_controller(repo, list).borrow_mut().query = SharedString::default();
             self.review_search_input
@@ -112,14 +180,23 @@ impl DetailsPaneView {
         false
     }
 
-    /// The shown file rows of `list`, in display order.
-    fn review_file_rows(&self, list: FileListId) -> Vec<usize> {
-        let Some(data) = self.review_list(list) else {
-            return Vec::new();
-        };
-        (0..data.plan.row_len())
-            .filter(|&row| matches!(data.plan.row_at(RowIx(row)), Some(FileListRow::File { .. })))
-            .collect()
+    fn review_file_rows(&self, plan: &Arc<FileListPlan>) -> SearchRows {
+        if let FileListPlan::Flat { len } = **plan {
+            return SearchRows::Flat(len);
+        }
+        let mut stored = self.review_search_index.borrow_mut();
+        let weak = Arc::downgrade(plan);
+        if let Some(index) = stored.as_ref()
+            && index.plan.ptr_eq(&weak)
+        {
+            return index.files.clone();
+        }
+        let files = SearchRows::from_plan(plan);
+        *stored = Some(SearchIndex {
+            plan: weak,
+            files: files.clone(),
+        });
+        files
     }
 
     /// ↑/↓ (and Enter) in the bar: select the previous or next file the
@@ -134,20 +211,20 @@ impl DetailsPaneView {
         let Some(data) = self.review_list(list) else {
             return;
         };
-        let files = self.review_file_rows(list);
-        if files.is_empty() {
+        let files = self.review_file_rows(&data.plan);
+        if files.len() == 0 {
             return;
         }
         let current = self
             .review_current_row(list, &data)
-            .and_then(|row| files.iter().position(|&file| file == row));
+            .and_then(|row| files.position(row));
         let next = match (current, forward) {
             (None, true) => 0,
             (None, false) => files.len() - 1,
             (Some(ix), true) => (ix + 1) % files.len(),
             (Some(ix), false) => (ix + files.len() - 1) % files.len(),
         };
-        self.select_review_row(list, &data, files[next], cx);
+        self.select_review_row(list, &data, files.row(next), cx);
         let focus = self.review_search_input.read(cx).focus_handle();
         window.focus(&focus, cx);
         cx.notify();
@@ -192,14 +269,16 @@ impl DetailsPaneView {
         if empty {
             return QuickSearchStatus::Empty;
         }
-        let files = self.review_file_rows(list);
-        if files.is_empty() {
+        let Some(data) = self.review_list(list) else {
+            return QuickSearchStatus::NoMatches;
+        };
+        let files = self.review_file_rows(&data.plan);
+        if files.len() == 0 {
             return QuickSearchStatus::NoMatches;
         }
-        let current = self.review_list(list).and_then(|data| {
-            self.review_current_row(list, &data)
-                .and_then(|row| files.iter().position(|&file| file == row))
-        });
+        let current = self
+            .review_current_row(list, &data)
+            .and_then(|row| files.position(row));
         QuickSearchStatus::Position {
             current,
             total: files.len(),

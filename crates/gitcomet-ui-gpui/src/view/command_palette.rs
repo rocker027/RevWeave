@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::commands::Command;
+use super::panels::popover::picker_nav::{PickerNavKeys, PickerNavOutcome, handle_picker_nav};
 use super::tooltip::GitCometTooltipExt;
 use super::{GitCometView, components, restrict_scroll_to_vertical_axis};
 use crate::kit::components::Shortcut;
@@ -1335,8 +1336,81 @@ enum PaletteRow {
     Command(usize),
 }
 
+/// Headers take the same space as commands. Move at most one screenful in
+/// visual rows, but always cross a header when only one row fits.
+fn command_page_step(rows: &[usize], selected: usize, page: usize, up: bool) -> usize {
+    let Some(&row) = rows.get(selected) else {
+        return 1;
+    };
+    let distance = if up {
+        let first = rows.partition_point(|&r| r < row.saturating_sub(page));
+        selected - first
+    } else {
+        let end = rows.partition_point(|&r| r <= row.saturating_add(page));
+        end - selected - 1
+    };
+    distance.max(1)
+}
+
 fn search_placeholder(language: Language) -> &'static str {
     language.text("Search commands…", "搜尋命令…")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct PaletteLayout {
+    width: gpui::Pixels,
+    top: gpui::Pixels,
+    input: gpui::Pixels,
+    list: gpui::Pixels,
+    footer: gpui::Pixels,
+    page_rows: usize,
+    compact: bool,
+}
+
+impl PaletteLayout {
+    fn new(viewport: gpui::Size<gpui::Pixels>, scale: ui_scale::UiScale, rows: usize) -> Self {
+        let margin = scale
+            .px(12.)
+            .min(viewport.height * 0.045)
+            .min(viewport.width * 0.05);
+        let width = scale
+            .px(620.)
+            .min((viewport.width - margin * 2.).max(px(1.)));
+        let compact = width < scale.ui_text(390.).max(scale.px(390.));
+        let row = scale.row_height(36., 36.);
+        let input = scale.row_height(48., 48.).min(viewport.height * 0.25);
+        // Keep the list still as the selection moves between available and
+        // unavailable commands. Reserve wrapping space in text units.
+        let lines = if width < scale.ui_text(310.) {
+            3.
+        } else if width < scale.ui_text(500.) {
+            2.
+        } else {
+            1.
+        };
+        let max_footer = (viewport.height - margin * 2. - input - row - px(2.)).max(px(0.));
+        let footer = (scale.ui_text(15.) * lines + scale.px(8.))
+            .max(scale.px(36.))
+            .min(max_footer);
+        let available = (viewport.height - input - footer - margin - px(2.)).max(px(0.));
+        let top = scale
+            .px(56.)
+            .min(viewport.height * 0.12)
+            .min((available - row * 2.).max(margin));
+        let room = (available - top).max(px(0.));
+        let page_rows = ((room / row).floor() as usize).clamp(1, 10);
+        let visible = if rows == 0 { 2 } else { rows };
+        let list = (row * visible.min(page_rows) as f32).min(room);
+        Self {
+            width,
+            top,
+            input,
+            list,
+            footer,
+            page_rows,
+            compact,
+        }
+    }
 }
 
 pub(crate) struct CommandPaletteView {
@@ -1355,6 +1429,7 @@ pub(crate) struct CommandPaletteView {
     command_row_indices: Vec<usize>,
     selected_index: Option<usize>,
     scroll_handle: UniformListScrollHandle,
+    layout: Option<PaletteLayout>,
     _input_subscription: gpui::Subscription,
 }
 
@@ -1402,6 +1477,7 @@ impl CommandPaletteView {
             command_row_indices: Vec::new(),
             selected_index: None,
             scroll_handle: UniformListScrollHandle::default(),
+            layout: None,
             _input_subscription: input_subscription,
         }
     }
@@ -1460,6 +1536,7 @@ impl CommandPaletteView {
         cx: &mut gpui::Context<Self>,
     ) {
         self.open = true;
+        self.layout = None;
         self.restore_focus = restore_focus;
         self.fallback_focus = Some(fallback_focus);
         self.context = context;
@@ -1541,13 +1618,16 @@ impl CommandPaletteView {
         };
     }
 
-    fn scroll_to_selected(&self) {
-        if let Some(row_index) = self
-            .selected_index
+    pub(super) fn selected_row_index(&self) -> Option<usize> {
+        self.selected_index
             .and_then(|index| self.command_row_indices.get(index))
-        {
+            .copied()
+    }
+
+    fn scroll_to_selected(&self) {
+        if let Some(row_index) = self.selected_row_index() {
             self.scroll_handle
-                .scroll_to_item(*row_index, ScrollStrategy::Center);
+                .scroll_to_item(row_index, ScrollStrategy::Center);
         }
     }
 
@@ -1557,22 +1637,12 @@ impl CommandPaletteView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let (escape_pressed, arrow_up, shift_tab, arrow_down, tab, enter_pressed) =
-            input.update(cx, |input, _| {
-                (
-                    input.take_escape_pressed(),
-                    input.take_arrow_up_pressed(),
-                    input.take_shift_tab_pressed(),
-                    input.take_arrow_down_pressed(),
-                    input.take_tab_pressed(),
-                    input.take_enter_pressed(),
-                )
-            });
+        let keys = input.update(cx, |input, _| PickerNavKeys::take(input));
 
         if !self.open {
             return;
         }
-        if escape_pressed {
+        if keys.escape {
             self.close_and_notify_root(None, window, cx);
             return;
         }
@@ -1582,7 +1652,7 @@ impl CommandPaletteView {
 
         // TextInput also notifies for cursor blinking, selection movement, and
         // focus bookkeeping. Those notifications do not affect palette state.
-        if !query_changed && !arrow_up && !shift_tab && !arrow_down && !tab && !enter_pressed {
+        if !query_changed && keys == PickerNavKeys::default() {
             return;
         }
 
@@ -1598,29 +1668,31 @@ impl CommandPaletteView {
             }
         }
 
-        if arrow_up || shift_tab {
-            self.selected_index = match (self.selected_index, self.matches.len()) {
-                (_, 0) => None,
-                (Some(index), _) if index > 0 => Some(index - 1),
-                (_, len) => Some(len - 1),
-            };
+        let page_rows = if (keys.page_up || keys.page_down)
+            && let Some(index) = self.selected_index
+        {
+            command_page_step(
+                &self.command_row_indices,
+                index,
+                self.layout.map_or(10, |layout| layout.page_rows),
+                keys.page_up,
+            )
+        } else {
+            1
+        };
+        let outcome = handle_picker_nav(
+            &keys,
+            &mut self.selected_index,
+            self.matches.len(),
+            page_rows,
+        );
+        if matches!(outcome, PickerNavOutcome::Navigated) {
             self.scroll_to_selected();
             cx.notify();
             return;
         }
 
-        if arrow_down || tab {
-            self.selected_index = match (self.selected_index, self.matches.len()) {
-                (_, 0) => None,
-                (Some(index), len) if index + 1 < len => Some(index + 1),
-                _ => Some(0),
-            };
-            self.scroll_to_selected();
-            cx.notify();
-            return;
-        }
-
-        if enter_pressed {
+        if matches!(outcome, PickerNavOutcome::Enter) {
             // A selected but disabled command does nothing — falling through to
             // another match would run something the user did not pick.
             let command = match self.selected_index {
@@ -1634,6 +1706,10 @@ impl CommandPaletteView {
             .map(|command| SharedString::from(command.id));
             if let Some(command) = command {
                 self.close_and_notify_root(Some(command), window, cx);
+            } else {
+                // Enter can arrive in the same input notification as navigation.
+                self.scroll_to_selected();
+                cx.notify();
             }
             return;
         }
@@ -1662,7 +1738,7 @@ impl CommandPaletteView {
         cx: &gpui::Context<Self>,
     ) -> AnyElement {
         let highlight = gpui::HighlightStyle {
-            color: Some(self.theme.colors.accent.foreground.into_color()),
+            color: Some(self.theme.colors.foreground.emphasis.into_color()),
             font_weight: Some(FontWeight::BOLD),
             ..gpui::HighlightStyle::default()
         };
@@ -1690,8 +1766,8 @@ impl CommandPaletteView {
         let language = Language::current(cx);
         let ui_scale = ui_scale::UiScale::current(cx);
         let scaled_px = crate::ui_scale::scaler(ui_scale);
-        let row_height = scaled_px(36.0);
-        let selected_overlay = theme.active_overlay();
+        let row_height = ui_scale.row_height(36., 36.);
+        let selected_background = theme.colors.interaction.selected_background;
 
         range
             .filter_map(|row_index| {
@@ -1733,9 +1809,9 @@ impl CommandPaletteView {
                             .px(scaled_px(10.0))
                             .rounded(px(theme.radii.row))
                             .control_interaction(
-                                controls::InteractionStyle::new(theme),
+                                controls::InteractionStyle::list_row(theme),
                                 controls::InteractionState::default()
-                                    .selected(selected, selected_overlay)
+                                    .selected(selected, selected_background)
                                     .disabled(unavailable.is_some()),
                             );
                         let command_row = match unavailable {
@@ -1757,8 +1833,10 @@ impl CommandPaletteView {
                                 .gitcomet_tooltip(theme, reason.into()),
                         };
 
-                        let label_color = if unavailable.is_some() {
-                            theme.colors.foreground.disabled
+                        let label_color = if selected {
+                            theme.colors.interaction.selected_foreground
+                        } else if unavailable.is_some() {
+                            theme.colors.foreground.secondary
                         } else {
                             theme.colors.foreground.primary
                         };
@@ -1773,6 +1851,9 @@ impl CommandPaletteView {
                                 Cow::Borrowed(command.display_title.as_ref())
                             };
                         let label = div()
+                            .when(selected, |label| {
+                                label.debug_selector(|| "command_palette_selected_label".into())
+                            })
                             .flex()
                             .items_center()
                             .gap(scaled_px(4.0))
@@ -1787,32 +1868,31 @@ impl CommandPaletteView {
                             ));
 
                         let mut content = command_row.child(label);
-                        match unavailable {
-                            // The palette is keyboard-first and a hover tooltip
-                            // never shows for an arrow-key selection, so the
-                            // selected disabled row spells out why in place.
-                            Some(reason) if selected => {
-                                content = content.child(
-                                    div()
-                                        .debug_selector(|| {
-                                            "command_palette_unavailable_reason".to_string()
+                        if unavailable.is_some() {
+                            content = content.child(
+                                div()
+                                    .flex_none()
+                                    .when(selected, |icon| {
+                                        icon.debug_selector(|| {
+                                            "command_palette_unavailable_icon".into()
                                         })
-                                        .flex_none()
-                                        .text_size(theme.ui_text(12.0))
-                                        .text_color(theme.colors.foreground.secondary)
-                                        .child(reason),
-                                );
-                            }
-                            Some(_) => {}
-                            None => {
-                                if let Some(shortcut_text) = command.shortcut.label() {
-                                    content = content.child(components::shortcut_keys(
-                                        &shortcut_text,
-                                        theme,
-                                        ui_scale,
-                                    ));
-                                }
-                            }
+                                    })
+                                    .child(super::svg_icon(
+                                        "icons/circle_alert.svg",
+                                        label_color,
+                                        scaled_px(14.),
+                                    )),
+                            );
+                        }
+                        if unavailable.is_none()
+                            && !self.layout.is_some_and(|layout| layout.compact)
+                            && let Some(shortcut_text) = command.shortcut.label()
+                        {
+                            content = content.child(components::shortcut_keys(
+                                &shortcut_text,
+                                theme,
+                                ui_scale,
+                            ));
                         }
 
                         (content.into_any_element(), selected)
@@ -1847,8 +1927,68 @@ impl CommandPaletteView {
     }
 }
 
+impl CommandPaletteView {
+    fn footer(
+        &self,
+        layout: PaletteLayout,
+        scale: ui_scale::UiScale,
+        language: Language,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        let selected = self
+            .selected_index
+            .and_then(|index| self.matches.get(index));
+        let footer = div()
+            .debug_selector(|| "command_palette_footer".into())
+            .w_full()
+            .h(layout.footer)
+            .flex()
+            .items_center()
+            .gap(scale.px(12.))
+            .px(scale.px(14.))
+            .border_t_1()
+            .border_color(theme.colors.stroke.subtle)
+            .text_size(theme.ui_text(12.))
+            .text_color(theme.colors.foreground.secondary);
+        if let Some(reason) = selected.and_then(|cmd| self.unavailable(cmd)) {
+            let reason = localized_unavailable_reason(reason, language);
+            return footer.child(
+                div()
+                    .debug_selector(|| "command_palette_unavailable_reason".into())
+                    .w_full()
+                    .min_w(px(0.))
+                    .whitespace_normal()
+                    .line_height(scale.ui_text(15.))
+                    .child(reason),
+            );
+        }
+        if self.matches.is_empty() {
+            return footer.child(language.text("Try a different keyword", "試試其他關鍵字"));
+        }
+        if layout.compact {
+            if let Some(shortcut) = selected.and_then(|cmd| cmd.shortcut.label()) {
+                return footer.child(components::shortcut_keys(&shortcut, theme, scale));
+            }
+            return footer.child(language.text("↑ ↓  Move     ↵  Run", "↑ ↓  移動     ↵  執行"));
+        }
+        let hint = |key: &str, action: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(scale.px(5.))
+                .child(components::shortcut_keys(key, theme, scale))
+                .child(action)
+        };
+        footer
+            .child(hint("↑ ↓", language.text("Move", "移動")))
+            .child(hint("Enter", language.text("Run", "執行")))
+            .child(div().flex_1())
+            .child(hint("Esc", language.text("Close", "關閉")))
+    }
+}
+
 impl Render for CommandPaletteView {
-    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
         }
@@ -1856,14 +1996,15 @@ impl Render for CommandPaletteView {
         let theme = self.theme;
         let ui_scale = ui_scale::UiScale::current(cx);
         let scaled_px = crate::ui_scale::scaler(ui_scale);
-        let palette_width = scaled_px(620.0);
-        let top_offset = scaled_px(56.0);
-        let input_height = scaled_px(48.0);
-        let row_height = scaled_px(36.0);
-        let list_height = if self.rows.is_empty() {
-            scaled_px(72.0)
-        } else {
-            row_height * self.rows.len().min(10) as f32
+        let layout = PaletteLayout::new(window.viewport_size(), ui_scale, self.rows.len());
+        let language = Language::current(cx);
+        if self.layout.replace(layout) != Some(layout) {
+            self.scroll_to_selected();
+        }
+        let list_height = layout.list;
+        let count = match self.selected_index {
+            Some(index) => format!("{} / {}", index + 1, self.matches.len()),
+            None => self.matches.len().to_string(),
         };
 
         let list_body = if self.rows.is_empty() {
@@ -1876,7 +2017,7 @@ impl Render for CommandPaletteView {
                 .px(scaled_px(12.0))
                 .text_size(theme.ui_text(14.0))
                 .text_color(theme.colors.foreground.secondary)
-                .child(Language::current(cx).text("No matching commands", "沒有符合的命令"))
+                .child(language.text("No matching commands", "沒有符合的命令"))
                 .into_any_element()
         } else {
             let scrollbar_gutter =
@@ -1894,6 +2035,7 @@ impl Render for CommandPaletteView {
                 .render(theme);
             div()
                 .id("command_palette_list_container")
+                .debug_selector(|| "command_palette_results".into())
                 .relative()
                 .w_full()
                 .h(list_height)
@@ -1904,18 +2046,29 @@ impl Render for CommandPaletteView {
         };
 
         let palette_body = components::modal_surface(theme)
+            .debug_selector(|| "command_palette_surface".into())
             .child(
                 div()
                     .w_full()
-                    .h(input_height)
+                    .h(layout.input)
                     .flex()
                     .items_center()
                     .px(scaled_px(14.0))
                     .border_b_1()
                     .border_color(theme.colors.stroke.subtle)
-                    .child(self.query_input.clone()),
+                    .gap(scaled_px(8.))
+                    .child(div().min_w(px(0.)).flex_1().child(self.query_input.clone()))
+                    .child(
+                        div()
+                            .debug_selector(|| "command_palette_count".into())
+                            .flex_none()
+                            .text_size(theme.ui_text(12.))
+                            .text_color(theme.colors.foreground.secondary)
+                            .child(count),
+                    ),
             )
-            .child(list_body);
+            .child(list_body)
+            .child(self.footer(layout, ui_scale, language));
 
         let scrim = components::modal_scrim(theme)
             .id("command_palette_scrim")
@@ -1935,15 +2088,15 @@ impl Render for CommandPaletteView {
             .child(
                 div()
                     .absolute()
-                    .top(top_offset)
+                    .top(layout.top)
                     .left_0()
                     .w_full()
                     .flex()
                     .justify_center()
                     .child(
                         div()
-                            .w(palette_width)
-                            .max_w(palette_width)
+                            .w(layout.width)
+                            .max_w(layout.width)
                             .child(palette_body),
                     ),
             )
@@ -1957,6 +2110,9 @@ impl Render for CommandPaletteView {
 /// and earlier matches beat later ones — so "push" ranks "Push" over
 /// "Force Push", and "cb" still finds "Create Branch".
 fn fuzzy_subsequence_match(label: &str, query: &str) -> Option<(i32, Vec<usize>)> {
+    if query.len() > label.len() {
+        return None;
+    }
     let mut label_chars = label.char_indices();
     let mut positions = Vec::with_capacity(query.chars().count());
     let mut gaps: i32 = 0;
@@ -2237,6 +2393,15 @@ mod tests {
         assert_eq!(with_repo.len(), COMMANDS.len());
         assert!(without_repo.len() < with_repo.len());
         assert!(with_repo.iter().all(|m| m.positions.is_empty()));
+    }
+
+    #[test]
+    fn one_row_palette_pages_cross_headers_in_both_directions() {
+        let rows = [1, 2, 4, 5, 8, 9, 10];
+        assert_eq!(command_page_step(&rows, 1, 1, false), 1);
+        assert_eq!(command_page_step(&rows, 2, 1, true), 1);
+        assert_eq!(command_page_step(&rows, 0, 3, false), 2);
+        assert_eq!(command_page_step(&rows, 4, 4, true), 2);
     }
 
     #[test]

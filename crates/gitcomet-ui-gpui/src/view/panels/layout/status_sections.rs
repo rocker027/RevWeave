@@ -199,35 +199,41 @@ impl StatusSectionActionSelection {
     }
 }
 
-fn explicit_status_section_action_paths(
-    selection: &StatusMultiSelection,
-    section: StatusSection,
-) -> Vec<std::path::PathBuf> {
-    match section {
-        StatusSection::CombinedUnstaged => selection
-            .selected_paths_for_area(DiffArea::Unstaged)
-            .to_vec(),
-        StatusSection::Untracked => selection.untracked.clone(),
-        StatusSection::Unstaged => selection.unstaged.clone(),
-        StatusSection::Staged => selection.staged.clone(),
-    }
-}
-
-fn active_status_section_action_path(
+// Selection and the active row share one lookup. The header and the
+// single-file shortcut only inspect the slice. Copy paths for dispatch only.
+fn status_section_action_paths<'a>(
     repo: &RepoState,
-    diff_target: Option<&DiffTarget>,
+    diff_target: Option<&'a DiffTarget>,
+    selection: Option<&'a StatusMultiSelection>,
     section: StatusSection,
-) -> Option<std::path::PathBuf> {
-    let DiffTarget::WorkingTree { path, area, .. } = diff_target? else {
-        return None;
-    };
-    if *area != section.diff_area() {
-        return None;
+) -> (&'a [std::path::PathBuf], bool) {
+    if let Some(selection) = selection {
+        let paths = match section {
+            StatusSection::CombinedUnstaged => {
+                selection.selected_paths_for_area(DiffArea::Unstaged)
+            }
+            StatusSection::Untracked => &selection.untracked,
+            StatusSection::Unstaged => &selection.unstaged,
+            StatusSection::Staged => &selection.staged,
+        };
+        // An explicitly emptied selection suppresses the active-row fallback.
+        if selection.explicit_section == Some(section) || !paths.is_empty() {
+            return (paths, true);
+        }
     }
-
-    StatusSectionEntries::from_repo(repo, section)
-        .is_some_and(|entries| entries.contains_path(path.as_path()))
-        .then(|| path.clone())
+    if let Some(DiffTarget::WorkingTree { path, area, .. }) = diff_target
+        && *area == section.diff_area()
+        && let Some(entry) =
+            crate::view::status_position_cache::status_entry_for_path(repo, *area, path)
+        && match section {
+            StatusSection::Untracked => entry.kind == FileStatusKind::Untracked,
+            StatusSection::Unstaged => entry.kind != FileStatusKind::Untracked,
+            StatusSection::CombinedUnstaged | StatusSection::Staged => true,
+        }
+    {
+        return (std::slice::from_ref(path), false);
+    }
+    (&[], false)
 }
 
 pub(super) fn status_section_action_selection(
@@ -236,60 +242,23 @@ pub(super) fn status_section_action_selection(
     selection: Option<&StatusMultiSelection>,
     section: StatusSection,
 ) -> StatusSectionActionSelection {
-    if let Some(selection) = selection {
-        let paths = explicit_status_section_action_paths(selection, section);
-        if selection.explicit_section == Some(section) || !paths.is_empty() {
-            return StatusSectionActionSelection {
-                paths,
-                from_explicit_selection: true,
-            };
-        }
+    let (paths, from_explicit_selection) =
+        status_section_action_paths(repo, diff_target, selection, section);
+    StatusSectionActionSelection {
+        paths: paths.to_vec(),
+        from_explicit_selection,
     }
-
-    active_status_section_action_path(repo, diff_target, section)
-        .map(|path| StatusSectionActionSelection {
-            paths: vec![path],
-            from_explicit_selection: false,
-        })
-        .unwrap_or_default()
 }
 
-/// How many paths `status_section_action_selection` picks, without building
-/// the list: the header reads it on every render of the details pane.
 pub(super) fn status_section_action_count(
     repo: &RepoState,
     diff_target: Option<&DiffTarget>,
     selection: Option<&StatusMultiSelection>,
     section: StatusSection,
 ) -> usize {
-    if let Some(selection) = selection {
-        let count = match section {
-            StatusSection::CombinedUnstaged => {
-                selection.selected_paths_for_area(DiffArea::Unstaged).len()
-            }
-            StatusSection::Untracked => selection.untracked.len(),
-            StatusSection::Unstaged => selection.unstaged.len(),
-            StatusSection::Staged => selection.staged.len(),
-        };
-        if selection.explicit_section == Some(section) || count > 0 {
-            return count;
-        }
-    }
-    let Some(DiffTarget::WorkingTree { path, area, .. }) = diff_target else {
-        return 0;
-    };
-    if *area != section.diff_area() {
-        return 0;
-    }
-    // One lookup instead of a filtered copy of the section per call.
-    let Some(entry) = repo.status_entry_for_path(*area, path.as_path()) else {
-        return 0;
-    };
-    usize::from(match section {
-        StatusSection::Untracked => entry.kind == FileStatusKind::Untracked,
-        StatusSection::Unstaged => entry.kind != FileStatusKind::Untracked,
-        StatusSection::CombinedUnstaged | StatusSection::Staged => true,
-    })
+    status_section_action_paths(repo, diff_target, selection, section)
+        .0
+        .len()
 }
 
 impl DetailsPaneView {
@@ -310,11 +279,39 @@ impl DetailsPaneView {
         };
         let repo_id = repo.id;
         let area = section.diff_area();
+        let stage_key = keystroke.key == "space"
+            || (keystroke.key == "s" && area == DiffArea::Unstaged)
+            || (keystroke.key == "u" && area == DiffArea::Staged);
+        let action_key = stage_key || keystroke.key == "u";
+        if action_key
+            && let Some(message) = self
+                .file_navigation
+                .warning(&self.state, repo, cx)
+                .or_else(|| {
+                    crate::view::status_actions::stage_busy_warning(
+                        repo,
+                        self.diff_renderer
+                            .upgrade()
+                            .as_ref()
+                            .map(|renderer| renderer.read(cx)),
+                        cx,
+                    )
+                })
+                .or_else(|| {
+                    crate::view::status_actions::stage_loading_warning(repo, area, None, cx)
+                })
+        {
+            use crate::view::gitcomet_view_requests::{RootRequest, RootRequests as _};
+            let _ = self
+                .root_view
+                .request(RootRequest::StageShortcutSkipped(message), None, cx);
+            return true;
+        }
         let loading = match area {
             DiffArea::Unstaged => repo.worktree_status_is_loading(),
             DiffArea::Staged => repo.staged_status_is_loading(),
         };
-        if loading || StatusSectionEntries::from_repo(repo, section).is_none() {
+        if loading || repo.status_entries_for_area(area).is_none() {
             return true;
         }
         if keystroke.key == "a" {
@@ -360,9 +357,12 @@ impl DetailsPaneView {
         if paths.is_empty() {
             return true;
         }
+        let submitted = crate::view::status_actions::StageSubmission::new(repo, area, None);
         match area {
             DiffArea::Unstaged => {
-                self.stage_all_with_conflict_confirmation(repo_id, paths, window, cx)
+                if !self.stage_all_with_conflict_confirmation(repo_id, paths, window, cx) {
+                    return true;
+                }
             }
             DiffArea::Staged => {
                 self.clear_status_multi_selection(repo_id);
@@ -375,6 +375,11 @@ impl DetailsPaneView {
                 cx.notify();
             }
         }
+        // Cover the gap before the first store snapshot. Clearing a batch
+        // otherwise makes a second press act on the old preview.
+        let _ = self
+            .diff_renderer
+            .update(cx, |pane, _| pane.stage_submission = Some(submitted));
         true
     }
 
@@ -397,13 +402,18 @@ impl DetailsPaneView {
         {
             return None;
         }
-        StatusSectionEntries::from_repo(repo, section)?;
+        repo.status_entries_for_area(section.diff_area())?;
         let target = repo.diff_state.diff_target.as_ref()?;
         let DiffTarget::WorkingTree { path, area, .. } = target else {
             return None;
         };
-        let selection = self.status_section_action_selection(repo_id, section);
-        (*area == section.diff_area() && selection.paths == std::slice::from_ref(path))
+        let (paths, _) = status_section_action_paths(
+            repo,
+            Some(target),
+            self.status_multi_selection.get(&repo_id),
+            section,
+        );
+        (*area == section.diff_area() && paths == std::slice::from_ref(path))
             .then(|| target.clone())
     }
 

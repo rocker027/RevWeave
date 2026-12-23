@@ -4,9 +4,10 @@ use super::{
     THEME_SCHEMA_VERSION, ThemeColor, UNFILLED_COLOR_TOKENS, available_themes, bundled_theme_keys,
     composite_over, content_header_bg, derived_syntax_color, fill_missing_color_tokens,
     has_theme_key, hsla_from_hue_fraction, layer_over, load_theme_specs_from_json,
-    merged_theme_options, resolved_runtime_themes_dir, runtime_theme_issues_with_dir,
-    runtime_theme_lookups_for_test, runtime_themes_with_dir, test_theme_bundle_value,
-    test_theme_json_with_syntax, theme_label, theme_preview_colors, with_alpha,
+    merged_theme_options, relative_luminance, resolved_runtime_themes_dir,
+    runtime_theme_issues_with_dir, runtime_theme_lookups_for_test, runtime_themes_with_dir,
+    test_theme_bundle_value, test_theme_json_with_syntax, theme_label, theme_preview_colors,
+    with_alpha,
 };
 use gitcomet_base::identity::ProductIdentity;
 use palette::IntoColor;
@@ -210,20 +211,6 @@ fn strip_json_line_comments(json_with_comments: &str) -> String {
     }
 
     out
-}
-
-fn relative_luminance(color: Rgba) -> f32 {
-    fn linear_channel(channel: f32) -> f32 {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    0.2126 * linear_channel(color.red)
-        + 0.7152 * linear_channel(color.green)
-        + 0.0722 * linear_channel(color.blue)
 }
 
 fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
@@ -1656,6 +1643,66 @@ fn readability_checks(theme: AppTheme) -> Vec<ReadabilityCheck> {
 }
 
 #[test]
+fn list_row_labels_and_command_matches_stay_readable_across_interaction_states() {
+    use crate::interaction::{InteractionFeedback, InteractionState, InteractionStyle};
+
+    for (key, _) in bundled_theme_keys() {
+        let theme = AppTheme::from_key(&key).expect("bundled theme should load");
+        let c = theme.colors;
+        let style = InteractionStyle::list_row(theme);
+        for (name, surface) in [
+            ("home", c.surface.panel),
+            ("palette", c.surface.raised),
+            ("settings", c.surface.chrome),
+            (
+                "options",
+                crate::components::settings_dropdown_background(theme),
+            ),
+        ] {
+            for selected in [false, true] {
+                let state = InteractionState::default()
+                    .selected(selected, c.interaction.selected_background);
+                for feedback in [
+                    InteractionFeedback::Resting,
+                    InteractionFeedback::Hovered,
+                    InteractionFeedback::Pressed,
+                ] {
+                    let background = style.resolved_background(surface, state, feedback);
+                    let label = if selected {
+                        c.interaction.selected_foreground
+                    } else {
+                        c.foreground.primary
+                    };
+                    let detail = if selected && name != "home" {
+                        label
+                    } else {
+                        c.foreground.secondary
+                    };
+                    let tag = format!("{name} selected={selected} {feedback:?}");
+                    let check = |fg, min| {
+                        assert_min_contrast(
+                            &key,
+                            &tag,
+                            composite_over(background, fg),
+                            background,
+                            min,
+                        );
+                    };
+                    check(label, 4.5);
+                    check(detail, 4.5);
+                    if name == "palette" {
+                        check(c.foreground.emphasis, 4.5);
+                    }
+                    if selected {
+                        check(c.accent.foreground, 3.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_bundled_theme_meets_the_readability_floor() {
     let mut failures = Vec::new();
     for (key, _) in bundled_theme_keys() {
@@ -2454,3 +2501,5 @@ fn render_code_never_builds_its_own_theme() {
         "these must take the theme they are handed: {offenders:?}"
     );
 }
+
+mod button_contrast;

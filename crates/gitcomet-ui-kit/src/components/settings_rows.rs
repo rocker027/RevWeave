@@ -35,14 +35,10 @@ pub fn settings_option_row(
     let id: SharedString = id.into();
     let debug_id = id.clone();
     let text_color = if selected {
-        theme.colors.foreground.primary
+        theme.colors.interaction.selected_foreground
     } else {
         theme.colors.foreground.secondary
     };
-    let selected_bg = with_alpha(
-        theme.colors.accent.foreground,
-        if theme.is_dark { 0.16 } else { 0.10 },
-    );
 
     div()
         .id(id)
@@ -55,8 +51,9 @@ pub fn settings_option_row(
         .gap_2()
         .rounded(px(theme.radii.row))
         .control_interaction(
-            InteractionStyle::new(theme),
-            InteractionState::default().selected(selected, selected_bg),
+            InteractionStyle::list_row(theme),
+            InteractionState::default()
+                .selected(selected, theme.colors.interaction.selected_background),
         )
         .child(
             div()
@@ -94,7 +91,7 @@ pub fn settings_option_row(
                     this.child(
                         div()
                             .text_size(theme.ui_text(12.0))
-                            .text_color(theme.colors.foreground.secondary)
+                            .text_color(text_color)
                             .line_clamp(1)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -123,7 +120,7 @@ pub fn settings_dropdown_background(theme: AppTheme) -> Rgba {
         mix_rgba(
             theme.colors.surface.raised,
             theme.colors.stroke.default,
-            0.55,
+            0.35,
         )
     }
 }
@@ -542,9 +539,9 @@ pub fn settings_nav_item(
         .rounded(px(theme.radii.row))
         .overflow_hidden()
         .control_interaction(
-            InteractionStyle::new(theme),
+            InteractionStyle::list_row(theme),
             InteractionState::default()
-                .selected(selected, theme.colors.interaction.pressed_background),
+                .selected(selected, theme.colors.interaction.selected_background),
         )
         .child(
             div()
@@ -557,7 +554,11 @@ pub fn settings_nav_item(
                 .min_w(px(0.0))
                 .text_size(theme.ui_text(14.0))
                 .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                .text_color(theme.colors.foreground.primary)
+                .text_color(if selected {
+                    theme.colors.interaction.selected_foreground
+                } else {
+                    theme.colors.foreground.primary
+                })
                 .line_clamp(1)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -607,7 +608,7 @@ mod option_row_tests {
         let theme = AppTheme::gitcomet_dark();
         let (_view, cx) = cx.add_window_view(|_, _| Options { theme });
         crate::test_support::redraw(cx);
-        let selected = with_alpha(theme.colors.accent.foreground, 0.16);
+        let selected = theme.colors.interaction.selected_background;
         let fill_of = |cx: &mut gpui::VisualTestContext, selector| {
             crate::test_support::painted_control_quads(cx, selector)
                 .into_iter()

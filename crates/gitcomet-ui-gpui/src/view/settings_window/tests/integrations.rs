@@ -98,4 +98,40 @@ fn integrations_settings_renders_provider_list_login_tabs_and_gitlab_form(
             .is_some(),
         "expected Add GitLab Self-Managed form submit button"
     );
+
+    // A press dragged off the provider must not discard the current form.
+    let provider = settings_cx
+        .debug_bounds("settings_integrations_provider_github:default")
+        .unwrap()
+        .center();
+    let outside = add_gl.center();
+    settings_cx.simulate_mouse_move(provider, None, Modifiers::default());
+    settings_cx.simulate_mouse_down(provider, gpui::MouseButton::Left, Modifiers::default());
+    settings_cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), Modifiers::default());
+    settings_cx.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::default());
+    settings_cx.run_until_parked();
+    settings_cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+    assert!(
+        settings_cx
+            .debug_bounds("settings_integrations_gitlab_save")
+            .is_some()
+    );
+
+    settings_cx.simulate_click(provider, Modifiers::default());
+    settings_cx.run_until_parked();
+    settings_cx.update(|window, app| {
+        let _ = window.draw(app);
+    });
+    assert!(
+        settings_cx
+            .debug_bounds("settings_integrations_gh_tab_pat")
+            .is_some()
+    );
+    assert!(
+        settings_cx
+            .debug_bounds("settings_integrations_gitlab_save")
+            .is_none()
+    );
 }

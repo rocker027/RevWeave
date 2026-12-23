@@ -255,6 +255,15 @@ impl DiffRenderer {
     }
 }
 
+/// The requested file can differ from the one whose rows are still visible.
+/// Only a completed build may publish its path and content signature.
+#[derive(Clone, Debug)]
+pub(in crate::view) struct PendingFileDiff {
+    pub(in crate::view) seq: u64,
+    path: std::path::PathBuf,
+    signature: u64,
+}
+
 impl DiffRenderer {
     fn advance_file_diff_syntax_generation(&mut self) {
         self.file_diff_syntax_generation = self.file_diff_syntax_generation.wrapping_add(1);
@@ -271,6 +280,13 @@ impl DiffRenderer {
             rows::new_lru_cache(FILE_DIFF_WORD_HIGHLIGHT_CACHE_MAX_ENTRIES);
         self.file_diff_split_word_highlights =
             rows::new_lru_cache(FILE_DIFF_WORD_HIGHLIGHT_CACHE_MAX_ENTRIES);
+    }
+
+    pub(in crate::view) fn clear_file_diff_cache(&mut self) {
+        self.file_diff_cache_repo_id = None;
+        self.file_diff_cache_target = None;
+        self.file_diff_cache_rev = 0;
+        self.reset_file_diff_cache_data();
     }
 
     pub(in crate::view) fn ensure_file_diff_cache(&mut self, cx: &mut gpui::Context<Self>) {
@@ -310,10 +326,7 @@ impl DiffRenderer {
             ))
         })()
         else {
-            self.file_diff_cache_repo_id = None;
-            self.file_diff_cache_target = None;
-            self.file_diff_cache_rev = 0;
-            self.reset_file_diff_cache_data();
+            self.clear_file_diff_cache();
             return;
         };
 
@@ -322,7 +335,6 @@ impl DiffRenderer {
             self.diff_engine_anchor = None;
             self.diff_wrap_pending_scroll = None;
         }
-        let diff_target_for_task = diff_target.clone();
         let patch_signature = patch_diff
             .as_ref()
             .filter(|_| file.is_some())
@@ -335,11 +347,32 @@ impl DiffRenderer {
             signature ^= (self.diff_whitespace_mode.key().len() as u64).rotate_left(7);
             signature
         });
-        let same_repo_and_target = self.file_diff_cache_repo_id == Some(repo_id)
-            && self.file_diff_cache_target == Some(diff_target.clone())
+        let same_request = self.file_diff_cache_repo_id == Some(repo_id)
+            && self.file_diff_cache_target.as_ref() == Some(&diff_target)
             && self.file_diff_cache_engine == engine
-            && self.file_diff_cache_whitespace_mode == self.diff_whitespace_mode
-            && self.file_diff_cache_path.as_ref() == Some(&expected_abs_path);
+            && self.file_diff_cache_whitespace_mode == self.diff_whitespace_mode;
+        let waiting_for_patch = patch_diff_loading
+            && patch_diff.is_none()
+            && file
+                .as_ref()
+                .is_some_and(|file| file_diff_text_is_source_backed(file));
+        if let Some(pending) = &self.file_diff_cache_inflight {
+            if same_request
+                && self.file_diff_cache_rev == diff_file_rev
+                && pending.path == expected_abs_path
+                && Some(pending.signature) == file_content_signature
+                && !waiting_for_patch
+                && !self.file_diff_cancellation.is_cancelled()
+            {
+                return;
+            }
+            // Even when the installed rows match again (A → B → A), B must
+            // be retired before any of the cache-hit returns below.
+            self.file_diff_cancellation.cancel();
+            self.file_diff_cache_inflight = None;
+        }
+        let same_repo_and_target =
+            same_request && self.file_diff_cache_path.as_ref() == Some(&expected_abs_path);
         let previous_split_left_reparse_seed = same_repo_and_target
             .then(|| self.file_diff_split_prepared_syntax_document(DiffTextRegion::SplitLeft))
             .flatten();
@@ -349,14 +382,8 @@ impl DiffRenderer {
         let previous_old_text = same_repo_and_target.then(|| self.file_diff_old_text.clone());
         let previous_new_text = same_repo_and_target.then(|| self.file_diff_new_text.clone());
 
-        if patch_diff_loading
-            && patch_diff.is_none()
-            && file
-                .as_ref()
-                .is_some_and(|file| file_diff_text_is_source_backed(file.as_ref()))
-        {
+        if waiting_for_patch {
             if same_repo_and_target {
-                self.file_diff_cache_inflight = None;
                 self.rekey_file_diff_prepared_syntax_documents_for_rev(diff_file_rev);
                 self.file_diff_cache_rev = diff_file_rev;
             } else {
@@ -401,7 +428,6 @@ impl DiffRenderer {
             // Keep the row cache and prepared syntax documents alive across rev-only refreshes.
             // Any older row rebuild is now redundant because the current rows already match
             // the active content signature.
-            self.file_diff_cache_inflight = None;
             self.rekey_file_diff_prepared_syntax_documents_for_rev(diff_file_rev);
             self.file_diff_cache_rev = diff_file_rev;
             self.refresh_file_diff_syntax_documents(cx, None, None, None, None);
@@ -412,7 +438,7 @@ impl DiffRenderer {
         self.file_diff_cache_rev = diff_file_rev;
         self.file_diff_cache_whitespace_mode = self.diff_whitespace_mode;
         self.file_diff_cache_engine = engine;
-        self.file_diff_cache_target = Some(diff_target);
+        self.file_diff_cache_target = Some(diff_target.clone());
 
         // Rebuilding the same file keeps the rows that are already on screen:
         // they are a complete, self-consistent generation, the completion below
@@ -439,7 +465,12 @@ impl DiffRenderer {
         self.file_diff_cancellation = gitcomet_core::services::CancellationToken::new();
         let cancellation = self.file_diff_cancellation.clone();
         let seq = self.file_diff_cache_seq;
-        self.file_diff_cache_inflight = Some(seq);
+        let diff_target_for_task = diff_target;
+        self.file_diff_cache_inflight = Some(PendingFileDiff {
+            seq,
+            path: expected_abs_path.clone(),
+            signature: content_signature,
+        });
         let whitespace_mode = self.diff_whitespace_mode;
         let shared_file = self.hosted_decor.as_mut().map(|decor| {
             if !decor.file_cache.as_ref().is_some_and(|cache| {
@@ -487,19 +518,22 @@ impl DiffRenderer {
                 };
 
                 let _ = view.update(cx, |this, cx| {
-                    if this.file_diff_cache_inflight != Some(seq) {
+                    if this.file_diff_cache_inflight.as_ref().map(|job| job.seq) != Some(seq) {
                         return;
                     }
+                    // This job has finished even if the pane changed settings
+                    // just before delivery. Only a newer job can stay pending.
+                    this.file_diff_cache_inflight = None;
                     if this.file_diff_cache_repo_id != Some(repo_id)
                         || this.file_diff_cache_rev != diff_file_rev
                         || this.effective_diff_engine() != engine
+                        || this.diff_whitespace_mode != whitespace_mode
                         || this.file_diff_cache_whitespace_mode != whitespace_mode
                         || this.file_diff_cache_target != Some(diff_target_for_task.clone())
                     {
                         return;
                     }
 
-                    this.file_diff_cache_inflight = None;
                     let rebuild = match rebuild_result {
                         Ok(rebuild) => rebuild,
                         Err(file_diff::FileDiffCacheError::Cancelled) => return,

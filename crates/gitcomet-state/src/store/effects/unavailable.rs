@@ -26,13 +26,12 @@ fn send_repo_action_unavailable(
     runtime: &GitRuntimeState,
     send: &impl Fn(Msg),
 ) {
+    let mut error = git_unavailable_error(runtime);
+    if action.status_diff_area().is_some() {
+        error = error.with_source(crate::store::IndexEditUnavailable);
+    }
     send(Msg::Internal(
-        crate::msg::InternalMsg::repo_action_not_started(
-            repo_id,
-            action,
-            None,
-            git_unavailable_error(runtime),
-        ),
+        crate::msg::InternalMsg::repo_action_not_started(repo_id, action, None, error),
     ))
 }
 
@@ -697,7 +696,8 @@ pub(super) fn send_unavailable_git_effect_result(
             runtime,
             &send,
         ),
-        Effect::DiscardWorktreeChangesPaths { repo_id, .. } => send_repo_action_unavailable(
+        Effect::DiscardWorktreeChangesPaths { repo_id, .. }
+        | Effect::DiscardReviewed { repo_id, .. } => send_repo_action_unavailable(
             repo_id,
             RepoActionKind::DiscardWorktreeChangesPaths,
             runtime,

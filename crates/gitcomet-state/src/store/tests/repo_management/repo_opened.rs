@@ -1034,6 +1034,12 @@ fn repo_action_finished_reissues_selected_commit_diff() {
         }),
     );
 
+    let diff = &state.repos[0].diff_state;
+    assert!(diff.diff.is_loading());
+    assert!(diff.diff_file.is_loading());
+    assert!(matches!(diff.diff_preview_text_file, Loadable::NotLoaded));
+    assert!(matches!(diff.diff_file_image, Loadable::NotLoaded));
+    assert!(matches!(diff.submodule_summary, Loadable::NotLoaded));
     assert!(
         effects.iter().any(|e| matches!(
             e,
@@ -1075,6 +1081,11 @@ fn repo_action_finished_invalidates_but_does_not_reissue_views_for_non_active_re
         Some("HEAD".to_string()),
     ));
     state.repos[0].diff_state.blame = Loadable::Loading;
+    state.repos[0].diff_state.diff_target = Some(DiffTarget::commit(
+        CommitId("abc123".into()),
+        PathBuf::from("src/main.rs"),
+    ));
+    state.repos[0].diff_state.diff = Loadable::Loading;
     let old_epoch = state.repos[0].load_epoch;
 
     let effects = reduce(
@@ -1098,6 +1109,11 @@ fn repo_action_finished_invalidates_but_does_not_reissue_views_for_non_active_re
         state.repos[0].diff_state.blame,
         Loadable::NotLoaded
     ));
+    assert!(matches!(
+        state.repos[0].diff_state.diff,
+        Loadable::NotLoaded
+    ));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::LoadDiff { .. })));
     // ... but its view-specific data is not eagerly re-issued; it reloads when next activated.
     assert!(
         !effects
@@ -1156,6 +1172,77 @@ fn repo_opened_err_records_diagnostic() {
             .any(|d| d.message.contains("nope"))
     );
     assert!(!repo_state.feedback.missing_on_disk);
+}
+
+#[test]
+fn reload_reopens_a_retained_tab_after_the_first_open_failed() {
+    let mut repos = RepositoryRuntimes::default();
+    let ids = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let path = PathBuf::from("/tmp/retry-open");
+    reduce(&mut repos, &ids, &mut state, Msg::OpenRepo(path.clone()));
+    let id = state.active_repo.unwrap();
+    let error = Error::new(ErrorKind::Io(std::io::ErrorKind::PermissionDenied));
+    reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        Msg::Internal(crate::msg::InternalMsg::RepoOpenedErr {
+            repo_id: id,
+            spec: RepoSpec {
+                workdir: path.clone(),
+            },
+            error,
+        }),
+    );
+    assert!(matches!(state.repos[0].open, Loadable::Error(_)));
+    assert!(!state.repos[0].is_backend_parked());
+    let lifetime = state.repos[0].lifetime();
+    let effects = reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        Msg::ReloadRepo { repo_id: id },
+    );
+    assert!(state.repos[0].open.is_loading());
+    assert_eq!(state.active_repo, Some(id));
+    assert_eq!(state.repos.len(), 1);
+    assert_eq!(state.repos[0].lifetime(), lifetime);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Control(crate::msg::ControlEffect::CancelRepoLoads { repo_id: cancelled, .. }),
+             Effect::OpenRepo { repo_id, path: workdir }]
+            if *cancelled == id && *repo_id == id && *workdir == path
+        ),
+        "reload needs a handle before scheduling reads: {effects:?}"
+    );
+}
+
+#[test]
+fn reload_during_the_first_open_replaces_the_cancelled_open() {
+    let mut repos = RepositoryRuntimes::default();
+    let ids = AtomicU64::new(1);
+    let mut state = AppState::test_default();
+    let path = PathBuf::from("/tmp/open-in-progress");
+    reduce(&mut repos, &ids, &mut state, Msg::OpenRepo(path.clone()));
+    let id = state.active_repo.unwrap();
+    assert!(state.repos[0].open.is_loading());
+    let epoch = state.repos[0].load_epoch;
+    let effects = reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        Msg::ReloadRepo { repo_id: id },
+    );
+    assert!(state.repos[0].open.is_loading());
+    assert_ne!(state.repos[0].load_epoch, epoch);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Control(crate::msg::ControlEffect::CancelRepoLoads { repo_id: cancelled, load_epoch }),
+         Effect::OpenRepo { repo_id, path: workdir }]
+        if *cancelled == id && *load_epoch == epoch && *repo_id == id && *workdir == path
+    ));
 }
 
 #[test]

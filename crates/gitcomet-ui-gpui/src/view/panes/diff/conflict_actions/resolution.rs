@@ -326,18 +326,7 @@ impl DiffRenderer {
                 .map(|range| range.start)
         } else {
             if self.conflict_resolver_replace_mapped_blocks(&output_block_indices, cx) {
-                let target_output_line =
-                    self.conflict_resolver_mapped_block_output_line(selected_conflict_ix, cx);
-                if let Some(target_line_ix) = target_output_line {
-                    let line_count = self
-                        .conflict_resolver_input
-                        .read_with(cx, |input, _| split_line_count(input.text()));
-                    self.conflict_resolver_scroll_resolved_output_to_line(
-                        target_line_ix,
-                        line_count,
-                    );
-                }
-                target_output_line
+                self.scroll_to_mapped_output_block(selected_conflict_ix, cx)
             } else {
                 let next = conflict_resolver::generate_resolved_text(
                     &self.conflict_resolver.marker_segments,
@@ -348,13 +337,10 @@ impl DiffRenderer {
                     selected_conflict_ix,
                 )
                 .map(|range| range.start);
-                self.conflict_resolver_set_output(next.clone(), cx);
+                self.conflict_resolver_set_output(next, cx);
                 self.rebuild_conflict_resolved_output_block_map(cx);
                 if let Some(target_line_ix) = target_output_line {
-                    self.conflict_resolver_scroll_resolved_output_to_line_in_text(
-                        target_line_ix,
-                        &next,
-                    );
+                    self.scroll_to_resolved_editor_line(target_line_ix, cx);
                 }
                 target_output_line
             }
@@ -941,17 +927,7 @@ impl DiffRenderer {
             if !self.conflict_resolver_replace_mapped_blocks(&[conflict_ix], cx) {
                 return;
             }
-            if let Some(target_output_line) =
-                self.conflict_resolver_mapped_block_output_line(conflict_ix, cx)
-            {
-                let line_count = self
-                    .conflict_resolver_input
-                    .read_with(cx, |input, _| split_line_count(input.text()));
-                self.conflict_resolver_scroll_resolved_output_to_line(
-                    target_output_line,
-                    line_count,
-                );
-            }
+            self.scroll_to_mapped_output_block(conflict_ix, cx);
         }
 
         self.conflict_resolver_auto_advance_to_next_unresolved(cx);

@@ -38,16 +38,20 @@ pub(in crate::view) fn unresolved_conflict_marker_paths(
         return Vec::new();
     };
 
-    // Set rather than a scan of `paths` per entry: "stage all" during a large
-    // merge puts every changed path in both lists.
-    let requested: FxHashSet<&std::path::Path> =
-        paths.iter().map(std::path::PathBuf::as_path).collect();
+    // Only build the lookup on the first conflict. Most batches have none.
+    let mut requested: Option<FxHashSet<&std::path::Path>> = None;
     let workdir = &repo.spec.workdir;
     status
         .unstaged
         .iter()
         .filter(|entry| entry.conflict.is_some())
-        .filter(|entry| requested.is_empty() || requested.contains(entry.path.as_path()))
+        .filter(|entry| match paths {
+            [] => true,
+            [only] => only == &entry.path,
+            _ => requested
+                .get_or_insert_with(|| paths.iter().map(std::path::PathBuf::as_path).collect())
+                .contains(entry.path.as_path()),
+        })
         .filter(|entry| worktree_file_has_conflict_markers(&workdir.join(&entry.path)))
         .map(|entry| entry.path.clone())
         .collect()
@@ -78,13 +82,13 @@ fn worktree_file_has_conflict_markers(path: &std::path::Path) -> bool {
 pub(in crate::view) fn stage_confirm_popover(
     state: &AppState,
     repo_id: RepoId,
-    paths: Vec<std::path::PathBuf>,
+    paths: &[std::path::PathBuf],
     clear_selection: bool,
 ) -> Option<PopoverKind> {
-    let unresolved = unresolved_conflict_marker_paths(state, repo_id, &paths);
-    (!unresolved.is_empty()).then_some(PopoverKind::StageConflictMarkersConfirm {
+    let unresolved = unresolved_conflict_marker_paths(state, repo_id, paths);
+    (!unresolved.is_empty()).then(|| PopoverKind::StageConflictMarkersConfirm {
         repo_id,
-        paths,
+        paths: paths.to_vec(),
         unresolved,
         clear_selection,
     })

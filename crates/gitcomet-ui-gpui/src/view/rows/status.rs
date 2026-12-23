@@ -723,7 +723,7 @@ fn status_folder_action(
                 && let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                     &this.state,
                     repo_id,
-                    paths.clone(),
+                    &paths,
                     // No selection was consumed, so cancelling must leave it.
                     false,
                 )
@@ -878,7 +878,7 @@ fn status_row(
                 && let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                     &this.state,
                     repo_id,
-                    paths.clone(),
+                    &paths,
                     used_selection,
                 )
             {
@@ -1056,9 +1056,7 @@ fn status_row(
                 let should_unselect = _e.standard_click()
                     && this.status_selected_paths_for_area(repo_id, area)
                         == std::slice::from_ref(path_for_row.as_ref())
-                    && this.active_repo().is_some_and(|repo| {
-                        repo.id == repo_id && repo.diff_state.diff_target.as_ref() == Some(&target)
-                    });
+                    && this.review_file_selected(repo_id, &target);
                 let entries = if modifiers.shift {
                     Some(this.status_display_order_paths(repo_id, section))
                 } else {
@@ -1078,17 +1076,16 @@ fn status_row(
                     cx.notify();
                     return;
                 }
-                if should_unselect {
+                use gitcomet_state::store::ReviewFile;
+                let file = if should_unselect {
                     this.clear_status_multi_selection(repo_id);
-                    this.store.dispatch(Msg::ClearDiffSelection { repo_id });
+                    ReviewFile::Clear
                 } else if is_conflicted && area == DiffArea::Unstaged {
-                    this.store.dispatch(Msg::SelectConflictDiff {
-                        repo_id,
-                        path: (*path_for_row).clone(),
-                    });
+                    ReviewFile::Conflict((*path_for_row).clone())
                 } else {
-                    this.store.dispatch(Msg::SelectDiff { repo_id, target });
-                }
+                    ReviewFile::Diff(target)
+                };
+                this.select_review_file(repo_id, file);
                 cx.notify();
             }),
         )

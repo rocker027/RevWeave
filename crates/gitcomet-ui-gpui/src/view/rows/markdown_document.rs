@@ -1,13 +1,6 @@
-//! Flowing renderer for the single-document markdown preview.
-//!
-//! The diff preview paints into a uniform (fixed row height) list, because its
-//! two columns must stay row-aligned and every row carries a change bar. A
-//! single document has neither requirement, so it lays out naturally instead:
-//! text wraps by itself, images sit inline at the size the document asked for,
-//! and the gaps around headings are compact interactive spacer elements.
-//!
-//! Modelled on Zed's markdown preview, which renders a whole document as one
-//! element tree inside a scrolling container.
+//! Flowing renderer for Markdown files and inline or split diffs. Text wraps
+//! naturally, pictures keep their space, and the gaps between blocks are
+//! interactive. A split diff windows the two sides in aligned bands.
 //!
 //! Interaction still keys off the document's row indices. Selection, copy, hit
 //! testing, and the link menu are all addressed by `(row index, region)`, so
@@ -33,6 +26,9 @@ use crate::view::perf::{self, ViewPerfRenderLane};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
 use std::rc::Rc;
+
+mod layout;
+mod row_window;
 
 /// Everything the flowing renderer needs that is not in the document.
 pub(in crate::view) struct MarkdownDocumentContext {
@@ -138,11 +134,10 @@ pub(in crate::view) struct MarkdownDocumentLayoutCache(Rc<std::cell::RefCell<Mar
 
 #[derive(Default)]
 struct MarkdownItemHeights {
-    /// The items the heights describe: the document's address and how many.
-    key: (usize, usize),
-    /// The width they were measured at; text re-flows at another.
+    index: layout::ColumnIndex,
+    /// Late measurements may only update the layout which requested them.
+    generation: u64,
     width: Option<Pixels>,
-    measured: Vec<Option<Pixels>>,
     /// Where the column began in the scroll content, as last drawn.
     top: Pixels,
     /// The window's height, which sets how far past the viewport text keeps
@@ -150,13 +145,18 @@ struct MarkdownItemHeights {
     window_height: Pixels,
     /// The item at the top of the viewport last frame, and where it began.
     anchor: Option<(usize, Pixels)>,
+    /// Changed items only. Gaps depend on the presentation; flags on the document.
+    changes: Option<Vec<(usize, Pixels, u8)>>,
+    /// Each side of a split diff lays out its own rows inside the shared band.
+    row_layouts: FxHashMap<(DiffTextRegion, usize), Rc<row_window::RowLayout>>,
+    row_anchor_claimed: bool,
 }
 
 /// One frame's plan for a windowed column.
 struct MarkdownWindow {
-    heights: Vec<Pixels>,
-    /// Where the column began in the scroll content, as last drawn.
-    top: Pixels,
+    generation: u64,
+    leading: Pixels,
+    trailing: Pixels,
     /// Items laid out in the column: those around the viewport whose place
     /// is known exactly.
     flow: Range<usize>,
@@ -166,53 +166,58 @@ struct MarkdownWindow {
 }
 
 impl MarkdownDocumentLayoutCache {
-    /// Plan a frame of `count` items identified by `key`: their heights — as
-    /// last drawn, or `estimate`d — and which of them to build.
-    ///
-    /// Items above the viewport are never laid out in the column: the spacer
-    /// above it stands for them. When that height changes because one of them
-    /// was measured, the scroll offset moves by as much before this frame is
-    /// laid out, so the item at the top of the viewport stays where it was —
-    /// an adjustment made after layout would show, displaced, for a frame.
+    /// The estimate's second field identifies items with a diagram that can
+    /// finish rendering or change size before the item enters the viewport.
     fn plan(
         &self,
-        key: (usize, usize),
+        key: layout::LayoutKey,
         count: usize,
         scroll: Option<&gpui::ScrollHandle>,
         target: Option<usize>,
-        estimate: impl Fn(usize, Option<Pixels>) -> Pixels,
+        estimate: impl Fn(usize, Option<Pixels>) -> (Pixels, bool),
     ) -> MarkdownWindow {
         let mut inner = self.0.borrow_mut();
-        if inner.key != key || inner.measured.len() != count {
-            *inner = MarkdownItemHeights {
-                key,
-                measured: vec![None; count],
-                window_height: inner.window_height,
-                ..MarkdownItemHeights::default()
-            };
+        if !inner.index.has_source(&key, count) {
+            inner.anchor = None;
+            inner.width = None;
+            inner.top = px(0.);
         }
+        if inner.index.reset_if_needed(key, count) {
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.changes = None;
+            inner.row_layouts.clear();
+        }
+        inner.row_anchor_claimed = false;
         let width = inner.width;
-        let heights: Vec<Pixels> = inner
-            .measured
-            .iter()
-            .enumerate()
-            .map(|(ix, measured)| measured.unwrap_or_else(|| estimate(ix, width)))
-            .collect();
+        inner.index.refresh(|ix| estimate(ix, width));
+        let generation = inner.generation;
         let Some(scroll) = scroll else {
             return MarkdownWindow {
-                heights,
-                top: inner.top,
+                generation,
+                leading: px(0.),
+                trailing: px(0.),
                 flow: 0..count,
                 measure: Vec::new(),
             };
         };
 
-        // Keep last frame's top item where it was.
-        if let Some((anchor, anchor_top)) = inner.anchor
-            && anchor < count
+        // At the end keep the last line visible. A jump may bring several
+        // unmeasured rows into the viewport. Their actual heights (including
+        // those below the top anchor) can change the scroll range in layout.
+        // Any wheel movement away from the bottom releases it immediately.
+        let end = scroll.max_offset().y;
+        if target.is_none()
+            && inner.anchor.is_some()
+            && end > px(0.)
+            && (scroll.offset().y + end).abs() < px(0.5)
         {
-            let now: Pixels = heights[..anchor].iter().copied().sum();
-            let moved = now - anchor_top;
+            scroll.scroll_to_bottom();
+        }
+
+        // Correct the offset before layout so remeasuring items above the
+        // viewport never moves what the reader is looking at for one frame.
+        if let Some((anchor, anchor_top)) = inner.anchor {
+            let moved = inner.index.offset(anchor) - anchor_top;
             if moved != px(0.0) {
                 let offset = scroll.offset();
                 scroll.set_offset(point(offset.x, offset.y - moved));
@@ -228,34 +233,15 @@ impl MarkdownDocumentLayoutCache {
             px(1200.0)
         };
         let top = -scroll.offset().y - inner.top;
-        // The same reach the text keeps hitboxes for — two window heights —
-        // so a drag that runs off the edge still finds the rows it heads for.
+        // Text keeps hitboxes two window heights beyond the viewport, so a
+        // drag off either edge still finds the rows it heads for.
         let reach = inner.window_height.max(viewport) * 2.0;
-        let (from, to) = (top - reach, top + viewport + reach);
-
-        let mut y = px(0.0);
-        let mut first = None;
-        let mut anchor = None;
-        let mut end = 0;
-        for (ix, height) in heights.iter().enumerate() {
-            if y >= to {
-                break;
-            }
-            let bottom = y + *height;
-            if bottom > from && first.is_none() {
-                first = Some(ix);
-            }
-            if bottom > top && anchor.is_none() {
-                anchor = Some(ix);
-            }
-            end = ix + 1;
-            y = bottom;
-        }
-        // Scrolled past the end — the content shrank under the offset — the
-        // last item is still built.
-        let mut anchor = anchor.unwrap_or(count.saturating_sub(1));
-        let mut first = first.unwrap_or(anchor).min(anchor);
-        let mut end = end.max((anchor + 1).min(count));
+        let mut anchor = inner.index.item_at(top).min(count.saturating_sub(1));
+        let mut first = inner.index.item_at(top - reach).min(anchor);
+        let mut end = inner
+            .index
+            .end_before(top + viewport + reach)
+            .max((anchor + 1).min(count));
         // A reveal builds the item it waits on, wherever it is; its listener
         // then scrolls there.
         if let Some(target) = target.filter(|target| *target < count)
@@ -265,22 +251,90 @@ impl MarkdownDocumentLayoutCache {
             first = target.saturating_sub(1);
             end = (target + 2).min(count);
         }
-        inner.anchor = Some((anchor, heights[..anchor].iter().copied().sum()));
-        // Items above the viewport whose height is known lay out exactly where
-        // the spacer would have put them, so the run of them just above it
-        // joins the column; the rest are measured out of sight.
+        inner.anchor = (count != 0).then(|| (anchor, inner.index.offset(anchor)));
+        // Measured items next to the anchor can join the column immediately.
+        // Measure the others out of sight so they do not move the anchor.
         let mut start = anchor;
-        while start > first && inner.measured[start - 1].is_some() {
+        while start > first && inner.index.measured(start - 1) {
             start -= 1;
         }
         let measure = (first..start)
-            .filter(|ix| inner.measured[*ix].is_none())
+            .filter(|ix| !inner.index.measured(*ix))
             .collect();
         MarkdownWindow {
-            heights,
-            top: inner.top,
+            generation,
+            leading: inner.index.offset(start),
+            trailing: inner.index.remaining(end),
             flow: start..end,
             measure,
+        }
+    }
+
+    /// The document determines the set of markers. Their positions follow
+    /// current measurements, including changes to blocks above the viewport.
+    fn record_changes(
+        &self,
+        extents: &MarkdownChangeExtents,
+        count: usize,
+        marker: impl Fn(usize) -> (Pixels, u8),
+    ) {
+        let mut inner = self.0.borrow_mut();
+        let MarkdownItemHeights {
+            index,
+            top,
+            changes,
+            ..
+        } = &mut *inner;
+        let changes = changes.get_or_insert_with(|| {
+            (0..count)
+                .filter_map(|ix| {
+                    let (gap, flag) = marker(ix);
+                    (flag != 0).then_some((ix, gap, flag))
+                })
+                .collect()
+        });
+        for &(ix, gap, flag) in changes.iter() {
+            extents.record(
+                f32::from(*top + index.offset(ix) + gap),
+                f32::from(*top + index.offset(ix + 1)),
+                flag,
+            );
+        }
+    }
+}
+
+fn record_measurements(
+    cache: &MarkdownDocumentLayoutCache,
+    generation: u64,
+    view: Option<&crate::view::markdown_interaction::MarkdownInteraction>,
+    items: impl Iterator<Item = (usize, Bounds<Pixels>)>,
+    window: &mut Window,
+) {
+    let mut layout = cache.0.borrow_mut();
+    if layout.generation != generation {
+        return;
+    }
+    let mut changed = false;
+    for (ix, bounds) in items {
+        if layout
+            .width
+            .is_none_or(|known| (known - bounds.size.width).abs() > px(0.5))
+        {
+            // Text re-flows at a new width, so every height taken at the
+            // old one is stale.
+            layout.width = Some(bounds.size.width);
+            layout.index.reflow();
+            changed = true;
+        }
+        changed |= layout.index.record(ix, bounds.size.height);
+    }
+    drop(layout);
+    if changed {
+        // `refresh` is a no-op mid-draw; the corrected spacers show next
+        // frame.
+        match view.cloned() {
+            Some(view) => window.on_next_frame(move |_, cx| view.notify(cx)),
+            None => window.request_animation_frame(),
         }
     }
 }
@@ -290,14 +344,14 @@ impl MarkdownDocumentLayoutCache {
 /// while laying them out are recorded, and drawn from the next frame.
 fn windowed_column(
     context: &MarkdownDocumentContext,
-    key: (usize, usize),
+    cache: &MarkdownDocumentLayoutCache,
     window: &MarkdownWindow,
     mut render_item: impl FnMut(usize) -> AnyElement,
 ) -> gpui::Div {
-    let heights = &window.heights;
     let flow = window.flow.clone();
-    let leading: Pixels = heights[..flow.start].iter().copied().sum();
-    let trailing: Pixels = heights[flow.end..].iter().copied().sum();
+    let generation = window.generation;
+    let leading = window.leading;
+    let trailing = window.trailing;
     let mut column = div()
         .relative()
         .flex()
@@ -311,44 +365,7 @@ fn windowed_column(
     }
     column = column.child(div().flex_none().w_full().h(trailing));
 
-    let cache = context.layout.clone();
-    let view = context.view.clone();
-    let record = move |cache: &MarkdownDocumentLayoutCache,
-                       items: &[(usize, Bounds<Pixels>)],
-                       window: &mut Window| {
-        let mut layout = cache.0.borrow_mut();
-        if layout.key != key {
-            return;
-        }
-        let mut changed = false;
-        for (ix, bounds) in items {
-            if layout
-                .width
-                .is_none_or(|known| (known - bounds.size.width).abs() > px(0.5))
-            {
-                // Text re-flows at a new width, so every height taken at the
-                // old one is stale.
-                layout.width = Some(bounds.size.width);
-                layout.measured.fill(None);
-                changed = true;
-            }
-            if let Some(slot) = layout.measured.get_mut(*ix)
-                && slot.is_none_or(|known| (known - bounds.size.height).abs() > px(0.5))
-            {
-                *slot = Some(bounds.size.height);
-                changed = true;
-            }
-        }
-        drop(layout);
-        if changed {
-            // `refresh` is a no-op mid-draw; the corrected spacers show next
-            // frame.
-            match view.clone() {
-                Some(view) => window.on_next_frame(move |_, cx| view.notify(cx)),
-                None => window.request_animation_frame(),
-            }
-        }
-    };
+    let cache = cache.clone();
 
     if !window.measure.is_empty() {
         let mut layer = div()
@@ -359,44 +376,57 @@ fn windowed_column(
             .flex()
             .flex_col()
             .invisible();
-        context.row_boxes.0.paused.set(true);
+        let paused = context.row_boxes.0.paused.replace(true);
         for ix in &window.measure {
             layer = layer.child(render_item(*ix));
         }
-        context.row_boxes.0.paused.set(false);
+        context.row_boxes.0.paused.set(paused);
         let measured = window.measure.clone();
         let cache = cache.clone();
-        let record = record.clone();
+        let view = context.view.clone();
         column = column.child(layer.on_children_prepainted(move |bounds, window, _cx| {
-            let items: Vec<_> = measured.iter().copied().zip(bounds).collect();
-            record(&cache, &items, window);
+            record_measurements(
+                &cache,
+                generation,
+                view.as_ref(),
+                measured.iter().copied().zip(bounds),
+                window,
+            );
         }));
     }
 
     let scroll = context.scroll.clone();
     let planned_offset = scroll.as_ref().map(gpui::ScrollHandle::offset);
     let viewport_view = context.view.clone();
-    let revealing = context.reveal.pending().is_some();
+    let boxes = context.row_boxes.clone();
     column.on_children_prepainted(move |bounds, window, _cx| {
         let Some((spacer, rest)) = bounds.split_first() else {
             return;
         };
         {
             let mut layout = cache.0.borrow_mut();
-            if layout.key != key {
+            if layout.generation != generation {
                 return;
             }
-            // A reveal in this frame has already moved the offset past the
-            // one this layout was placed at; the column itself has not moved.
-            if let Some(scroll) = scroll.as_ref()
-                && !revealing
-            {
-                layout.top = spacer.top() - scroll.bounds().top() - scroll.offset().y;
+            // A resize can clamp the offset after planning, and a reveal
+            // can move it again in prepaint. Use the one the boxes saw.
+            if let Some(scroll) = scroll.as_ref() {
+                let y = boxes
+                    .0
+                    .before_reveal
+                    .get()
+                    .unwrap_or_else(|| scroll.offset().y);
+                layout.top = spacer.top() - scroll.bounds().top() - y;
             }
             layout.window_height = window.viewport_size().height;
         }
-        let items: Vec<_> = flow.clone().zip(rest.iter().copied()).collect();
-        record(&cache, &items, window);
+        record_measurements(
+            &cache,
+            generation,
+            viewport_view.as_ref(),
+            flow.clone().zip(rest.iter().copied()),
+            window,
+        );
         if scroll
             .as_ref()
             .zip(planned_offset)
@@ -609,6 +639,8 @@ pub(in crate::view) struct MarkdownRowBoxes(Rc<MarkdownRowBoxesState>);
 #[derive(Default)]
 struct MarkdownRowBoxesState {
     boxes: std::cell::RefCell<Vec<(Bounds<Pixels>, MarkdownBoxHit)>>,
+    /// Scroll offset at layout time, if a search moved it in this frame.
+    before_reveal: Cell<Option<Pixels>>,
     /// Set while the invisible measuring layer is built: its boxes lie under
     /// the visible ones and must not answer the pointer.
     paused: Cell<bool>,
@@ -855,12 +887,42 @@ pub(in crate::view) fn render_markdown_document(
 /// grouped — the inline diff keeps them with the document.
 pub(in crate::view) fn render_markdown_document_with_blocks(
     tab_width: usize,
-    document: &MarkdownPreviewDocument,
+    document: &Arc<MarkdownPreviewDocument>,
     blocks: &[MarkdownBlock],
     context: &MarkdownDocumentContext,
 ) -> AnyElement {
+    render_flowing_document(
+        tab_width,
+        document,
+        blocks,
+        context,
+        layout::Source::Document(Arc::downgrade(document)),
+    )
+}
+
+pub(in crate::view) fn render_markdown_diff_inline(
+    tab_width: usize,
+    diff: &Arc<MarkdownPreviewDiff>,
+    context: &MarkdownDocumentContext,
+) -> AnyElement {
+    render_flowing_document(
+        tab_width,
+        &diff.inline,
+        &diff.inline_blocks,
+        context,
+        layout::Source::Inline(Arc::downgrade(diff)),
+    )
+}
+
+fn render_flowing_document(
+    tab_width: usize,
+    document: &MarkdownPreviewDocument,
+    blocks: &[MarkdownBlock],
+    context: &MarkdownDocumentContext,
+    source: layout::Source,
+) -> AnyElement {
     let column = document_pointer_listeners(
-        render_windowed_block_column(tab_width, document, blocks, context),
+        render_windowed_block_column(tab_width, document, blocks, context, source),
         context,
     );
 
@@ -903,7 +965,7 @@ pub(in crate::view) fn render_markdown_document_with_blocks(
 /// side takes `split_ratio` of the width.
 pub(in crate::view) fn render_markdown_diff_split(
     tab_width: usize,
-    diff: &MarkdownPreviewDiff,
+    diff: &Arc<MarkdownPreviewDiff>,
     left: &MarkdownDocumentContext,
     right: &MarkdownDocumentContext,
     split_ratio: f32,
@@ -912,7 +974,12 @@ pub(in crate::view) fn render_markdown_diff_split(
 
     // Bands are what a split frame builds or skips: a band never cuts a block
     // on either side, and its taller side sets its height.
-    let key = (std::ptr::from_ref(diff) as usize, diff.bands.len());
+    let key = layout::LayoutKey::new(
+        left,
+        layout::Source::Split(Arc::downgrade(diff)),
+        tab_width,
+        Some(split_ratio),
+    );
     let band_gap = |band: &crate::view::markdown_preview::MarkdownDiffBand| {
         diff.old_blocks[band.old_blocks.clone()]
             .iter()
@@ -931,7 +998,7 @@ pub(in crate::view) fn render_markdown_diff_split(
                     } else {
                         px(0.0)
                     };
-                    gap + estimated_block_height(document, block, left, width.map(|w| w / 2.0))
+                    gap + estimated_block_height(document, block, left, width)
                 })
                 .sum::<Pixels>()
         };
@@ -947,14 +1014,23 @@ pub(in crate::view) fn render_markdown_diff_split(
         |band_ix, width| {
             let band = &diff.bands[band_ix];
             let gap = if band_ix > 0 { band_gap(band) } else { px(0.0) };
-            gap + side_height(&diff.old, &diff.old_blocks[band.old_blocks.clone()], width).max(
-                side_height(&diff.new, &diff.new_blocks[band.new_blocks.clone()], width),
-            )
+            let old = &diff.old_blocks[band.old_blocks.clone()];
+            let new = &diff.new_blocks[band.new_blocks.clone()];
+            let available = width.map(|w| (w - px(1.)).max(px(0.)));
+            let height =
+                gap + side_height(&diff.old, old, available.map(|w| w * split_ratio)).max(
+                    side_height(&diff.new, new, available.map(|w| w * (1. - split_ratio))),
+                );
+            let dynamic = old
+                .iter()
+                .chain(new)
+                .any(|block| matches!(block, MarkdownBlock::Diagram(_)));
+            (height, dynamic)
         },
     );
     if let Some(extents) = left.change_extents.as_ref() {
-        let mut top = window.top;
-        for (band, height) in diff.bands.iter().zip(&window.heights) {
+        left.layout.record_changes(extents, diff.bands.len(), |ix| {
+            let band = &diff.bands[ix];
             let flag = [
                 (&diff.old, &diff.old_blocks[band.old_blocks.clone()]),
                 (&diff.new, &diff.new_blocks[band.new_blocks.clone()]),
@@ -970,11 +1046,8 @@ pub(in crate::view) fn render_markdown_diff_split(
                     row.change_hint,
                 )
             });
-            if flag != 0 {
-                extents.record(f32::from(top), f32::from(top + *height), flag);
-            }
-            top += *height;
-        }
+            (px(0.), flag)
+        });
     }
     perf::record_row_batch(
         ViewPerfRenderLane::MarkdownPreview,
@@ -1064,7 +1137,7 @@ pub(in crate::view) fn render_markdown_diff_split(
         .into_any_element()
     };
     let column = document_pointer_listeners(
-        windowed_column(left, key, &window, render_band)
+        windowed_column(left, &left.layout, &window, render_band)
             .text_size(scaled(MARKDOWN_PREVIEW_BASE_FONT_PX, left))
             .text_color(left.theme.colors.foreground.primary),
         left,
@@ -1153,8 +1226,9 @@ fn render_windowed_block_column(
     document: &MarkdownPreviewDocument,
     blocks: &[MarkdownBlock],
     context: &MarkdownDocumentContext,
+    source: layout::Source,
 ) -> gpui::Div {
-    let key = (std::ptr::from_ref(document) as usize, blocks.len());
+    let key = layout::LayoutKey::new(context, source, tab_width, None);
     let gap = |ix: usize| {
         if ix > 0 {
             gap_above(&blocks[ix], context)
@@ -1175,14 +1249,19 @@ fn render_windowed_block_column(
         blocks.len(),
         context.scroll.as_ref(),
         target,
-        |ix, width| gap(ix) + estimated_block_height(document, &blocks[ix], context, width),
+        |ix, width| {
+            (
+                gap(ix) + estimated_block_height(document, &blocks[ix], context, width),
+                matches!(blocks[ix], MarkdownBlock::Diagram(_)),
+            )
+        },
     );
 
     // Scrollbar markers need every changed block, drawn or not, so they are
     // placed from the heights rather than from layout.
     if let Some(extents) = context.change_extents.as_ref() {
-        let mut top = window.top;
-        for (ix, (block, height)) in blocks.iter().zip(&window.heights).enumerate() {
+        context.layout.record_changes(extents, blocks.len(), |ix| {
+            let block = &blocks[ix];
             let flag =
                 RowRun::new(document, block.row_range())
                     .iter()
@@ -1191,11 +1270,8 @@ fn render_windowed_block_column(
                             row.change_hint,
                         )
                     });
-            if flag != 0 {
-                extents.record(f32::from(top + gap(ix)), f32::from(top + *height), flag);
-            }
-            top += *height;
-        }
+            (gap(ix), flag)
+        });
     }
     perf::record_row_batch(
         ViewPerfRenderLane::MarkdownPreview,
@@ -1206,7 +1282,7 @@ fn render_windowed_block_column(
             .sum(),
     );
 
-    windowed_column(context, key, &window, |ix| {
+    windowed_column(context, &context.layout, &window, |ix| {
         let rows_from = ix
             .checked_sub(1)
             .map_or(0, |previous| blocks[previous].row_range().end);
@@ -1397,7 +1473,11 @@ fn block_change_bar(
     let rows = RowRun::new(document, block.row_range());
     let mut hints = rows.iter().map(|(_, row)| row.change_hint);
     let first = hints.next()?;
-    if !hints.all(|hint| hint == first) {
+    if !matches!(
+        first,
+        MarkdownChangeHint::Added | MarkdownChangeHint::Removed
+    ) || !hints.all(|hint| hint == first)
+    {
         return None;
     }
     let colors = &context.theme.colors.status;
@@ -1711,7 +1791,7 @@ impl<'a> RowRun<'a> {
         Self { document, range }
     }
 
-    fn iter(&self) -> impl Iterator<Item = (usize, &'a MarkdownPreviewRow)> {
+    fn iter(&self) -> impl DoubleEndedIterator<Item = (usize, &'a MarkdownPreviewRow)> {
         let document = self.document;
         self.range
             .clone()
@@ -1749,6 +1829,7 @@ fn reveal_listener(row_ix: usize, context: &MarkdownDocumentContext) -> gpui::Di
         return shell;
     };
     let reveal = context.reveal.clone();
+    let boxes = context.row_boxes.clone();
     let view = context.view.clone();
     shell.on_children_prepainted(move |children_bounds, window, _app| {
         let Some((revealed_ix, align)) = reveal.take() else {
@@ -1777,6 +1858,7 @@ fn reveal_listener(row_ix: usize, context: &MarkdownDocumentContext) -> gpui::Di
         ) else {
             return;
         };
+        boxes.0.before_reveal.set(Some(offset.y));
         scroll.set_offset(point(offset.x, target_y));
         // `refresh` is a no-op mid-draw, and this frame was laid out at the old
         // offset: repaint on the next one.
@@ -2122,6 +2204,9 @@ fn render_list(
     context: &MarkdownDocumentContext,
     indent_base: u8,
 ) -> AnyElement {
+    if let Some(element) = row_window::list(tab_width, &rows, context, indent_base) {
+        return element;
+    }
     let mut list = div().flex().flex_col().w_full().min_w(px(0.0));
     for (row_ix, row) in rows.iter() {
         list = list.child(render_marked_row(
@@ -2299,7 +2384,7 @@ fn render_code(
     context: &MarkdownDocumentContext,
 ) -> AnyElement {
     let first_row_ix = rows.first().map(|(row_ix, _)| row_ix).unwrap_or_default();
-    let last_row_ix = rows.iter().last().map(|(row_ix, _)| row_ix);
+    let last_row_ix = rows.iter().next_back().map(|(row_ix, _)| row_ix);
     let mut body = div()
         // The content moves under the shell as the block scrolls, which is the
         // only way to see that each block holds its own offset.
@@ -2317,13 +2402,7 @@ fn render_code(
     if rows.first().is_some() {
         body = body.child(render_code_padding(first_row_ix, false, context));
     }
-    for (row_ix, row) in rows.iter() {
-        body = body.child(recorded(
-            row_shell(row_ix, row, context).child(render_row_line(tab_width, row_ix, row, context)),
-            MarkdownBoxKind::Row(row_ix),
-            context,
-        ));
-    }
+    body = row_window::code(tab_width, &rows, context, body);
     if let Some(last_row_ix) = last_row_ix {
         body = body.child(render_code_padding(last_row_ix, true, context));
     }
@@ -2331,7 +2410,7 @@ fn render_code(
     scrolling_block(
         "markdown_document_code_block",
         "markdown_document_code_block_scrollbar",
-        first_row_ix,
+        first_row_ix..rows.range.end,
         context,
         |block| {
             block
@@ -2383,12 +2462,16 @@ fn render_table(
     context: &MarkdownDocumentContext,
 ) -> AnyElement {
     let first_row_ix = rows.first().map(|(row_ix, _)| row_ix).unwrap_or_default();
-    let column_count = rows
-        .iter()
-        .filter_map(|(_, row)| row.table.as_ref())
-        .map(|cells| cells.cells.len())
-        .max()
-        .unwrap_or(0);
+    let window = row_window::TableWindow::plan(&rows, context);
+    let column_count = match window.as_ref() {
+        Some(window) => window.tracks().columns(),
+        None => rows
+            .iter()
+            .filter_map(|(_, row)| row.table.as_ref())
+            .map(|cells| cells.cells.len())
+            .max()
+            .unwrap_or(0),
+    };
     if column_count == 0 {
         return div().into_any_element();
     }
@@ -2406,22 +2489,31 @@ fn render_table(
         if theme.is_dark { 0.32 } else { 0.55 },
     );
 
-    // `minmax(min-content, 1fr)` on a grid that sizes to its content: columns
-    // hug their text while it fits, wrap when the pane is narrow, and stop at
-    // the longest word, past which the table scrolls.
-    let mut grid = div()
-        .grid()
-        .grid_cols_max_content(column_count as u16)
+    // Keep at least one full-width glyph, padding and a divider per column.
+    // Otherwise a very wide grid can shrink the tracks below their padding:
+    // the cells overlap and the scroll handle still sees a page-wide child.
+    let minimum = if let Some(window) = &window {
+        window.tracks().minimum_width()
+    } else {
+        (scaled(
+            MARKDOWN_PREVIEW_BASE_FONT_PX + 2. * TABLE_CELL_PAD_X_PX,
+            context,
+        ) + px(1.))
+            * column_count as f32
+            + px(2.)
+    };
+    let grid = div()
         .flex_none()
+        .min_w(minimum)
         .max_w(relative(1.0))
         .whitespace_normal()
         .border_1()
         .border_color(divider)
         .rounded(px(theme.radii.row));
-    let mut body_ix = 0usize;
-    for (grid_row, (row_ix, row)) in rows.iter().enumerate() {
+    let render_line = |mut line: gpui::Div, grid_row: usize, row_ix: usize, striped: bool| {
+        let row = &rows.document.rows[row_ix];
         let Some(cells) = row.table.as_ref() else {
-            continue;
+            return line;
         };
         let is_header = matches!(
             row.kind,
@@ -2430,12 +2522,12 @@ fn render_table(
         // A change tint wins; otherwise the header band, then every other row.
         let background = crate::view::rows::markdown_preview_row_background(theme, row)
             .or(is_header.then_some(header_band))
-            .or((!is_header && body_ix % 2 == 1).then_some(stripe));
-        if !is_header {
-            body_ix += 1;
-        }
+            .or((!is_header && striped).then_some(stripe));
         let cell_shell = |shell: gpui::Div, column: usize| {
             shell
+                .when_some(window.as_ref(), |cell, window| {
+                    window.tracks().cell(cell, column)
+                })
                 .px(scaled(TABLE_CELL_PAD_X_PX, context))
                 .py(scaled(TABLE_CELL_PAD_Y_PX, context))
                 .when(column > 0, |cell| cell.border_l_1())
@@ -2488,24 +2580,41 @@ fn render_table(
                     styled.as_ref(),
                     context,
                 ));
-            grid = grid.child(recorded(
+            line = line.child(recorded(
                 row_cursor(cell, row_ix, context),
                 MarkdownBoxKind::Row(row_ix),
                 context,
             ));
         }
         for column in cells.cells.len()..column_count {
-            grid = grid.child(cell_shell(div(), column));
+            line = line.child(cell_shell(div(), column));
         }
-    }
+        line
+    };
+    let grid = if let Some(window) = window.as_ref() {
+        window.render(grid, context, render_line)
+    } else {
+        let mut grid = grid.grid().grid_cols_max_content(column_count as u16);
+        let mut striped = false;
+        for (grid_row, (row_ix, row)) in rows.iter().enumerate() {
+            grid = render_line(grid, grid_row, row_ix, striped);
+            if !matches!(
+                row.kind,
+                MarkdownPreviewRowKind::TableRow { is_header: true }
+            ) {
+                striped = !striped;
+            }
+        }
+        grid
+    };
 
-    // The table hugs its columns; a word too long to wrap still scrolls.
+    // Long words still wrap. Only the table pans when its columns cannot fit.
     scrolling_block(
         "markdown_document_table",
         "markdown_document_table_scrollbar",
-        first_row_ix,
+        first_row_ix..rows.range.end,
         context,
-        |block| block.child(div().flex().w_full().min_w(px(0.0)).child(grid)),
+        |block| block.child(div().flex().w_full().min_w(minimum).child(grid)),
     )
 }
 
@@ -2738,12 +2847,27 @@ fn render_cell_text(
 /// listed up front.
 #[derive(Clone, Default)]
 pub(in crate::view) struct MarkdownDocumentBlockScrolls(
-    std::rc::Rc<std::cell::RefCell<FxHashMap<usize, gpui::ScrollHandle>>>,
+    Rc<std::cell::RefCell<std::collections::BTreeMap<usize, BlockScroll>>>,
 );
 
+#[derive(Default)]
+struct BlockScroll {
+    end: usize,
+    handle: gpui::ScrollHandle,
+}
+
 impl MarkdownDocumentBlockScrolls {
-    fn for_block(&self, first_row_ix: usize) -> gpui::ScrollHandle {
-        self.0.borrow_mut().entry(first_row_ix).or_default().clone()
+    fn for_block(&self, rows: Range<usize>) -> gpui::ScrollHandle {
+        let mut blocks = self.0.borrow_mut();
+        let block = blocks.entry(rows.start).or_default();
+        block.end = rows.end;
+        block.handle.clone()
+    }
+
+    pub(in crate::view) fn for_row(&self, row: usize) -> Option<gpui::ScrollHandle> {
+        let blocks = self.0.borrow();
+        let (_, block) = blocks.range(..=row).next_back()?;
+        (row < block.end).then(|| block.handle.clone())
     }
 
     /// Forget every position: the document these blocks belonged to is gone.
@@ -2758,7 +2882,7 @@ impl MarkdownDocumentBlockScrolls {
         self.0
             .borrow()
             .get(&first_row_ix)
-            .map(|handle| handle.max_offset().x)
+            .map(|block| block.handle.max_offset().x)
     }
 }
 
@@ -2777,11 +2901,12 @@ fn scrolling_block(
     // Distinct from `name`: the bar is a sibling of the scroller, and two
     // siblings sharing an id share the state `gpui` keeps against it.
     scrollbar_name: &'static str,
-    first_row_ix: usize,
+    rows: Range<usize>,
     context: &MarkdownDocumentContext,
     build: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
 ) -> AnyElement {
-    let handle = context.block_scrolls.for_block(first_row_ix);
+    let first_row_ix = rows.start;
+    let handle = context.block_scrolls.for_block(rows);
     let mut block = div().id((name, first_row_ix));
     // Without this, `gpui` sends a plain wheel to whichever axis the element
     // scrolls — so a block that only scrolls sideways swallows the page scroll
@@ -2851,6 +2976,9 @@ fn content_inset(context: &MarkdownDocumentContext) -> Pixels {
         scaled(MARKDOWN_PREVIEW_CONTENT_PAD_X_PX, context)
     }
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

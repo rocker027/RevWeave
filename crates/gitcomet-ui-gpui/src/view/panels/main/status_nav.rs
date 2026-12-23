@@ -1,4 +1,6 @@
 use super::*;
+use crate::view::status_position_cache::{OrderSnapshot, PositionQuery, StatusLocation};
+use gitcomet_state::store::ReviewFile;
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,6 +32,38 @@ impl DetailsPaneView {
         STATUS_FOOTER_WORK.with(|work| work.replace(StatusFooterWork::default()))
     }
 
+    pub(in crate::view) fn status_order_snapshot(
+        &self,
+        repo: &RepoState,
+        section: StatusSection,
+    ) -> Option<OrderSnapshot> {
+        Some(OrderSnapshot {
+            projection: self.status_section_order(repo, section)?,
+            plan: self.status_file_plan(repo, section),
+        })
+    }
+
+    /// The panes observe snapshots independently. Neither a cached position
+    /// nor the fallback order can be applied to a different source.
+    pub(in crate::view) fn matching_status_repo(
+        &self,
+        renderer_repo: &RepoState,
+        area: DiffArea,
+    ) -> Option<&RepoState> {
+        let repo = self.active_repo().filter(|repo| {
+            repo.id == renderer_repo.id && repo.lifetime() == renderer_repo.lifetime()
+        })?;
+        let same_source = match (
+            repo.status_source_for_area(area),
+            renderer_repo.status_source_for_area(area),
+        ) {
+            (Some(displayed), Some(rendered)) => Arc::ptr_eq(displayed, rendered),
+            (None, None) => true,
+            _ => false,
+        };
+        same_source.then_some(repo)
+    }
+
     /// Resolve the footer from the same source and plan as the status rows.
     /// Unchanged renders compare retained identities before locating the file's
     /// section or materializing its drawn order.
@@ -39,60 +73,23 @@ impl DetailsPaneView {
         path: &std::path::Path,
         area: DiffArea,
         view: ChangeTrackingView,
-    ) -> Option<Option<(StatusSection, usize, usize)>> {
-        use crate::view::status_position_cache::{OrderSnapshot, PositionQuery};
-
-        let repo_id = renderer_repo.id;
-        let repo = self.active_repo().filter(|repo| repo.id == repo_id)?;
-        // The panes observe snapshots independently. Use the retained lookup
-        // only when its source is also the source the renderer is navigating.
-        let same_source = match (
-            repo.status_entries_for_area(area),
-            renderer_repo.status_entries_for_area(area),
-        ) {
-            (Some(displayed), Some(rendered)) => std::ptr::eq(displayed, rendered),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same_source {
-            return None;
-        }
-        // Match RepoState::status_entries_for_area, including the legacy
-        // Ready status used while a split lane has no ready value of its own.
-        let lane = match area {
-            DiffArea::Unstaged => &repo.worktree_status,
-            DiffArea::Staged => &repo.staged_status,
-        };
-        let source = match lane {
-            Loadable::Ready(source) => Some(source),
-            _ => match &repo.status {
-                Loadable::Ready(status) => Some(match area {
-                    DiffArea::Unstaged => &status.unstaged,
-                    DiffArea::Staged => &status.staged,
-                }),
-                _ => None,
-            },
-        };
+    ) -> Option<Option<StatusLocation>> {
+        let repo = self.matching_status_repo(renderer_repo, area)?;
+        let source = repo.status_source_for_area(area);
         Some(self.status_footer_position.borrow_mut().lookup(
             PositionQuery {
-                repo: repo_id.0,
+                repo: repo.id.0,
                 source,
                 path,
                 area,
                 view,
             },
-            |section| {
-                Some(OrderSnapshot {
-                    projection: self.status_section_order(repo, section)?,
-                    plan: self.status_file_plan(repo, section),
-                })
-            },
+            |section| self.status_order_snapshot(repo, section),
             || status_navigation_section(repo, path, area, view),
-            |section, _| {
-                let order = self.active_status_section_order(repo_id, section);
-                let target = DiffTarget::working_tree(path.to_owned(), area);
-                status_navigation_position(repo, &target, view, order.as_deref())
-                    .map(|(_, index, count)| (index, count))
+            |order| {
+                #[cfg(test)]
+                Self::record_status_footer_work(|work| work.position_lookups += 1);
+                order.position(source?, path)
             },
         ))
     }
@@ -101,7 +98,7 @@ impl DetailsPaneView {
 #[derive(Debug)]
 pub(super) struct StatusNavigationContext<'a> {
     section: StatusSection,
-    entries: Vec<&'a gitcomet_core::domain::FileStatus>,
+    entries: StatusSectionEntries<'a>,
     current_ix: usize,
     /// False once the open file left the list; `current_ix` is then 0.
     open_file_listed: bool,
@@ -121,11 +118,19 @@ impl<'a> StatusNavigationContext<'a> {
     }
 
     pub(super) fn next_ix(&self) -> Option<usize> {
-        (self.current_ix + 1 < self.entries.len()).then_some(self.current_ix + 1)
+        let next = self.current_ix + 1;
+        self.entries.get(next).map(|_| next)
     }
 
     fn adjacent_ix(&self, delta: isize) -> Option<usize> {
-        step_ix(self.current_ix, self.entries.len(), delta)
+        match delta {
+            1 => self.next_ix(),
+            // The current entry and everything before it were visited by
+            // position(). For longer forward jumps, respect the first invalid
+            // index just like the iterator that feeds the footer.
+            2.. => step_ix(self.current_ix, self.entries.iter().count(), delta),
+            _ => step_ix(self.current_ix, self.entries.len(), delta),
+        }
     }
 
     pub(super) fn section(&self) -> StatusSection {
@@ -137,74 +142,6 @@ impl<'a> StatusNavigationContext<'a> {
             .or_else(|| self.prev_ix())
             .and_then(|ix| self.entries.get(ix).map(|entry| entry.path.clone()))
     }
-}
-
-#[cfg(test)]
-fn status_navigation_section_for_target(
-    status: &gitcomet_core::domain::RepoStatus,
-    change_tracking_view: ChangeTrackingView,
-    path: &std::path::Path,
-    area: DiffArea,
-) -> Option<StatusSection> {
-    match area {
-        DiffArea::Staged => Some(StatusSection::Staged),
-        DiffArea::Unstaged => match change_tracking_view {
-            ChangeTrackingView::Combined => Some(StatusSection::CombinedUnstaged),
-            ChangeTrackingView::SplitUntracked => status
-                .unstaged
-                .iter()
-                .find(|entry| entry.path == path)
-                .map(|entry| {
-                    if entry.kind == gitcomet_core::domain::FileStatusKind::Untracked {
-                        StatusSection::Untracked
-                    } else {
-                        StatusSection::Unstaged
-                    }
-                }),
-        },
-    }
-}
-
-#[cfg(test)]
-fn status_navigation_entries_for_section(
-    status: &gitcomet_core::domain::RepoStatus,
-    section: StatusSection,
-) -> Vec<&gitcomet_core::domain::FileStatus> {
-    match section {
-        StatusSection::CombinedUnstaged => status.unstaged.iter().collect(),
-        StatusSection::Untracked => status
-            .unstaged
-            .iter()
-            .filter(|entry| entry.kind == gitcomet_core::domain::FileStatusKind::Untracked)
-            .collect(),
-        StatusSection::Unstaged => status
-            .unstaged
-            .iter()
-            .filter(|entry| entry.kind != gitcomet_core::domain::FileStatusKind::Untracked)
-            .collect(),
-        StatusSection::Staged => status.staged.iter().collect(),
-    }
-}
-
-#[cfg(test)]
-pub(super) fn status_navigation_context<'a>(
-    status: &'a gitcomet_core::domain::RepoStatus,
-    diff_target: &DiffTarget,
-    change_tracking_view: ChangeTrackingView,
-) -> Option<StatusNavigationContext<'a>> {
-    let DiffTarget::WorkingTree { path, area, .. } = diff_target else {
-        return None;
-    };
-    let section =
-        status_navigation_section_for_target(status, change_tracking_view, path.as_path(), *area)?;
-    let entries = status_navigation_entries_for_section(status, section);
-    let current_ix = entries.iter().position(|entry| entry.path == *path)?;
-    Some(StatusNavigationContext {
-        section,
-        entries,
-        current_ix,
-        open_file_listed: true,
-    })
 }
 
 /// Which section a working-tree diff target belongs to. Shared so the order
@@ -222,7 +159,11 @@ pub(in crate::view) fn status_navigation_section(
         DiffArea::Unstaged => match change_tracking_view {
             ChangeTrackingView::Combined => StatusSection::CombinedUnstaged,
             ChangeTrackingView::SplitUntracked => {
-                let entry = repo.status_entry_for_path(DiffArea::Unstaged, path)?;
+                let entry = crate::view::status_position_cache::status_entry_for_path(
+                    repo,
+                    DiffArea::Unstaged,
+                    path,
+                )?;
                 if entry.kind == gitcomet_core::domain::FileStatusKind::Untracked {
                     StatusSection::Untracked
                 } else {
@@ -252,27 +193,30 @@ fn status_step_section(
     })
 }
 
-/// `section_order` is the section's display order in the backing slice's index
-/// space. `None` falls back to source order, which is only correct where the
-/// caller does not care about position (it is what picks a *neighbouring* file).
+/// Borrow the same files and share the same order as the displayed section.
+/// A renderer without a list owner falls back to the source's order.
+fn navigation_entries<'a>(
+    repo: &'a RepoState,
+    section: StatusSection,
+    order: Option<&Arc<[usize]>>,
+) -> Option<StatusSectionEntries<'a>> {
+    match order {
+        Some(order) => StatusSectionEntries::from_repo_with_order(repo, section, Arc::clone(order)),
+        None => StatusSectionEntries::from_repo(repo, section),
+    }
+}
+
 pub(super) fn status_navigation_context_for_repo<'a>(
     repo: &'a RepoState,
     diff_target: &DiffTarget,
     change_tracking_view: ChangeTrackingView,
-    section_order: Option<&[usize]>,
+    section_order: Option<&Arc<[usize]>>,
 ) -> Option<StatusNavigationContext<'a>> {
     let DiffTarget::WorkingTree { path, area, .. } = diff_target else {
         return None;
     };
     let section = status_navigation_section(repo, path.as_path(), *area, change_tracking_view)?;
-    let entries: Vec<_> = match section_order {
-        Some(order) => StatusSectionEntries::from_repo_with_order(repo, section, order.into())?
-            .iter()
-            .collect(),
-        None => StatusSectionEntries::from_repo(repo, section)?
-            .iter()
-            .collect(),
-    };
+    let entries = navigation_entries(repo, section, section_order)?;
     let current_ix = entries.iter().position(|entry| entry.path == *path)?;
     Some(StatusNavigationContext {
         section,
@@ -289,7 +233,7 @@ fn status_navigation_context_without_open_file<'a>(
     repo: &'a RepoState,
     diff_target: &DiffTarget,
     change_tracking_view: ChangeTrackingView,
-    section_order: Option<&[usize]>,
+    section_order: Option<&Arc<[usize]>>,
 ) -> Option<StatusNavigationContext<'a>> {
     let DiffTarget::WorkingTree { path, area, .. } = diff_target else {
         return None;
@@ -298,15 +242,9 @@ fn status_navigation_context_without_open_file<'a>(
         return None;
     }
     let section = status_step_section(repo, path, *area, change_tracking_view)?;
-    let entries: Vec<_> = match section_order {
-        Some(order) => StatusSectionEntries::from_repo_with_order(repo, section, order.into())?
-            .iter()
-            .collect(),
-        None => StatusSectionEntries::from_repo(repo, section)?
-            .iter()
-            .collect(),
-    };
-    (!entries.is_empty()).then_some(StatusNavigationContext {
+    let entries = navigation_entries(repo, section, section_order)?;
+    entries.get(0)?;
+    Some(StatusNavigationContext {
         section,
         entries,
         current_ix: 0,
@@ -316,8 +254,7 @@ fn status_navigation_context_without_open_file<'a>(
 
 /// The open working-tree target's section, its place in the section's display
 /// order and the section's length: the bar's "3 of 43 files" and its arrows.
-/// The pane renders on every diff scroll step, so this walks the section once
-/// without copying it, where the navigation context collects the whole section.
+/// Without a shared location, walk the section once without copying it.
 pub(super) fn status_navigation_position(
     repo: &RepoState,
     diff_target: &DiffTarget,
@@ -478,6 +415,19 @@ pub(super) enum AdjacentDiffFileTarget {
     },
 }
 
+impl AdjacentDiffFileTarget {
+    fn working_tree(section: StatusSection, target_ix: usize, entry: &FileStatus) -> Self {
+        let area = section.diff_area();
+        Self::WorkingTree {
+            section,
+            area,
+            target_ix,
+            path: entry.path.clone(),
+            is_conflicted: area == DiffArea::Unstaged && entry.kind == FileStatusKind::Conflicted,
+        }
+    }
+}
+
 /// The file `direction` steps to from `path` in a commit-diff file list, and
 /// its position among the files as drawn. `drawn_source_indices` is the list's
 /// display order; `None` means source order.
@@ -522,7 +472,7 @@ pub(super) fn adjacent_diff_file_target_for_repo(
     change_tracking_view: ChangeTrackingView,
     delta: isize,
     file_list_source_indices: Option<&[usize]>,
-    status_section_order: Option<&[usize]>,
+    status_section_order: Option<&Arc<[usize]>>,
 ) -> Option<AdjacentDiffFileTarget> {
     if delta == 0 {
         return None;
@@ -547,23 +497,16 @@ pub(super) fn adjacent_diff_file_target_for_repo(
             let target_ix = if navigation.open_file_listed {
                 navigation.adjacent_ix(delta)?
             } else if delta == isize::MAX {
-                navigation.entries.len().checked_sub(1)?
+                navigation.entries.iter().count().checked_sub(1)?
             } else {
                 0
             };
             let entry = navigation.entries.get(target_ix)?;
-            let path = entry.path.clone();
-            let area = navigation.section.diff_area();
-            let is_conflicted = area == DiffArea::Unstaged
-                && entry.kind == gitcomet_core::domain::FileStatusKind::Conflicted;
-
-            Some(AdjacentDiffFileTarget::WorkingTree {
-                section: navigation.section,
-                area,
+            Some(AdjacentDiffFileTarget::working_tree(
+                navigation.section,
                 target_ix,
-                path,
-                is_conflicted,
-            })
+                entry,
+            ))
         }
         DiffTarget::Commit {
             commit_id, path, ..
@@ -607,6 +550,69 @@ pub(super) fn adjacent_diff_file_target_for_repo(
 type InlineDiffFileState = (usize, usize, Option<std::sync::Arc<[usize]>>);
 
 impl DiffRenderer {
+    fn displayed_status_location(
+        &self,
+        view: ChangeTrackingView,
+        cx: &App,
+    ) -> Option<Option<StatusLocation>> {
+        let repo = self.active_repo()?;
+        self.status_location_for(
+            repo,
+            self.bound_diff_state(repo).diff_target.as_ref()?,
+            view,
+            cx,
+        )
+    }
+
+    fn status_location_for(
+        &self,
+        repo: &RepoState,
+        target: &DiffTarget,
+        view: ChangeTrackingView,
+        cx: &App,
+    ) -> Option<Option<StatusLocation>> {
+        let DiffTarget::WorkingTree { path, area, .. } = target else {
+            return None;
+        };
+        self.commands
+            .navigation
+            .as_ref()?
+            .status_position(repo, path, *area, view, cx)
+    }
+
+    /// Follow the file after a successful stage or discard, or its predecessor
+    /// at the end of the section. Reuse the footer's verified location: a tree
+    /// can have tens of thousands of entries, including folded directories.
+    pub(in crate::view) fn status_neighbor(
+        &self,
+        repo: &RepoState,
+        target: &DiffTarget,
+        view: ChangeTrackingView,
+        cx: &App,
+    ) -> Option<(StatusSection, std::path::PathBuf)> {
+        if let Some(location) = self.status_location_for(repo, target, view, cx) {
+            let location = location?;
+            let file = location
+                .file_at(location.index + 1)
+                .or_else(|| location.file_at(location.index.checked_sub(1)?))?;
+            return Some((location.section, file.path.clone()));
+        }
+        self.status_neighbor_from_order(repo, target, view, cx)
+    }
+
+    /// A renderer without a shared list source uses its own data.
+    pub(in crate::view) fn status_neighbor_from_order(
+        &self,
+        repo: &RepoState,
+        target: &DiffTarget,
+        view: ChangeTrackingView,
+        cx: &App,
+    ) -> Option<(StatusSection, std::path::PathBuf)> {
+        let order = self.status_order_for(repo, target, view, cx);
+        let navigation = status_navigation_context_for_repo(repo, target, view, order.as_ref())?;
+        Some((navigation.section(), navigation.next_or_prev_path()?))
+    }
+
     /// The display order of the section the open working-tree diff belongs to.
     /// The pane owns the sort, so navigation has to ask it rather than re-derive
     /// an order of its own.
@@ -616,17 +622,30 @@ impl DiffRenderer {
         change_tracking_view: ChangeTrackingView,
         cx: &mut gpui::Context<Self>,
     ) -> Option<std::sync::Arc<[usize]>> {
-        let repo = self.active_repo()?;
-        let DiffTarget::WorkingTree { path, area, .. } =
-            self.bound_diff_state(repo).diff_target.as_ref()?
-        else {
+        let repo = self.active_repo().filter(|repo| repo.id == repo_id)?;
+        self.status_order_for(
+            repo,
+            self.bound_diff_state(repo).diff_target.as_ref()?,
+            change_tracking_view,
+            cx,
+        )
+    }
+
+    fn status_order_for(
+        &self,
+        repo: &RepoState,
+        target: &DiffTarget,
+        change_tracking_view: ChangeTrackingView,
+        cx: &App,
+    ) -> Option<Arc<[usize]>> {
+        let DiffTarget::WorkingTree { path, area, .. } = target else {
             return None;
         };
         let section = status_step_section(repo, path.as_path(), *area, change_tracking_view)?;
         self.commands
             .navigation
             .as_ref()?
-            .status_order(repo_id, section, cx)
+            .status_order(repo, section, cx)
     }
 
     /// The drawn order of the commit-diff file list the open diff belongs to:
@@ -686,17 +705,11 @@ impl DiffRenderer {
             });
         }
         let change_tracking_view = self.active_change_tracking_view(cx);
-        if let Some(repo) = self.active_repo()
-            && let Some(DiffTarget::WorkingTree { path, area, .. }) =
-                self.bound_diff_state(repo).diff_target.as_ref()
-            && let Some(position) = self.commands.navigation.as_ref().and_then(|navigation| {
-                navigation.status_position(repo, path, *area, change_tracking_view, cx)
-            })
-        {
-            return position.map(|(section, index, count)| DiffFilePlace {
-                index,
-                count,
-                context: status_section_label(section).into(),
+        if let Some(position) = self.displayed_status_location(change_tracking_view, cx) {
+            return position.map(|location| DiffFilePlace {
+                index: location.index,
+                count: location.count(),
+                context: status_section_label(location.section).into(),
             });
         }
         let file_list_source_indices = self.active_file_list_source_indices(repo_id, cx);
@@ -742,7 +755,13 @@ impl DiffRenderer {
         cx: &mut gpui::Context<Self>,
     ) -> Option<InlineDiffFileState> {
         let inline = self.active_inline_submodule_diff()?;
-        let selected_ix = inline.selected_ix;
+        let selected_ix = match self.file_navigation.pending(self.active_repo()?) {
+            Some(request) => {
+                let index = request.inline_index()?;
+                (Some(&inline.entries.get(index)?.target) == request.target()).then_some(index)?
+            }
+            None => inline.selected_ix,
+        };
         let entries_len = inline.entries.len();
         // Worktree rows can be sorted or grouped into a tree; submodule rows
         // follow source order.
@@ -805,27 +824,48 @@ impl DiffRenderer {
             {
                 self.prepare_review_file_jump(repo_id, target, delta < 0);
             }
-            self.store.dispatch(Msg::SelectInlineSubmoduleDiff {
-                repo_id,
-                selected_ix: next_ix,
-            });
+            self.select_review_file(repo_id, ReviewFile::Inline(next_ix));
             return true;
         }
 
-        let file_list_source_indices = self.active_file_list_source_indices(repo_id, cx);
         let change_tracking_view = self.active_change_tracking_view(cx);
-        let status_section_order =
-            self.active_status_section_order(repo_id, change_tracking_view, cx);
         let Some(target) = (|| {
-            let repo = self.active_repo()?;
-            let diff_target = self.bound_diff_state(repo).diff_target.as_ref()?;
+            let repo = self.active_repo().filter(|repo| repo.id == repo_id)?;
+            let pending = self.file_navigation.pending(repo);
+            let diff_target = match pending.as_deref() {
+                Some(request) if request.inline_index().is_some() => return None,
+                Some(request) => request.target()?,
+                None => self.bound_diff_state(repo).diff_target.as_ref()?,
+            };
+            // Revalidate even a pending target against the current list.
+            if let Some(Some(location)) =
+                self.status_location_for(repo, diff_target, change_tracking_view, cx)
+            {
+                let index = step_ix(location.index, location.count(), delta)?;
+                return Some(AdjacentDiffFileTarget::working_tree(
+                    location.section,
+                    index,
+                    location.file_at(index)?,
+                ));
+            }
+            // The open file may have just left the list. Keep that recovery
+            // path and source-order navigation for panes without a list owner.
+            let file_list_source_indices = self.commands.navigation.as_ref().and_then(|nav| {
+                nav.file_order(
+                    repo_id,
+                    matches!(diff_target, DiffTarget::CommitRange { .. }),
+                    cx,
+                )
+            });
+            let status_section_order =
+                self.status_order_for(repo, diff_target, change_tracking_view, cx);
             adjacent_diff_file_target_for_repo(
                 repo,
                 diff_target,
                 change_tracking_view,
                 delta,
                 file_list_source_indices.as_deref(),
-                status_section_order.as_deref(),
+                status_section_order.as_ref(),
             )
         })() else {
             return false;
@@ -839,13 +879,13 @@ impl DiffRenderer {
                 if review_landing {
                     self.prepare_review_file_jump(repo_id, target.clone(), delta < 0);
                 }
-                self.store.dispatch(Msg::SelectDiff { repo_id, target });
+                self.select_review_file(repo_id, ReviewFile::Diff(target));
                 self.scroll_range_file_to_ix(target_ix, cx);
             }
             AdjacentDiffFileTarget::WorkingTree {
                 section,
                 area,
-                target_ix: _,
+                target_ix,
                 path,
                 is_conflicted,
             } => {
@@ -856,7 +896,7 @@ impl DiffRenderer {
                         delta < 0,
                     );
                 }
-                self.open_status_file(repo_id, section, area, path, is_conflicted, cx);
+                self.open_status_file(repo_id, section, Some(target_ix), path, is_conflicted, cx);
             }
             AdjacentDiffFileTarget::Commit {
                 commit_id,
@@ -868,7 +908,7 @@ impl DiffRenderer {
                 if review_landing {
                     self.prepare_review_file_jump(repo_id, target.clone(), delta < 0);
                 }
-                self.store.dispatch(Msg::SelectDiff { repo_id, target });
+                self.select_review_file(repo_id, ReviewFile::Diff(target));
                 self.scroll_commit_details_file_to_ix(target_ix, cx);
             }
         }
@@ -881,22 +921,19 @@ impl DiffRenderer {
         &mut self,
         repo_id: RepoId,
         section: StatusSection,
-        area: DiffArea,
+        position_hint: Option<usize>,
         path: std::path::PathBuf,
         is_conflicted: bool,
         cx: &mut gpui::Context<Self>,
     ) {
         self.clear_status_multi_selection(repo_id, cx);
-        self.scroll_status_section_to_path(section, &path, cx);
-        if is_conflicted {
-            self.store
-                .dispatch(Msg::SelectConflictDiff { repo_id, path });
+        self.scroll_status_section_to_path(section, &path, position_hint, cx);
+        let file = if is_conflicted {
+            ReviewFile::Conflict(path)
         } else {
-            self.store.dispatch(Msg::SelectDiff {
-                repo_id,
-                target: DiffTarget::working_tree(path, area),
-            });
-        }
+            ReviewFile::Diff(DiffTarget::working_tree(path, section.diff_area()))
+        };
+        self.select_review_file(repo_id, file);
     }
 
     pub(in crate::view) fn try_select_adjacent_diff_file(
@@ -974,6 +1011,106 @@ mod tests {
         }
     }
 
+    /// Isolate choosing the next target in the displayed order. File loading
+    /// and painting are covered separately by the real Git fixtures.
+    #[test]
+    #[ignore = "time and allocation cost of choosing an adjacent status file"]
+    fn timing_status_step() {
+        use gitcomet_core::domain::FileStatusKind::Modified;
+        use std::sync::Arc;
+        for count in [1_000usize, 50_000] {
+            let mut repo = repo_state(RepoId(1), "/tmp/step");
+            let entries = Arc::new(
+                (0..count)
+                    .map(|ix| file_status(&format!("src/file-{ix:05}.rs"), Modified))
+                    .collect::<Vec<_>>(),
+            );
+            repo.worktree_status = Loadable::Ready(Arc::clone(&entries));
+            let order: Arc<[usize]> = (0..count).rev().collect();
+            for (edge, start) in [("start", 0), ("end", count - 2)] {
+                for sample in 0..20 {
+                    let (from, to, delta) = if sample % 2 == 0 {
+                        (start, start + 1, 1)
+                    } else {
+                        (start + 1, start, -1)
+                    };
+                    let current = DiffTarget::working_tree(
+                        entries[order[from]].path.clone(),
+                        DiffArea::Unstaged,
+                    );
+                    let step = || {
+                        adjacent_diff_file_target_for_repo(
+                            &repo,
+                            &current,
+                            ChangeTrackingView::Combined,
+                            delta,
+                            None,
+                            Some(&order),
+                        )
+                    };
+                    let started = std::time::Instant::now();
+                    let next = step();
+                    let elapsed = started.elapsed().as_nanos();
+                    let (checked, allocations) = crate::perf_alloc::measure_allocations(step);
+                    for item in [next, checked] {
+                        let Some(AdjacentDiffFileTarget::WorkingTree {
+                            area,
+                            target_ix,
+                            path,
+                            is_conflicted,
+                            ..
+                        }) = item
+                        else {
+                            panic!("missing adjacent file")
+                        };
+                        assert_eq!(area, DiffArea::Unstaged);
+                        assert_eq!(target_ix, to);
+                        assert_eq!(path, entries[order[to]].path);
+                        assert!(!is_conflicted);
+                    }
+                    eprintln!(
+                        "step count={count}_{edge} sample={sample} handler_ns={elapsed} allocated_bytes={}",
+                        allocations.alloc_bytes
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn navigation_shares_the_order_and_stops_at_the_first_invalid_index() {
+        let mut repo = repo_state(RepoId(1), "/tmp/nav");
+        repo.worktree_status = Loadable::Ready(Arc::new(
+            ["a.rs", "b.rs", "c.rs"]
+                .map(|name| file_status(name, gitcomet_core::domain::FileStatusKind::Modified))
+                .to_vec(),
+        ));
+        let order: Arc<[usize]> = Arc::from([1, 0, 9, 2]);
+        let view = ChangeTrackingView::Combined;
+        let select = |name: &str| DiffTarget::working_tree(pb(name), DiffArea::Unstaged);
+        let current =
+            status_navigation_context_for_repo(&repo, &select("a.rs"), view, Some(&order)).unwrap();
+        assert_eq!(Arc::strong_count(&order), 2);
+        assert_eq!(current.next_ix(), None);
+        assert_eq!(current.next_or_prev_path(), Some(pb("b.rs")));
+        assert_eq!(current.adjacent_ix(isize::MAX), None);
+        assert!(
+            status_navigation_context_for_repo(&repo, &select("c.rs"), view, Some(&order))
+                .is_none()
+        );
+        let target = adjacent_diff_file_target_for_repo(
+            &repo,
+            &select("gone.rs"),
+            view,
+            isize::MAX,
+            None,
+            Some(&order),
+        );
+        assert!(
+            matches!(target, Some(AdjacentDiffFileTarget::WorkingTree { path, .. }) if path == pb("a.rs"))
+        );
+    }
+
     #[test]
     fn step_ix_clamps_and_reports_no_move() {
         assert_eq!(step_ix(2, 5, 1), Some(3));
@@ -1014,11 +1151,11 @@ mod tests {
             }
             .into(),
         );
-        let orders: [Option<Vec<usize>>; 4] = [
+        let orders: [Option<Arc<[usize]>>; 4] = [
             None,
-            Some(vec![4, 2, 0]),
-            Some(vec![3, 1]),
-            Some(vec![1, 9, 0]),
+            Some(Arc::from([4, 2, 0])),
+            Some(Arc::from([3, 1])),
+            Some(Arc::from([1, 9, 0])),
         ];
         for view in [
             ChangeTrackingView::Combined,
@@ -1028,7 +1165,7 @@ mod tests {
                 for entry in paths {
                     let target = DiffTarget::working_tree(entry.path.clone(), area);
                     for order in &orders {
-                        let order = order.as_deref();
+                        let order = order.as_ref();
                         let expected = (
                             adjacent_diff_file_target_for_repo(
                                 &repo, &target, view, -1, None, order,
@@ -1040,9 +1177,15 @@ mod tests {
                             .is_some(),
                         );
                         assert_eq!(
-                            diff_file_position_for_repo(&repo, &target, view, None, order)
-                                .map(|place| (place.index > 0, place.index + 1 < place.count))
-                                .unwrap_or((false, false)),
+                            diff_file_position_for_repo(
+                                &repo,
+                                &target,
+                                view,
+                                None,
+                                order.map(AsRef::as_ref)
+                            )
+                            .map(|place| (place.index > 0, place.index + 1 < place.count))
+                            .unwrap_or((false, false)),
                             expected,
                             "{view:?} {target:?} {order:?}"
                         );
@@ -1088,7 +1231,7 @@ mod tests {
             (
                 ChangeTrackingView::Combined,
                 DiffArea::Unstaged,
-                Some(&[2, 0, 1][..]),
+                Some(Arc::<[usize]>::from([2, 0, 1])),
                 "c.txt",
                 "b.txt",
             ),
@@ -1109,6 +1252,7 @@ mod tests {
             ),
         ] {
             let gone = DiffTarget::working_tree("gone.txt".into(), area);
+            let order = order.as_ref();
             let case = format!("{view:?} {area:?} {order:?}");
             for delta in [-1, 1, isize::MIN] {
                 assert_eq!(
@@ -1241,9 +1385,15 @@ mod tests {
         };
         let target = DiffTarget::working_tree(pb("new-a.txt"), DiffArea::Unstaged);
 
-        let navigation =
-            status_navigation_context(&status, &target, ChangeTrackingView::SplitUntracked)
-                .expect("split untracked navigation");
+        let mut repo = repo_state(RepoId(1), "/tmp/nav");
+        repo.status = Loadable::Ready(status.into());
+        let navigation = status_navigation_context_for_repo(
+            &repo,
+            &target,
+            ChangeTrackingView::SplitUntracked,
+            None,
+        )
+        .expect("split untracked navigation");
 
         assert_eq!(navigation.section, StatusSection::Untracked);
         assert_eq!(navigation.current_ix, 0);
@@ -1279,9 +1429,15 @@ mod tests {
         };
         let target = DiffTarget::working_tree(pb("src/lib.rs"), DiffArea::Unstaged);
 
-        let navigation =
-            status_navigation_context(&status, &target, ChangeTrackingView::SplitUntracked)
-                .expect("split tracked navigation");
+        let mut repo = repo_state(RepoId(1), "/tmp/nav");
+        repo.status = Loadable::Ready(status.into());
+        let navigation = status_navigation_context_for_repo(
+            &repo,
+            &target,
+            ChangeTrackingView::SplitUntracked,
+            None,
+        )
+        .expect("split tracked navigation");
 
         assert_eq!(navigation.section, StatusSection::Unstaged);
         assert_eq!(navigation.current_ix, 0);
@@ -1318,8 +1474,11 @@ mod tests {
         };
         let target = DiffTarget::working_tree(pb("src/lib.rs"), DiffArea::Unstaged);
 
-        let navigation = status_navigation_context(&status, &target, ChangeTrackingView::Combined)
-            .expect("combined navigation");
+        let mut repo = repo_state(RepoId(1), "/tmp/nav");
+        repo.status = Loadable::Ready(status.into());
+        let navigation =
+            status_navigation_context_for_repo(&repo, &target, ChangeTrackingView::Combined, None)
+                .expect("combined navigation");
 
         assert_eq!(navigation.section, StatusSection::CombinedUnstaged);
         assert_eq!(navigation.current_ix, 1);

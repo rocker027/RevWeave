@@ -140,7 +140,10 @@ impl SidebarPaneView {
                     .style(components::ButtonStyle::Subtle)
                     .selected(self.workspace_filter == filter)
                     .on_click(theme, cx, move |this, _, _, cx| {
-                        this.workspace_filter = filter;
+                        if this.workspace_filter != filter {
+                            this.workspace_scroll.set_offset(gpui::Point::default());
+                            this.workspace_filter = filter;
+                        }
                         cx.notify();
                     })
                     .debug_selector(move || selector.clone()),

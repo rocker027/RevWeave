@@ -1154,7 +1154,10 @@ impl SettingsWindowView {
                     .text_size(theme.ui_text(12.0))
                     .text_color(theme.colors.foreground.secondary)
                     .child(
-                        text(cx, "When S, U, the gutter buttons, a diff menu or Discard leaves the open file with no changes in its list, the diff opens the next file in that list, or the previous one at the end. When off, the diff stays on the file, or closes if you discarded the whole file. Space and the Stage/Unstage button move to the next file either way.", "使用 S、U、行號旁按鈕、差異選單或捨棄操作，使開啟中的檔案從變更清單移除後，差異檢視會開啟清單中的下一個檔案。若已到清單底部，則會開啟上一個檔案。關閉此選項後，差異檢視會留在原檔案。若捨棄整個檔案的變更，則會關閉差異檢視。使用空白鍵或暫存／取消暫存按鈕時，一律會開啟下一個檔案。"),
+                        text(cx,
+                            "After S, U, a gutter button, a menu action or Discard removes the last change, open the next file or the previous one at the end. When off, stay on the file or close it after a full discard. For a single file, Space always advances. The Stage and Unstage buttons keep that file open in the other list.",
+                            "按 S、U、行號旁按鈕或透過選單處理完最後一處變更後，開啟下一檔。到清單末端則回到上一檔。關閉此選項會留在原檔，捨棄整檔時會關閉。處理單檔時，空白鍵會換檔，暫存和取消暫存按鈕會在另一區繼續顯示原檔。"
+                        ),
                     ),
             )
     }

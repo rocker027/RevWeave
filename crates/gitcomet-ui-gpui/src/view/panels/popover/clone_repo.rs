@@ -1,4 +1,5 @@
 use super::*;
+use crate::kit::interaction as controls;
 use crate::localization::Language;
 use gitcomet_integrations::{
     AuthMethod, GitHubClient, GitLabClient, HttpConfig, OsKeychainStore, RemoteRepository,
@@ -534,14 +535,20 @@ pub(super) fn remote_search_section(
                     .debug_selector(move || row_id_str.clone())
                     .px_2()
                     .py_1p5()
-                    .cursor_pointer()
-                    .hover_style(|s| s.bg(theme.colors.surface.raised))
+                    .control_interaction(
+                        controls::InteractionStyle::new(theme),
+                        controls::InteractionState::default(),
+                    )
                     .when(idx > 0, |d| {
                         d.border_t_1().border_color(theme.colors.stroke.subtle)
                     })
-                    .on_click(cx.listener(move |this, _e, _w, cx| {
-                        this.select_clone_remote_repository(&repo_clone, cx);
-                    }))
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::Action,
+                        cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                            this.select_clone_remote_repository(&repo_clone, cx);
+                        }),
+                    )
                     .flex()
                     .flex_col()
                     .gap_0p5()

@@ -20,10 +20,11 @@ fn file_diff_cache_does_not_rebuild_when_rev_changes_with_identical_payload(
     let old_text = "fn smoke_test_fixture() {\n    let mut x = 1;\n    x += 1;\n}\n".repeat(64);
     let new_text = format!("{old_text}\n// file-diff-cache-rev-stability\n");
 
+    let opened = opening_repo_state(repo_id, &workdir);
     let set_state = |cx: &mut gpui::VisualTestContext, diff_file_rev: u64| {
         cx.update(|_window, app| {
             view.update(app, |this, cx| {
-                let mut repo = opening_repo_state(repo_id, &workdir);
+                let mut repo = opened.clone();
                 set_test_file_status(
                     &mut repo,
                     path.clone(),
@@ -208,7 +209,7 @@ fn file_diff_cache_does_not_rebuild_when_rev_changes_with_identical_payload(
                     pane.file_diff_split_prepared_syntax_document(DiffTextRegion::SplitRight);
                 (
                     pane.file_diff_cache_seq,
-                    pane.file_diff_cache_inflight,
+                    pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
                     pane.file_diff_cache_rev,
                     left_doc,
                     right_doc,

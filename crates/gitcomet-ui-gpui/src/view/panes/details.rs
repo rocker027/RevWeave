@@ -38,11 +38,10 @@ pub(in super::super) struct CommitRewordSubmission {
     pub(in super::super) request_id: gitcomet_state::model::RewordRequestId,
 }
 
+type StatusSectionOrderSlot = Option<crate::view::rows::FileOrder<u64, Arc<[usize]>>>;
+
 /// The cached [`WorktreeFileListInputs`] and the scan they were derived from:
 /// repo, worktree-dirty revision, and the worktree's own path.
-/// One status section's display order, keyed by the projection it was built for.
-type StatusSectionOrderSlot = Option<(u64, Arc<[usize]>)>;
-
 type WorktreeFileListInputsCacheEntry = (
     (RepoId, u64, std::path::PathBuf),
     Arc<WorktreeFileListInputs>,
@@ -94,7 +93,8 @@ pub(in super::super) struct DetailsPaneView {
     /// lives on the history view, so this copy is what repaints the pane.
     pub(in super::super) history_find_query: Option<HistoryFindQuery>,
     pub(in crate::view) root_view: WeakEntity<GitCometView>,
-    diff_renderer: WeakEntity<DiffRenderer>,
+    pub(in crate::view) diff_renderer: WeakEntity<DiffRenderer>,
+    pub(in crate::view) file_navigation: crate::view::file_navigation::FileNavigation,
     pub(in crate::view) tooltip_host: WeakEntity<TooltipHost>,
     notify_fingerprint: u64,
     pub(in super::super) active_context_menu_invoker: Option<SharedString>,
@@ -118,6 +118,8 @@ pub(in super::super) struct DetailsPaneView {
     /// Taken by any press in the pane that no child focuses, so Cmd/Ctrl-F
     /// opens this pane's file filter.
     details_focus: FocusHandle,
+    last_located_file: std::cell::RefCell<Option<review::LocatedFile>>,
+    review_search_index: std::cell::RefCell<Option<review_search::SearchIndex>>,
     review_cursor: Option<(
         RepoId,
         crate::view::rows::FileListId,
@@ -198,9 +200,8 @@ pub(in super::super) struct DetailsPaneView {
     /// One slot per status section: three of them render every frame and a
     /// single slot would have them evicting each other's sort.
     status_section_order: std::cell::RefCell<[StatusSectionOrderSlot; 4]>,
-    pub(in crate::view) status_footer_position: std::cell::RefCell<
-        crate::view::status_position_cache::StatusPositionCache<crate::view::rows::FileListPlan>,
-    >,
+    pub(in crate::view) status_footer_position:
+        std::cell::RefCell<crate::view::status_position_cache::StatusPositionCache>,
     pub(in super::super) status_file_sort:
         FxHashMap<StatusSection, crate::view::rows::CommitFileSort>,
     /// Sort and filter for the lists without dedicated fields. Repo-keyed like
@@ -233,6 +234,7 @@ pub(in super::super) struct DetailsPaneInit {
     pub(in super::super) theme: AppTheme,
     pub(in super::super) root_view: WeakEntity<GitCometView>,
     pub(in super::super) diff_renderer: WeakEntity<DiffRenderer>,
+    pub(in super::super) file_navigation: crate::view::file_navigation::FileNavigation,
     pub(in super::super) history_view: Entity<HistoryView>,
     pub(in crate::view) tooltip_host: WeakEntity<TooltipHost>,
 }
@@ -351,6 +353,7 @@ impl DetailsPaneView {
         if let Some(repo_id) = state.active_repo
             && let Some(repo) = state.repos.iter().find(|r| r.id == repo_id)
         {
+            repo.open_rev.hash(&mut hasher);
             repo.worktree_status_cache_rev().hash(&mut hasher);
             repo.repository_mode.hash(&mut hasher);
             repo.staged_status_cache_rev().hash(&mut hasher);
@@ -421,6 +424,7 @@ impl DetailsPaneView {
             theme,
             root_view,
             diff_renderer,
+            file_navigation,
             history_view,
             tooltip_host,
         } = init;
@@ -634,6 +638,7 @@ impl DetailsPaneView {
             history_find_query,
             root_view,
             diff_renderer,
+            file_navigation,
             tooltip_host,
             notify_fingerprint: initial_fingerprint,
             active_context_menu_invoker: None,
@@ -656,6 +661,8 @@ impl DetailsPaneView {
             review_file_focus_handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             details_focus: cx.focus_handle(),
             review_cursor: None,
+            last_located_file: Default::default(),
+            review_search_index: Default::default(),
             review_search_input,
             review_search_bar: components::QuickSearchState::new(),
             review_search_list: None,
@@ -751,26 +758,24 @@ impl DetailsPaneView {
     ///
     /// Shared so the combined and split change-tracking views cannot answer this
     /// question differently; they differ only in which section they stage.
+    /// Returns true only if the request was dispatched.
     pub(in crate::view) fn stage_all_with_conflict_confirmation(
         &mut self,
         repo_id: RepoId,
         paths: Vec<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
-    ) {
+    ) -> bool {
         // The row selection is dropped because staging everything makes it
         // meaningless — but only once the staging is actually going ahead, so a
         // cancelled confirmation costs the user nothing.
-        if let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
-            &self.state,
-            repo_id,
-            paths.clone(),
-            true,
-        ) {
+        if let Some(confirm) =
+            crate::view::conflict_markers::stage_confirm_popover(&self.state, repo_id, &paths, true)
+        {
             let anchor = crate::view::conflict_markers::centered_dialog_anchor(window);
             self.open_popover_at(confirm, anchor, window, cx);
             cx.notify();
-            return;
+            return false;
         }
         self.clear_status_multi_selection(repo_id);
         crate::view::status_actions::stage_or_unstage_paths(
@@ -780,6 +785,7 @@ impl DetailsPaneView {
             paths,
         );
         cx.notify();
+        true
     }
 
     pub(in super::super) fn set_date_settings(
@@ -1431,7 +1437,7 @@ impl DetailsPaneView {
         let filter = self.file_list_filter_for(list);
         let source = self.file_source_key(repo_id, range_files_rev, None);
         let key = crate::view::rows::file_list_projection_key(repo_id.0, source, sort, filter);
-        let key = self.review_projection_key(repo_id, list, key);
+        let key = self.review_subset_key(repo_id, key);
         let index = self
             .state
             .repos
@@ -2062,59 +2068,55 @@ impl DetailsPaneView {
             sort,
             crate::view::rows::CommitFileFilter::All,
         );
-        let key = self.review_projection_key(
-            repo.id,
-            crate::view::rows::FileListId::Status(section),
-            key,
-        );
+        let entries = repo.status_entries_for_area(section.diff_area())?;
         let slot = Self::status_section_alignment_key(section) as usize;
         let mut cache = self.status_section_order.borrow_mut();
-        if let Some((cached_key, indexes)) = cache[slot].as_ref()
-            && *cached_key == key
+        if cache[slot]
+            .as_ref()
+            .is_none_or(|order| !order.matches(&key))
         {
-            return Some(Arc::clone(indexes));
+            let base = StatusSectionEntries::source_order_indexes(repo, section)?;
+            #[cfg(test)]
+            Self::record_status_footer_work(|work| work.projection_builds += 1);
+            let sorted = crate::view::rows::status_section_sorted_indexes(
+                entries,
+                &base,
+                sort,
+                repo.line_stats_for_area(section.diff_area())
+                    .filter(|_| sort.needs_line_stats()),
+            );
+            cache[slot] = Some(crate::view::rows::FileOrder::new(key, sorted));
         }
-        let base = StatusSectionEntries::source_order_indexes(repo, section)?;
-        #[cfg(test)]
-        Self::record_status_footer_work(|work| work.projection_builds += 1);
-        let entries = match section {
-            StatusSection::Staged => repo.staged_status_entries()?,
-            _ => repo.worktree_status_entries()?,
-        };
-        let ordered = crate::view::rows::status_section_sorted_indexes(
-            entries,
-            &base,
-            sort,
-            repo.line_stats_for_area(section.diff_area())
-                .filter(|_| sort.needs_line_stats()),
-        );
-        let matcher = {
-            let controller =
-                self.file_controller(repo.id, crate::view::rows::FileListId::Status(section));
-            let controller = controller.borrow();
-            crate::view::rows::path_query_matcher(&controller.query, controller.search_options)
-        };
-        let ordered = match matcher {
-            None => ordered,
-            Some(matcher) => ordered
-                .iter()
-                .copied()
-                .filter(|&ix| crate::view::rows::path_matches_query(&entries[ix].path, &matcher))
-                .collect(),
-        };
-        cache[slot] = Some((key, Arc::clone(&ordered)));
-        Some(ordered)
+        let controller =
+            self.file_controller(repo.id, crate::view::rows::FileListId::Status(section));
+        let controller = controller.borrow();
+        Some(cache[slot].as_mut()?.for_query(
+            &controller.query,
+            controller.search_options,
+            |sorted, matcher| {
+                crate::view::rows::matching_paths(sorted, matcher, |ix| &entries[ix].path)
+            },
+        ))
     }
 
     pub(in super::super) fn status_path_display_position(
         &self,
         section: StatusSection,
         path: &std::path::Path,
+        hint: Option<usize>,
     ) -> Option<usize> {
         let repo = self.active_repo()?;
-        let order = self.active_status_section_order(repo.id, section)?;
-        let entries = StatusSectionEntries::from_repo_with_order(repo, section, order)?;
-        entries.iter().position(|entry| entry.path == path)
+        let order = self.status_order_snapshot(repo, section)?;
+        let source = repo.status_entries_for_area(section.diff_area())?;
+        // F1/F4 already picked a specific displayed row. A change of sort,
+        // filter or source between panes must never reveal a different path.
+        hint.filter(|&position| {
+            order
+                .source_index_at(position)
+                .and_then(|ix| source.get(ix))
+                .is_some_and(|file| file.path == path)
+        })
+        .or_else(|| order.position(source, path))
     }
 
     /// Expand whatever hides the file at drawn-order `position`, and return its
@@ -2134,7 +2136,7 @@ impl DetailsPaneView {
         if !plan.reorders() {
             return Some(position);
         }
-        let ordinal = crate::view::rows::FileOrdinal(plan.ordered().iter().nth(position)?);
+        let ordinal = crate::view::rows::FileOrdinal(plan.ordered().get(position)?);
         if self.expand_hiding(repo_id, list, &plan, ordinal) {
             cx.notify();
             let repo = self.active_repo()?;

@@ -194,8 +194,8 @@ impl DetailsPaneView {
                 Language::English => format!("Complete merge · {count} staged file(s)"),
                 Language::TraditionalChinese => format!("完成合併提交 · 納入 {count} 個已暫存檔案"),
             }
-        } else if let Ok(paths) = stage_all_commit_paths(repo, false) {
-            let count = paths.len();
+        } else if let Ok(entries) = stage_all_commit_entries(repo, false) {
+            let count = entries.len();
             match language {
                 Language::English => {
                     format!("Stage all & commit {count} changed file(s), including untracked files")
@@ -532,14 +532,15 @@ impl DetailsPaneView {
         let commit_in_flight = self
             .active_repo()
             .is_some_and(|repo| repo.commit_in_flight > 0);
-        let commit_message_text = self.commit_message_input.read(cx).text().to_string();
-        let can_submit_commit = self.can_submit_commit(&commit_message_text);
+        let commit_message_text = self.commit_message_input.read(cx).text();
+        let can_submit_commit = self.can_submit_commit(commit_message_text);
         // With nothing staged, the Commit button stages every change first.
         let stage_all_count = if can_submit_commit {
             None
         } else {
-            self.stage_all_submit_paths(&commit_message_text)
-                .map(|paths| paths.len())
+            self.commit_submit_repo(commit_message_text)
+                .and_then(|repo| stage_all_commit_entries(repo, self.commit_amend_enabled).ok())
+                .map(<[_]>::len)
         };
         let repo_key = self.active_repo_id().map(|id| id.0).unwrap_or(0);
         let icon_color = theme.colors.accent.foreground;

@@ -5,22 +5,10 @@ use crate::view::components::{QuickSearchBar, QuickSearchStatus};
 pub(super) const FILE_SEARCH_LINE_HEIGHT_PX: f32 = 18.0;
 const FILE_SEARCH_MAX_LINES: f32 = 3.0;
 
-/// Whether a branch-list row is something a search finds, rather than a
-/// heading grouping what it found.
-fn is_searchable_branch_row(row: &BranchSidebarRow) -> bool {
-    matches!(
-        row,
-        BranchSidebarRow::Branch { .. }
-            | BranchSidebarRow::WorktreeItem { .. }
-            | BranchSidebarRow::SubmoduleItem { .. }
-            | BranchSidebarRow::AnnexRepositoryItem { .. }
-            | BranchSidebarRow::StashItem { .. }
-            | BranchSidebarRow::TagItem { .. }
-    )
-}
-
 pub(super) struct SectionLocatorCache {
-    state: Arc<AppState>,
+    // Identity only. A collapsed flyout can stay closed long after the
+    // selected tab (and all its patch text) has been released.
+    state: std::sync::Weak<AppState>,
     section: CollapsedSidebarSection,
     target: Option<sticky::NavigationTarget>,
 }
@@ -271,91 +259,24 @@ impl SidebarPaneView {
         matchers
     }
 
-    /// The path a file-browser row shows, for matching and selecting it.
-    fn file_browser_row_path(&self, row: &FileBrowserVisibleRow) -> Option<std::path::PathBuf> {
-        match row {
-            FileBrowserVisibleRow::FileSetFile { path, .. } => Some(path.to_path_buf()),
-            FileBrowserVisibleRow::Entry { entry_index, .. } => self
-                .active_repo()
-                .and_then(|repo| repo.file_browser.entries.ready())
-                .and_then(|entries| entries.get(*entry_index))
-                .map(|entry| entry.path.to_path_buf()),
-            FileBrowserVisibleRow::FileSetHeader { .. }
-            | FileBrowserVisibleRow::NameEntry { .. } => None,
-        }
-    }
-
-    /// Indices of the visible file rows the search matches, cached per row
-    /// list (the list is rebuilt whenever the query or options change).
-    fn file_search_match_rows(&self, cx: &gpui::App) -> Rc<[usize]> {
-        let rows = self.file_browser_visible_rows(cx);
-        if let Some((_, matches)) = self
-            .file_match_count_cache
-            .borrow()
-            .as_ref()
-            .filter(|(source, _)| Rc::ptr_eq(source, &rows))
-        {
-            return Rc::clone(matches);
-        }
-        let matchers = self.cached_file_matchers();
-        let entries = self
-            .active_repo()
-            .and_then(|repo| repo.file_browser.entries.ready());
-        let matches: Rc<[usize]> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| match row {
-                FileBrowserVisibleRow::FileSetFile { path, .. } => {
-                    file_search_matches(&matchers, &path.to_string_lossy())
-                }
-                FileBrowserVisibleRow::Entry { entry_index, .. } => {
-                    entries.is_some_and(|entries| {
-                        file_search_matches(
-                            &matchers,
-                            &entries[*entry_index].path.to_string_lossy(),
-                        )
-                    })
-                }
-                FileBrowserVisibleRow::FileSetHeader { .. }
-                | FileBrowserVisibleRow::NameEntry { .. } => false,
-            })
-            .map(|(ix, _)| ix)
-            .collect();
-        *self.file_match_count_cache.borrow_mut() = Some((rows, Rc::clone(&matches)));
-        matches
-    }
-
     /// The branch-list rows a search can land on: refs, worktrees,
     /// submodules, annex repositories and stashes, not group headers.
-    fn branch_search_match_rows(&mut self) -> Vec<usize> {
-        let Some(presentation) = self.branch_sidebar_presentation_cached() else {
-            return Vec::new();
-        };
-        if presentation.search.matcher.is_empty() {
-            return Vec::new();
-        }
-        presentation
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| is_searchable_branch_row(row))
-            .map(|(ix, _)| ix)
-            .collect()
+    fn branch_search_match_rows(&mut self) -> Rc<[usize]> {
+        self.branch_sidebar_presentation_cached()
+            .map(|presentation| presentation.match_rows)
+            .unwrap_or_default()
     }
 
     /// The zero-based position of the current match among all matches.
     fn sidebar_search_current(&mut self, files: bool, cx: &gpui::App) -> Option<usize> {
         if files {
-            let focused = self.explorer_focused_path()?.to_path_buf();
-            let rows = self.file_browser_visible_rows(cx);
-            self.file_search_match_rows(cx).iter().position(|&ix| {
-                self.file_browser_row_path(&rows[ix]).as_deref() == Some(focused.as_path())
-            })
+            let nav = self.file_navigation(cx);
+            let focused = self.explorer_focused_path()?;
+            let row = nav.focused_row(self.file_entries(), focused, false)?;
+            nav.matches.binary_search(&row).ok()
         } else {
             let cursor = self.branch_search_cursor?;
-            self.branch_search_match_rows()
-                .iter()
-                .position(|&ix| ix == cursor)
+            self.branch_search_match_rows().binary_search(&cursor).ok()
         }
     }
 
@@ -368,15 +289,15 @@ impl SidebarPaneView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let current = self.sidebar_search_current(files, cx);
-        let matches: Vec<usize> = if files {
-            self.file_search_match_rows(cx).to_vec()
-        } else {
-            self.branch_search_match_rows()
+        let navigation = files.then(|| self.file_navigation(cx));
+        let matches = match &navigation {
+            Some(nav) => Rc::clone(&nav.matches),
+            None => self.branch_search_match_rows(),
         };
         if matches.is_empty() {
             return;
         }
+        let current = self.sidebar_search_current(files, cx);
         let next = match (current, forward) {
             (None, true) => 0,
             (None, false) => matches.len() - 1,
@@ -384,10 +305,16 @@ impl SidebarPaneView {
             (Some(ix), false) => (ix + matches.len() - 1) % matches.len(),
         };
         let row_ix = matches[next];
-        let input = if files {
-            let rows = self.file_browser_visible_rows(cx);
-            if let Some(path) = self.file_browser_row_path(&rows[row_ix]) {
-                self.explorer_select(path, gpui::Modifiers::default(), false, window, cx);
+        let input = if let Some(nav) = navigation {
+            if let Some(path) = nav.rows[row_ix].path(self.file_entries()) {
+                nav.cursor.set(Some(row_ix));
+                self.explorer_select(
+                    path.to_path_buf(),
+                    gpui::Modifiers::default(),
+                    false,
+                    window,
+                    cx,
+                );
             }
             self.file_browser_scroll
                 .scroll_to_item(row_ix, gpui::ScrollStrategy::Center);
@@ -447,7 +374,7 @@ impl SidebarPaneView {
         let scale = ui_scale::UiScale::current(cx);
         let (empty, invalid, total, complete) = if files {
             let matchers = self.cached_file_matchers();
-            let count = self.file_search_match_rows(cx).len();
+            let count = self.file_navigation(cx).matches.len();
             (
                 matchers.is_empty(),
                 matchers.iter().any(|m| m.regex_error().is_some()),
@@ -505,7 +432,7 @@ impl SidebarPaneView {
                 (
                     p.search.matcher.is_empty(),
                     p.search.matcher.regex_error().is_some(),
-                    p.match_count,
+                    p.match_rows.len(),
                     complete,
                 )
             })
@@ -660,7 +587,7 @@ impl SidebarPaneView {
         let mut cache = self.section_locator_cache.borrow_mut();
         if let Some(cached) = cache.as_ref()
             && cached.section == section
-            && Arc::ptr_eq(&cached.state, &self.state)
+            && cached.state.as_ptr() == Arc::as_ptr(&self.state)
         {
             return cached.target.clone();
         }
@@ -668,7 +595,7 @@ impl SidebarPaneView {
         // not walk a large branch/worktree collection just to enable a button.
         let target = self.resolve_section_locator_target(section);
         *cache = Some(SectionLocatorCache {
-            state: Arc::clone(&self.state),
+            state: Arc::downgrade(&self.state),
             section,
             target: target.clone(),
         });
@@ -853,6 +780,11 @@ impl SidebarPaneView {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod navigation_tests;
+#[cfg(test)]
+mod timing;
 
 #[cfg(test)]
 mod tests {
@@ -1277,6 +1209,10 @@ mod tests {
                         .contains("group:remote-header:origin")
                 );
                 assert!(pane.branches_scroll.0.borrow().base_handle.offset().y < px(0.0));
+                // A locator may outlive this snapshot (e.g. the last tab closes).
+                // Switching the cached section must not retain all its files.
+                pane.section_locator_cache.borrow_mut().take();
+                let references = Arc::strong_count(&pane.state);
                 assert!(
                     pane.section_locator_target(CollapsedSidebarSection::Stashes)
                         .is_none()
@@ -1285,6 +1221,7 @@ mod tests {
                     pane.section_locator_target(CollapsedSidebarSection::Submodules)
                         .is_none()
                 );
+                assert_eq!(Arc::strong_count(&pane.state), references);
             })
         });
     }

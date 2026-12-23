@@ -12,6 +12,14 @@ pub(in crate::view) struct RepositoryBinding {
 }
 
 impl RepositoryBinding {
+    pub(in crate::view) fn selected(repo: &RepoState) -> Self {
+        Self {
+            repo_id: repo.id,
+            lifetime: repo.lifetime_id(),
+            session: None,
+        }
+    }
+
     fn repository(self, state: &AppState) -> Option<&RepoState> {
         let repo = state
             .repos
@@ -29,14 +37,10 @@ impl RepositoryBinding {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::view) enum DiffSourceId {
-    Repository(RepoId),
+    // Revisions and relative paths can repeat after reopening a repository
+    // or when two hosted sessions look at different working trees.
+    Repository(RepositoryBinding),
     Snapshot,
-}
-
-impl From<RepoId> for DiffSourceId {
-    fn from(value: RepoId) -> Self {
-        Self::Repository(value)
-    }
 }
 
 #[derive(Clone)]
@@ -58,11 +62,7 @@ impl DiffPaneInput {
                 .repos
                 .iter()
                 .find(|repo| repo.id == id)
-                .map(|repo| RepositoryBinding {
-                    repo_id: repo.id,
-                    lifetime: repo.lifetime_id(),
-                    session: None,
-                })
+                .map(RepositoryBinding::selected)
         });
         Self::Repository { state, binding }
     }
@@ -108,9 +108,11 @@ impl DiffPaneInput {
 
     pub fn source_id(&self) -> Option<DiffSourceId> {
         match self {
-            Self::Repository { .. } => self
-                .repository()
-                .map(|repo| DiffSourceId::Repository(repo.id)),
+            Self::Repository { state, binding } => {
+                let binding = (*binding)?;
+                binding.repository(state)?;
+                Some(DiffSourceId::Repository(binding))
+            }
             Self::Snapshot { .. } => Some(DiffSourceId::Snapshot),
         }
     }
@@ -142,7 +144,7 @@ impl DiffPaneInput {
         if self.shows_linked_worktree() {
             return None;
         }
-        repo.status_entry_for_path(area, path)
+        crate::view::status_position_cache::status_entry_for_path(repo, area, path)
     }
 
     pub fn shows_linked_worktree(&self) -> bool {
@@ -223,6 +225,11 @@ mod tests {
             repos: vec![replacement],
             ..AppState::test_default()
         });
+        assert_ne!(
+            input.source_id(),
+            DiffPaneInput::selected(Arc::clone(&reopened)).source_id(),
+            "a new opening can reuse both the repository id and the file revisions"
+        );
         let stale = DiffPaneInput::Repository {
             state: reopened,
             binding: Some(binding),

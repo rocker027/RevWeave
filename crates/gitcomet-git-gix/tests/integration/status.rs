@@ -534,5 +534,6 @@ struct ConflictStageFixture {
 mod bare_repository;
 mod conflicts_and_mergetool;
 mod repository_operations;
+mod reviewed_discard;
 mod stash_and_staging;
 mod status_and_diff;

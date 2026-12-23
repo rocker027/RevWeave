@@ -399,33 +399,33 @@ fn build_single_markdown_preview_document_from_deleted_markdown_table_preview_pa
 
 #[test]
 fn prepared_syntax_document_key_includes_repo_rev_path_and_view_mode() {
+    let source = |id| {
+        let repo = RepoState::new_opening(
+            id,
+            gitcomet_core::domain::RepoSpec {
+                workdir: PathBuf::from("/repository"),
+            },
+        );
+        DiffSourceId::Repository(
+            crate::view::panes::diff::input::RepositoryBinding::selected(&repo),
+        )
+    };
+    let repo = source(RepoId(7));
     let path = Path::new("src/lib.rs");
-    let base = prepared_syntax_document_key(
-        RepoId(7).into(),
-        42,
-        path,
-        PreparedSyntaxViewMode::FileDiffSplitRight,
-    );
-    let different_rev = prepared_syntax_document_key(
-        RepoId(7).into(),
-        43,
-        path,
-        PreparedSyntaxViewMode::FileDiffSplitRight,
-    );
-    let different_view_mode = prepared_syntax_document_key(
-        RepoId(7).into(),
-        42,
-        path,
-        PreparedSyntaxViewMode::FileDiffSplitLeft,
-    );
+    let base =
+        prepared_syntax_document_key(repo, 42, path, PreparedSyntaxViewMode::FileDiffSplitRight);
+    let different_rev =
+        prepared_syntax_document_key(repo, 43, path, PreparedSyntaxViewMode::FileDiffSplitRight);
+    let different_view_mode =
+        prepared_syntax_document_key(repo, 42, path, PreparedSyntaxViewMode::FileDiffSplitLeft);
     let different_repo = prepared_syntax_document_key(
-        RepoId(8).into(),
+        source(RepoId(8)),
         42,
         path,
         PreparedSyntaxViewMode::FileDiffSplitRight,
     );
     let different_path = prepared_syntax_document_key(
-        RepoId(7).into(),
+        repo,
         42,
         Path::new("src/main.rs"),
         PreparedSyntaxViewMode::FileDiffSplitRight,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::localization::Language;
 
 /// The file arrows' state: where the file sits and which way it can step.
 pub(in crate::view) struct DiffBarNav {
@@ -16,30 +17,35 @@ pub(in crate::view) struct StageAction {
     pub(in crate::view) area: DiffArea,
     /// More than one when a status multi-selection wins, as it does for Space.
     pub(in crate::view) files: usize,
+    language: Language,
 }
 
 impl StageAction {
-    /// "Stage", "Unstage", or "Stage (3)" for a selection, as the status
-    /// sections count theirs.
+    fn verb(self) -> &'static str {
+        match self.area {
+            DiffArea::Unstaged => self.language.text("Stage", "暫存"),
+            DiffArea::Staged => self.language.text("Unstage", "取消暫存"),
+        }
+    }
+
     pub(in crate::view) fn label(self) -> String {
-        let word = match self.area {
-            DiffArea::Unstaged => "Stage",
-            DiffArea::Staged => "Unstage",
-        };
+        let verb = self.verb();
         match self.files {
-            1 => word.to_string(),
-            n => format!("{word} ({n})"),
+            1 => verb.to_owned(),
+            n => format!("{verb} ({n})"),
         }
     }
 
     fn tooltip(self) -> String {
-        let word = match self.area {
-            DiffArea::Unstaged => "Stage",
-            DiffArea::Staged => "Unstage",
-        };
-        match self.files {
-            1 => format!("{word} this file"),
-            n => format!("{word} the {n} selected files"),
+        let verb = self.verb();
+        match (self.language, self.files) {
+            (Language::English, 1) => format!("{verb} this file and keep it open"),
+            (Language::TraditionalChinese, 1) => match self.area {
+                DiffArea::Unstaged => "暫存此檔案並在暫存區繼續檢視".into(),
+                DiffArea::Staged => "取消暫存此檔案並在工作區繼續檢視".into(),
+            },
+            (Language::English, n) => format!("{verb} the {n} selected files"),
+            (Language::TraditionalChinese, n) => format!("{verb}選取的 {n} 個檔案"),
         }
     }
 }
@@ -121,7 +127,11 @@ impl DiffRenderer {
             .as_ref()
             .and_then(|nav| nav.selected_paths(repo_id, area, &path, cx))
             .map_or(1, |paths| paths.len());
-        Some(StageAction { area, files })
+        Some(StageAction {
+            area,
+            files,
+            language: Language::current(cx),
+        })
     }
 
     fn stage_button(
@@ -296,7 +306,9 @@ impl DiffRenderer {
                          cx: &mut gpui::Context<Self>| {
                 components::nav_arrow_button(id, icon, theme, scale, enabled)
                     .on_click(theme, cx, move |this, _e, window, cx| {
-                        if this.try_select_adjacent_diff_file(repo_id, delta, window, cx) {
+                        if this.try_select_adjacent_diff_file(repo_id, delta, window, cx)
+                            && this.hosted_decor.is_some()
+                        {
                             cx.notify();
                         }
                     })
@@ -431,9 +443,51 @@ mod tests {
 
     #[test]
     fn the_stage_button_names_its_direction_and_a_selections_size() {
-        let action = |area, files| StageAction { area, files }.label();
+        let action = |area, files| {
+            StageAction {
+                area,
+                files,
+                language: Language::English,
+            }
+            .label()
+        };
         assert_eq!(action(DiffArea::Unstaged, 1), "Stage");
         assert_eq!(action(DiffArea::Staged, 1), "Unstage");
         assert_eq!(action(DiffArea::Unstaged, 3), "Stage (3)");
+    }
+
+    #[test]
+    fn stage_hints_distinguish_a_retained_file_from_a_batch_in_both_languages() {
+        for language in Language::ALL {
+            let action = |area, files| StageAction {
+                area,
+                files,
+                language,
+            };
+            let stage = action(DiffArea::Unstaged, 1);
+            let unstage = action(DiffArea::Staged, 1);
+            assert_eq!(stage.label(), language.text("Stage", "暫存"));
+            assert_eq!(unstage.label(), language.text("Unstage", "取消暫存"));
+            assert_eq!(
+                stage.tooltip(),
+                language.text(
+                    "Stage this file and keep it open",
+                    "暫存此檔案並在暫存區繼續檢視"
+                )
+            );
+            assert_eq!(
+                unstage.tooltip(),
+                language.text(
+                    "Unstage this file and keep it open",
+                    "取消暫存此檔案並在工作區繼續檢視"
+                )
+            );
+            let batch = action(DiffArea::Unstaged, 3);
+            assert_eq!(batch.label(), language.text("Stage (3)", "暫存 (3)"));
+            assert_eq!(
+                batch.tooltip(),
+                language.text("Stage the 3 selected files", "暫存選取的 3 個檔案")
+            );
+        }
     }
 }

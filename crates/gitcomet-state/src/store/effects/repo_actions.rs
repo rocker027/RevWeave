@@ -2,6 +2,7 @@ use crate::model::{BranchExistsPromptOperation, BranchExistsPromptState};
 use crate::msg::{InternalMsg, Msg, RepoActionKind, RepoPathList};
 use crate::store::repository_runtime::RepositoryRuntimes;
 use gitcomet_core::auth::StagedGitAuth;
+use gitcomet_core::domain::DiscardTarget;
 use gitcomet_core::error::{Error, ErrorKind, GitFailureId};
 use gitcomet_core::services::{
     CheckoutRemoteBranchMode, GitBackend, GitHooks, GitRepository, GraphRemoteCheckoutOutcome,
@@ -1174,15 +1175,13 @@ pub(super) fn schedule_discard_worktree_changes_paths(
     paths: Vec<PathBuf>,
     unstaged_only: bool,
 ) {
-    let context = paths_context(&paths, "files");
     let completed_paths = paths.clone().into();
-    schedule_repo_action_with_hook(
+    schedule_discard_paths(
         executor,
         repos,
         msg_tx,
         repo_id,
-        RepoActionKind::DiscardWorktreeChangesPaths,
-        context,
+        completed_paths,
         move |repo| {
             let unique = dedup_paths(paths);
             let refs = unique.iter().map(|p| p.as_path()).collect::<Vec<_>>();
@@ -1192,6 +1191,47 @@ pub(super) fn schedule_discard_worktree_changes_paths(
                 repo.discard_worktree_changes(&refs)
             }
         },
+    );
+}
+
+pub(super) fn schedule_discard_reviewed(
+    executor: &TaskExecutor,
+    repos: &RepositoryRuntimes,
+    msg_tx: StoreWorkerSender,
+    repo_id: RepoId,
+    targets: Arc<[DiscardTarget]>,
+) {
+    let paths = targets
+        .iter()
+        .map(|target| target.entry.path.clone())
+        .collect();
+    schedule_discard_paths(
+        executor,
+        repos,
+        msg_tx,
+        repo_id,
+        RepoPathList::new(paths),
+        move |repo| repo.discard_reviewed_changes(&targets),
+    );
+}
+
+fn schedule_discard_paths(
+    executor: &TaskExecutor,
+    repos: &RepositoryRuntimes,
+    msg_tx: StoreWorkerSender,
+    repo_id: RepoId,
+    completed_paths: RepoPathList,
+    run: impl FnOnce(Arc<dyn GitRepository>) -> Result<(), Error> + Send + 'static,
+) {
+    let context = paths_context(completed_paths.as_slice(), "files");
+    schedule_repo_action_with_hook(
+        executor,
+        repos,
+        msg_tx,
+        repo_id,
+        RepoActionKind::DiscardWorktreeChangesPaths,
+        context,
+        run,
         |_msg_tx, _repo_id, _result| {},
         move |repo_id, result| InternalMsg::RepoPathsActionFinished {
             repo_id,

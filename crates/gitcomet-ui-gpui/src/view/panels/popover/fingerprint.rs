@@ -25,6 +25,36 @@ pub(super) fn notify_fingerprint(
     hash_popover_kind(popover, &mut hasher);
     if matches!(
         popover,
+        PopoverKind::DiscardChangesConfirm { .. }
+            | PopoverKind::DiscardFolderChangesConfirm { .. }
+            | PopoverKind::DiscardAllConfirm { .. }
+            | PopoverKind::Repo {
+                kind: RepoPopoverKind::Submodule(SubmodulePopoverKind::RemoveConfirm { .. }),
+                ..
+            }
+    ) {
+        state.active_repo.hash(&mut hasher);
+        if let Some(repo) = repo_for_popover(state, popover, binding) {
+            use gitcomet_state::model::LoadKind;
+            repo.lifetime_id().hash(&mut hasher);
+            repo.worktree_status_cache_rev().hash(&mut hasher);
+            repo.staged_status_cache_rev().hash(&mut hasher);
+            repo.submodules_rev.hash(&mut hasher);
+            repo.file_discard_busy().hash(&mut hasher);
+            std::mem::discriminant(&repo.open).hash(&mut hasher);
+            std::mem::discriminant(&repo.submodules).hash(&mut hasher);
+            repo.ops_rev.hash(&mut hasher);
+            for lane in [
+                LoadKind::WorktreeStatus,
+                LoadKind::StagedStatus,
+                LoadKind::Submodules,
+            ] {
+                repo.loads_in_flight.is_in_flight(lane).hash(&mut hasher);
+            }
+        }
+    }
+    if matches!(
+        popover,
         PopoverKind::CommitMenu { .. } | PopoverKind::BranchMenu { .. }
     ) {
         state.git_log_settings.show_history_tags.hash(&mut hasher);

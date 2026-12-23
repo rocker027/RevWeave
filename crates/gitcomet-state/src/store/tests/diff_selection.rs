@@ -286,6 +286,7 @@ mod completion_identities;
 mod editor_navigation;
 mod gitlinks;
 mod preview_loading;
+mod reviewed_discard;
 mod submodules;
 mod worktree_navigation;
 

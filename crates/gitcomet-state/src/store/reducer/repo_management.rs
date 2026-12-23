@@ -232,6 +232,11 @@ fn clear_cancelled_repo_loading(repo_state: &mut RepoState) {
     diff_changed |= clear_loading(&mut repo_state.diff_state.diff_preview_text_file);
     diff_changed |= clear_loading(&mut repo_state.diff_state.submodule_summary);
     diff_changed |= clear_loading(&mut repo_state.diff_state.diff_file_image);
+    if clear_loading(&mut repo_state.diff_state.text_attributes) {
+        repo_state.diff_state.text_attributes_rev =
+            repo_state.diff_state.text_attributes_rev.wrapping_add(1);
+        diff_changed = true;
+    }
     if let Some(inline) = repo_state.diff_state.inline_submodule_diff.as_mut() {
         let mut inline_changed = false;
         inline_changed |= clear_loading(&mut inline.diff);
@@ -381,7 +386,7 @@ pub(in crate::store) fn park_repository(repo: &mut RepoState, repos: &mut Reposi
     repo.bump_diff_state_rev();
     repo.file_browser.entries = Loadable::NotLoaded;
     repo.file_browser.stale = true;
-    repo.file_browser.file_browser_rev = repo.file_browser.file_browser_rev.wrapping_add(1);
+    repo.file_browser.bump_rev();
     repo.set_status(Loadable::NotLoaded);
     repo.set_worktree_status(Loadable::NotLoaded);
     repo.set_staged_status(Loadable::NotLoaded);
@@ -1148,8 +1153,14 @@ fn fill_set_active_repo_inline_impl(
             .iter_mut()
             .find(|repo| Some(repo.id) == previous_active)
         {
+            // The file and attributes can still be arriving after the patch.
+            // Cancellation resets Loading to NotLoaded, so record that now.
+            let diff = &previous.diff_state;
             previous.left_mid_refresh = previous.loads_in_flight.any_in_flight()
-                || previous.diff_state.diff_reload_in_flight;
+                || diff.diff_reload_in_flight
+                || diff.diff_file.is_loading()
+                || diff.diff_file_image.is_loading()
+                || diff.text_attributes.is_loading();
         }
         append_cancel_loads_for_deactivated_repo(state, previous_active, effects);
     }
@@ -1244,8 +1255,16 @@ fn fill_set_active_repo_inline_impl(
     // re-running the full refresh fan-out in that case: prioritize the minimum set that
     // keeps the UI correct and responsive.
     let file_browser_load = file_browser_load_for_active_files_mode(sidebar_mode, repo_state);
+    // A conflict reads its stages separately, so it cannot rely on the
+    // combined diff effect to finish a cancelled attribute read.
+    let reload_conflict_attributes = matches!(
+        selected_diff_reload,
+        Some(SelectedDiffReload::ConflictCurrent | SelectedDiffReload::Conflict(_))
+    ) && (!unchanged
+        || repo_state.diff_state.text_attributes.ready().is_none());
     let extra_effect_capacity = background_metadata_effect_capacity()
         + usize::from(selected_diff_reload.is_some())
+        + usize::from(reload_conflict_attributes)
         + selected_history_reloads.len()
         + usize::from(persist_effect.is_some())
         + usize::from(changed)
@@ -1306,6 +1325,7 @@ fn fill_set_active_repo_inline_impl(
                 append_start_conflict_target_reload(effects, repo_state, &conflict_path);
             }
             SelectedDiffReload::Diff(load_plan) => {
+                super::util::mark_selected_diff_reloading(repo_state, load_plan);
                 super::util::mark_text_attributes_loading(repo_state);
                 effects.push(Effect::LoadSelectedDiff {
                     repo_id,
@@ -1317,6 +1337,9 @@ fn fill_set_active_repo_inline_impl(
                 });
             }
         }
+    }
+    if reload_conflict_attributes {
+        effects.extend(super::util::reload_selected_text_attributes(repo_state));
     }
     append_selected_history_reload_effects(repo_id, repo_state, selected_history_reloads, effects);
     if changed {
@@ -1587,12 +1610,14 @@ pub(super) fn repo_opened_ok(
                 super::effects::retarget_file_browser(repo_state, source);
             } else {
                 repo_state.file_browser.entries = Loadable::Ready(Arc::new(Vec::new()));
+                repo_state.file_browser.bump_rev();
             }
         }
         if let Some(snapshot) = preferences {
             repo_state.history_state.history_scope = snapshot.preferences.history_mode;
             repo_state.file_browser.show_hidden = snapshot.preferences.show_hidden_files;
             repo_state.file_browser.show_ignored = snapshot.preferences.show_ignored_files;
+            repo_state.file_browser.bump_rev();
             repo_state.shared_preferences = Some(snapshot);
             repo_state.branch_sidebar_rev += 1;
         }
@@ -1698,9 +1723,12 @@ pub(super) fn repo_opened_ok(
                         append_start_conflict_target_reload(&mut effects, repo_state, &path);
                     }
                     None => {
-                        effects.extend(super::util::diff_reload_effects(
-                            inputs, repo_state, repo_id, target,
-                        ));
+                        super::util::reissue_selected_diff(
+                            inputs,
+                            repo_state,
+                            target,
+                            &mut effects,
+                        );
                     }
                 }
                 // A file selected while the backend was reopening may still

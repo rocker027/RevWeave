@@ -908,6 +908,16 @@ pub struct FileStatus {
     pub conflict: Option<FileConflictKind>,
 }
 
+/// What a user reviewed before discarding a file. A worktree entry takes
+/// precedence over a staged entry for the same path. This identifies the
+/// operation and its scope, not a snapshot of the file's contents.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscardTarget {
+    pub entry: FileStatus,
+    pub area: DiffArea,
+    pub submodule: Option<Box<Submodule>>,
+}
+
 /// `None` means unknown: binary, a submodule, over the size cap, in a change
 /// set over the file cap, unreadable or gone when read, or content left unread
 /// (an LFS or annex payload).

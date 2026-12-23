@@ -608,6 +608,31 @@ fn review_clicking_previewed_file_clears_directory_cursor(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn empty_status_search_does_not_claim_the_working_tree_is_clean(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    prepare(cx, &view);
+    let repo = working_copy_repo(&["index.rs"], &["worktree.rs"]);
+    apply_state(cx, &view, app_state_with_active_repo(repo));
+    focus_status(cx, &view, StatusSection::CombinedUnstaged);
+    assert!(cx.debug_bounds("stage_all_button").is_some());
+    cx.simulate_keystrokes("secondary-f");
+    draw_and_drain_test_window(cx);
+    cx.simulate_input("missing-file");
+    draw_and_drain_test_window(cx);
+    assert!(review_search_input_focused(cx, &view));
+    assert!(cx.debug_bounds("status_unstaged_empty").is_none());
+    assert!(cx.debug_bounds("status_unstaged_filtered").is_some());
+    assert!(cx.debug_bounds("stage_all_button").is_none());
+    assert!(cx.debug_bounds("unstage_all_button").is_some());
+    cx.simulate_keystrokes("escape");
+    draw_and_drain_test_window(cx);
+    assert!(cx.debug_bounds("status_unstaged_filtered").is_none());
+    assert!(cx.debug_bounds("stage_all_button").is_some());
+}
+
+#[gpui::test]
 fn review_staged_search_returns_focus_to_staged_results(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     let (view, cx) =

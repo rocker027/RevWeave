@@ -148,8 +148,10 @@ impl SidebarPaneView {
             .into_iter()
             .map(|row| (row.path, row.handle))
             .collect();
-        if page_width.is_some() && self.worktree_overview.is_some() {
-            return self.overview_page(previous, theme, cx);
+        if let Some(width) = page_width
+            && self.worktree_overview.is_some()
+        {
+            return self.overview_page(previous, width, theme, cx);
         }
         if let Some(panel) = self.render_worktree_sync(theme, cx) {
             return panel;

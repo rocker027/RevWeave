@@ -174,53 +174,26 @@ pub(in crate::view) fn indexed_line_byte_range(
     gitcomet_core::text_utils::line_byte_range(line_starts, source_len, line_ix)
 }
 
-/// Number of logical rows produced by `split('\n')` (always at least 1).
-pub(in crate::view::panes::diff) fn split_line_count(text: &str) -> usize {
-    count_newlines(text).saturating_add(1)
-}
-
-/// Byte range of line content at `line_ix` (without trailing newline).
-///
-/// Uses `split('\n')` row semantics, so trailing newline creates a final empty row.
-pub(in crate::view::panes::diff) fn line_content_byte_range_for_index(
-    text: &str,
-    line_ix: usize,
-) -> Option<Range<usize>> {
-    let line_count = split_line_count(text);
-    if line_ix >= line_count {
-        return None;
+/// Resolve one output edit from the rope's row summaries. A trailing LF
+/// leaves an editable empty row. Out-of-range source rows append a new line.
+pub(in crate::view::panes::diff) fn resolved_output_line_edit<'a>(
+    snapshot: &crate::kit::text_model::TextModelSnapshot,
+    row: Option<usize>,
+    replacement: &'a str,
+) -> (usize, Range<usize>, std::borrow::Cow<'a, str>) {
+    if let Some(row) = row.filter(|&row| row < snapshot.line_count()) {
+        return (row, snapshot.line_range(row), replacement.into());
     }
-    let line_starts = build_line_starts(text);
-    let text_len = text.len();
-    let start = line_starts.get(line_ix).copied().unwrap_or(text_len);
-    let mut end = line_starts
-        .get(line_ix.saturating_add(1))
-        .copied()
-        .unwrap_or(text_len)
-        .min(text_len);
-    if end > start && text.as_bytes().get(end.saturating_sub(1)) == Some(&b'\n') {
-        end = end.saturating_sub(1);
+    let end = snapshot.rope().max_point();
+    let needs_break = end.column != 0;
+    let target = end.row as usize + usize::from(needs_break);
+    let mut insertion = String::with_capacity(replacement.len().saturating_add(2));
+    if needs_break {
+        insertion.push('\n');
     }
-    Some(start..end)
-}
-
-/// Build insertion text for appending one logical line to output.
-pub(in crate::view::panes::diff) fn append_line_insertion_text(
-    existing: &str,
-    line: &str,
-) -> String {
-    let needs_leading_newline = !existing.is_empty() && !existing.ends_with('\n');
-    let mut out = String::with_capacity(
-        line.len()
-            .saturating_add(1)
-            .saturating_add(usize::from(needs_leading_newline)),
-    );
-    if needs_leading_newline {
-        out.push('\n');
-    }
-    out.push_str(line);
-    out.push('\n');
-    out
+    insertion.push_str(replacement);
+    insertion.push('\n');
+    (target, snapshot.len()..snapshot.len(), insertion.into())
 }
 
 fn line_index_for_byte_offset(line_starts: &[usize], byte_offset: usize) -> usize {
@@ -289,6 +262,36 @@ pub(in crate::view::panes::diff) fn slice_text_by_line_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_output_line_edits_keep_split_rows_and_skip_full_document_caches() {
+        use crate::kit::text_model::TextModel;
+
+        for text in ["", "\n", "一\n\n二", "一\r\n二\n", "x\r", "🦀\t字\n"] {
+            let model = TextModel::from(text);
+            let snapshot = model.snapshot_without_caches();
+            let rows: Vec<_> = text.split('\n').collect();
+            for requested in (0..=rows.len()).map(Some).chain([None, Some(usize::MAX)]) {
+                let (target, range, insert) = resolved_output_line_edit(&snapshot, requested, "新");
+                let mut actual = text.to_string();
+                actual.replace_range(range, &insert);
+                let mut expected = rows.clone();
+                if let Some(ix) = requested.filter(|&ix| ix < rows.len()) {
+                    assert_eq!(target, ix);
+                    expected[ix] = "新";
+                } else {
+                    assert_eq!(target, text.lines().count());
+                    if expected.last() == Some(&"") {
+                        expected.pop();
+                    }
+                    expected.extend(["新", ""]);
+                }
+                assert_eq!(actual, expected.join("\n"), "{text:?} at {requested:?}");
+            }
+            assert!(!snapshot.is_materialized());
+            assert!(!snapshot.is_line_index_built());
+        }
+    }
 
     #[test]
     fn indexed_line_count_returns_zero_for_empty_text() {

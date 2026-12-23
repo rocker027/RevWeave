@@ -1396,6 +1396,9 @@ mod tests {
                 elapsed
             })
             .collect();
+        // Wait for an active write and supersede any queued one before the
+        // fixture directory disappears. Keep the flush outside the timings.
+        writer.write_now(&workspaces);
         println!(
             "timing workspace_persist sync_median={:?} queued_median={:?}",
             median(sync),

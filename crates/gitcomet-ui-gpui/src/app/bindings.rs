@@ -114,16 +114,28 @@ pub(super) fn install_app_actions(cx: &mut App, backend: Arc<dyn GitBackend>) {
         cx.defer(close_active_window_or_warn);
     });
     cx.on_action(|_: &PreviousRepository, cx| {
-        cx.defer(|cx| {
-            let _ = update_active_normal_gitcomet_window(cx, |view, cx| {
-                view.activate_previous_repo_tab(cx)
-            });
+        defer_window_navigation(cx, |view, cx| {
+            view.activate_previous_repo_tab(cx);
         });
     });
     cx.on_action(|_: &NextRepository, cx| {
-        cx.defer(|cx| {
-            let _ = update_active_normal_gitcomet_window(cx, |view, cx| {
-                view.activate_next_repo_tab(cx)
+        defer_window_navigation(cx, |view, cx| {
+            view.activate_next_repo_tab(cx);
+        });
+    });
+    cx.on_action(|action: &ActivateRepositoryTab, cx| {
+        let id = cx
+            .current_window_id()
+            .or_else(|| cx.active_window().map(|w| w.window_id()));
+        let Some(entry) = id.and_then(|id| normal_gitcomet_window_by_id(cx, id)) else {
+            return;
+        };
+        let index = action.index;
+        cx.defer(move |cx| {
+            let _ = entry.handle.update(cx, |_, window, cx| {
+                let _ = entry.view.update(cx, |view, cx| {
+                    view.handle_repository_number(index, window, cx);
+                });
             });
         });
     });
@@ -185,34 +197,34 @@ fn step_window_ui_scale(cx: &mut App, step: fn(u32) -> u32) {
 /// window's view tree. A window handler stops propagation when it acts.
 pub(super) fn install_global_diff_navigation_actions(cx: &mut App) {
     cx.on_action(|_: &crate::view::FocusNextReviewPane, cx| {
-        defer_global_diff_navigation(cx, |view, cx| view.defer_review_cycle(false, cx));
+        defer_window_navigation(cx, |view, cx| view.defer_review_cycle(false, cx));
     });
     cx.on_action(|_: &crate::view::FocusPreviousReviewPane, cx| {
-        defer_global_diff_navigation(cx, |view, cx| view.defer_review_cycle(true, cx));
+        defer_window_navigation(cx, |view, cx| view.defer_review_cycle(true, cx));
     });
     cx.on_action(|_: &DiffPrevFile, cx| {
-        defer_global_diff_navigation(cx, |view, cx| {
+        defer_window_navigation(cx, |view, cx| {
             view.defer_adjacent_diff_file_navigation(-1, cx);
         });
     });
     cx.on_action(|_: &DiffNextFile, cx| {
-        defer_global_diff_navigation(cx, |view, cx| {
+        defer_window_navigation(cx, |view, cx| {
             view.defer_adjacent_diff_file_navigation(1, cx);
         });
     });
     cx.on_action(|_: &DiffPrevChange, cx| {
-        defer_global_diff_navigation(cx, |view, cx| {
+        defer_window_navigation(cx, |view, cx| {
             view.defer_diff_change_navigation(true, cx);
         });
     });
     cx.on_action(|_: &DiffNextChange, cx| {
-        defer_global_diff_navigation(cx, |view, cx| {
+        defer_window_navigation(cx, |view, cx| {
             view.defer_diff_change_navigation(false, cx);
         });
     });
 }
 
-fn defer_global_diff_navigation(
+fn defer_window_navigation(
     cx: &mut App,
     navigate: impl FnOnce(&mut GitCometView, &mut gpui::Context<GitCometView>) + 'static,
 ) {
@@ -236,6 +248,10 @@ pub(super) fn install_global_diff_shortcut_fallback(cx: &mut App) {
         // every other change block.
         let line_key = crate::view::is_diff_line_key(&event.keystroke);
         if event.action.is_some()
+            // A Space outside the window's capture path could be an OS repeat.
+            // KeystrokeEvent has discarded KeyDownEvent::is_held by now.
+            || (event.keystroke.key == "space"
+                && !event.context_stack.iter().any(|context| context.contains("ReviewWindow")))
             || !(line_key || is_diff_shortcut_candidate(&event.keystroke))
             || event.context_stack.iter().any(|context| {
                 context.contains("TextInput")
@@ -259,6 +275,12 @@ pub(super) fn install_global_diff_shortcut_fallback(cx: &mut App) {
             .try_global::<GitCometWindowRegistry>()
             .and_then(|registry| registry.windows.get(&window_id))
             .filter(|entry| entry.diff_fallback_enabled)
+            .filter(|entry| {
+                entry
+                    .view
+                    .upgrade()
+                    .is_some_and(|view| view.read(cx).allows_global_diff_fallback(window, cx))
+            })
             .cloned()
         else {
             return;

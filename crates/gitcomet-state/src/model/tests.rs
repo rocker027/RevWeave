@@ -821,6 +821,43 @@ fn status_entry_for_path_prefers_split_lane_entries() {
 }
 
 #[test]
+fn a_failed_status_lane_cannot_resurrect_old_paths_from_the_combined_snapshot() {
+    let mut repo = new_repo();
+    let combined = Arc::new(RepoStatus {
+        unstaged: Arc::new(vec![file_status("old-work.rs", FileStatusKind::Modified)]),
+        staged: Arc::new(vec![file_status("old-index.rs", FileStatusKind::Added)]),
+    });
+    repo.set_status(Loadable::Ready(combined.clone()));
+    repo.set_worktree_status(Loadable::Error("cannot read worktree".into()));
+    assert!(repo.worktree_status_entries().is_none());
+    assert!(
+        repo.status_entry_for_path(DiffArea::Unstaged, "old-work.rs".as_ref())
+            .is_none()
+    );
+    assert_eq!(
+        repo.staged_status_entries(),
+        Some(combined.staged.as_slice())
+    );
+    repo.set_worktree_status(Loadable::Ready(Vec::new()));
+    repo.set_staged_status(Loadable::Error("cannot read index".into()));
+    assert!(repo.staged_status_entries().is_none());
+    assert!(repo.status_entries_for_area(DiffArea::Staged).is_none());
+    assert_eq!(repo.worktree_status_entries(), Some([].as_slice()));
+
+    // A subsequent full read can match the old aggregate and still repair
+    // both lanes. It must not get dropped as an unchanged payload.
+    repo.set_status(Loadable::Ready(combined.clone()));
+    assert_eq!(
+        repo.worktree_status_entries(),
+        Some(combined.unstaged.as_slice())
+    );
+    assert_eq!(
+        repo.staged_status_entries(),
+        Some(combined.staged.as_slice())
+    );
+}
+
+#[test]
 fn nothing_to_commit_depends_on_staged_entries_not_unstaged_work() {
     let mut repo = new_repo();
     repo.set_staged_status(Loadable::Ready(vec![]));

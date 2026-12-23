@@ -3579,6 +3579,23 @@ fn f10_active_finish_run_blocks_conflicting_mutations_and_allows_conflict_tools(
         );
     }
 
+    // There will be no patch completion to release a pending line edit.
+    let before = state.repos[0].ops_rev;
+    let in_flight = state.repos[0].local_actions_in_flight;
+    let effects = step_reduce(
+        &mut state,
+        &mut repos,
+        &id_alloc,
+        Msg::ApplyWorktreePatch {
+            repo_id,
+            patch: "@@ -1 +1 @@\n-old\n+new\n".to_string().into(),
+            reverse: true,
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.repos[0].ops_rev, before + 1);
+    assert_eq!(state.repos[0].local_actions_in_flight, in_flight);
+
     // Conflict resolution tools (MergeAbort, StagePath) remain allowed per §7.4.
     let abort_effects = step_reduce(
         &mut state,

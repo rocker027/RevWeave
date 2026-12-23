@@ -38,6 +38,7 @@ mod integrations;
 mod large_file_tools_lifecycle;
 mod preferences;
 mod restoration;
+mod search;
 mod terminal;
 mod workspaces;
 

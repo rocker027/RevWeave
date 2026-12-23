@@ -1,3 +1,4 @@
+use super::diff_loading::DiffProgress;
 use super::*;
 
 fn file_diff_ready_shows_processing(
@@ -329,9 +330,7 @@ impl DiffRenderer {
                 DiffFileImageState::NotLoaded => {
                     components::empty_state(theme, "Diff", "Select a file.").into_any_element()
                 }
-                DiffFileImageState::Loading => {
-                    components::empty_state(theme, "Diff", "Loading").into_any_element()
-                }
+                DiffFileImageState::Loading => self.diff_progress(DiffProgress::Image, window, cx),
                 DiffFileImageState::Error(e) => {
                     self.diff_raw_input.update(cx, |input, cx| {
                         input.set_text(e, cx);
@@ -358,8 +357,7 @@ impl DiffRenderer {
                         has_file,
                         self.is_file_image_diff_view_active(),
                     ) {
-                        components::empty_state(theme, "Diff", "Processing image...")
-                            .into_any_element()
+                        self.diff_progress(DiffProgress::Image, window, cx)
                     } else if self.file_image_diff_cache_failed {
                         components::empty_state(theme, "Diff", "Preview unavailable.")
                             .into_any_element()
@@ -503,12 +501,12 @@ impl DiffRenderer {
                     components::empty_state(theme, "Diff", "Select a file.").into_any_element()
                 }
                 DiffFileState::Loading => {
-                    let label = if wants_markdown_preview || wants_diagram_preview {
-                        "Preview"
+                    let phase = if wants_markdown_preview || wants_diagram_preview {
+                        DiffProgress::Preview
                     } else {
-                        "Diff"
+                        DiffProgress::Diff
                     };
-                    components::empty_state(theme, label, "Loading").into_any_element()
+                    self.diff_progress(phase, window, cx)
                 }
                 DiffFileState::Error(e) => {
                     if wants_markdown_preview || wants_diagram_preview {
@@ -548,8 +546,7 @@ impl DiffRenderer {
                         self.ensure_file_markdown_preview_cache(cx);
                         match &self.diff_markdown.preview {
                             Loadable::NotLoaded | Loadable::Loading => {
-                                components::empty_state(theme, "Preview", "Processing preview...")
-                                    .into_any_element()
+                                self.diff_progress(DiffProgress::Preview, window, cx)
                             }
                             Loadable::Error(e) => {
                                 components::empty_state(theme, "Preview", e.clone())
@@ -608,8 +605,7 @@ impl DiffRenderer {
                         self.file_diff_cache_inflight.is_some(),
                         self.file_diff_cache_content_signature.is_some(),
                     ) {
-                        components::empty_state(theme, "Diff", "Processing file...")
-                            .into_any_element()
+                        self.diff_progress(DiffProgress::Preparing, window, cx)
                     } else {
                         self.render_text_diff(theme, text_rows_rendered, window, cx)
                     }
@@ -726,7 +722,8 @@ impl DiffRenderer {
                 diagram_heights: diagram_heights.clone(),
                 hovered_link: this.markdown_interaction.hovered_link.clone(),
                 change_extents: Some(this.diff_markdown.change_extents.clone()),
-                layout: this.diff_markdown.layouts[side].clone(),
+                layout: this.diff_markdown.layouts[usize::from(region == DiffTextRegion::Inline)]
+                    .clone(),
                 // Only the split's new side is parsed from the working-tree file.
                 disclosures: None,
                 flush_left: false,
@@ -734,10 +731,9 @@ impl DiffRenderer {
                     && this.markdown_preview_tasks_editable(),
             };
         let body = match self.diff_view {
-            DiffViewMode::Inline => rows::render_markdown_document_with_blocks(
+            DiffViewMode::Inline => rows::render_markdown_diff_inline(
                 tab_width,
-                &preview.inline,
-                &preview.inline_blocks,
+                &preview,
                 &context(self, DiffTextRegion::Inline, 2),
             ),
             DiffViewMode::Split => rows::render_markdown_diff_split(

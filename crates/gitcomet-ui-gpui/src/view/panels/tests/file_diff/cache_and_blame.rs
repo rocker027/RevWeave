@@ -2,6 +2,7 @@ use super::*;
 
 mod blame;
 mod images;
+mod inflight;
 mod revision_invalidation;
 mod search;
 mod syntax_documents;

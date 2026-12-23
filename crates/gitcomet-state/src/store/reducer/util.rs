@@ -511,10 +511,9 @@ pub(super) fn apply_selected_diff_load_plan_state_with_reload_mode(
         }
     }
 
-    // Blanking leaves nothing stale to build a patch out of, so only the keeping
-    // mode raises the flag — and it lowers it again, which is what stops a
-    // target change from stranding it set.
-    repo_state.diff_state.diff_reload_in_flight = matches!(mode, DiffReloadMode::KeepLoaded);
+    // Only a patch reply clears the guard. Preview-only targets never send one.
+    repo_state.diff_state.diff_reload_in_flight =
+        load_plan.load_patch_diff && matches!(mode, DiffReloadMode::KeepLoaded);
 
     repo_state.diff_state.diff = if load_plan.load_patch_diff {
         reloading(&repo_state.diff_state.diff, mode)
@@ -599,13 +598,7 @@ pub(super) fn selected_conflict_target<'a>(
         .map(|_| SelectedConflictTarget::Path(path.as_path()))
 }
 
-pub(super) fn diff_reload_effect_count(
-    inputs: &ReducerInputs,
-    repo_state: &RepoState,
-    target: &DiffTarget,
-) -> usize {
-    let plan = selected_diff_load_plan(inputs, repo_state, target);
-
+fn diff_reload_effect_count(plan: SelectedDiffLoadPlan) -> usize {
     let mut count = usize::from(plan.load_patch_diff);
     if plan.load_submodule_summary {
         count += 1;
@@ -669,20 +662,38 @@ pub(super) fn diff_reload_effects(
     repo_id: RepoId,
     target: DiffTarget,
 ) -> Vec<Effect> {
-    let mut effects = Vec::with_capacity(diff_reload_effect_count(inputs, repo_state, &target));
-    append_diff_reload_effects(inputs, &mut effects, repo_state, repo_id, target);
+    let plan = selected_diff_load_plan(inputs, repo_state, &target);
+    let mut effects = Vec::with_capacity(diff_reload_effect_count(plan));
+    append_diff_reload_effects(&mut effects, repo_id, target, plan);
     effects
 }
 
-pub(super) fn append_diff_reload_effects(
+pub(super) fn reissue_selected_diff(
     inputs: &ReducerInputs,
-    effects: &mut impl EffectAccumulator,
-    repo_state: &RepoState,
-    repo_id: RepoId,
+    repo_state: &mut RepoState,
     target: DiffTarget,
+    effects: &mut impl EffectAccumulator,
 ) {
     let plan = selected_diff_load_plan(inputs, repo_state, &target);
+    mark_selected_diff_reloading(repo_state, plan);
+    append_diff_reload_effects(effects, repo_state.id, target, plan);
+}
 
+pub(super) fn mark_selected_diff_reloading(repo_state: &mut RepoState, plan: SelectedDiffLoadPlan) {
+    apply_selected_diff_load_plan_state_with_reload_mode(
+        repo_state,
+        plan,
+        DiffReloadMode::KeepLoaded,
+    );
+    repo_state.bump_diff_state_rev();
+}
+
+fn append_diff_reload_effects(
+    effects: &mut impl EffectAccumulator,
+    repo_id: RepoId,
+    target: DiffTarget,
+    plan: SelectedDiffLoadPlan,
+) {
     if plan.load_submodule_summary {
         effects.push_effect(Effect::LoadSubmoduleSummary {
             repo_id,
@@ -1015,6 +1026,7 @@ pub(super) fn append_refresh_full_effects(
     _git_log_settings: GitLogSettings,
     effects: &mut impl EffectAccumulator,
 ) {
+    repo_state.selected_diff_during_action = false;
     let repo_id = repo_state.id;
 
     // Prioritize UI-critical loads (status + log) early. The executor is a FIFO queue, so this

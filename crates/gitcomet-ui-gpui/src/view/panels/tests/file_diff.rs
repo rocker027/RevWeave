@@ -56,7 +56,7 @@ fn push_regular_diff_content_mode_state_with_rev(
 
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, &workdir);
+            let mut repo = refreshing_repo_state(this, repo_id, &workdir);
             repo.diff_state.diff_target = Some(target.clone());
             repo.diff_state.diff_state_rev = diff_rev;
             repo.diff_state.diff_rev = diff_rev;
@@ -119,6 +119,76 @@ index 1111111..2222222 100644
         old_lines[37],
     );
     (unified, old_text, new_text)
+}
+
+#[gpui::test]
+fn closing_the_last_diff_releases_patch_and_file_rows(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    let repo_id = gitcomet_state::model::RepoId(19818);
+    let (patch, old, new) = build_collapsed_diff_fixture_texts();
+    push_regular_diff_content_mode_state(
+        cx,
+        &view,
+        repo_id,
+        "drop_closed_diff",
+        "src/lib.rs".into(),
+        patch,
+        old,
+        new,
+    );
+    wait_for_main_pane_condition(
+        cx,
+        &view,
+        "file and patch are both ready",
+        |pane| {
+            pane.patch_signature_memo.is_some()
+                && !pane.file_diff_new_text.is_empty()
+                && pane.file_diff_cache_inflight.is_none()
+        },
+        |pane| {
+            (
+                pane.file_diff_cache_path.clone(),
+                pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
+            )
+        },
+    );
+    let (patch, snapshot, workdir) = cx.update(|_, app| {
+        let pane = view.read(app).diff_renderer.read(app);
+        let repo = pane.active_repo().unwrap();
+        let gitcomet_state::model::Loadable::Ready(patch) = &repo.diff_state.diff else {
+            panic!("patch is ready");
+        };
+        (
+            Arc::downgrade(patch),
+            Arc::downgrade(&view.read(app).state),
+            repo.spec.workdir.clone(),
+        )
+    });
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            push_test_state(this, Arc::new(AppState::test_default()), cx);
+        });
+    });
+    for _ in 0..3 {
+        draw_and_drain_test_window(cx);
+    }
+    cx.update(|_, app| {
+        let pane = view.read(app).diff_renderer.read(app);
+        assert!(pane.active_repo().is_none());
+        assert_eq!(
+            (
+                patch.strong_count(),
+                snapshot.strong_count(),
+                pane.file_diff_new_text.len(),
+                pane.file_diff_old_text.len()
+            ),
+            (0, 0, 0, 0)
+        );
+    });
+    std::fs::remove_dir_all(workdir).unwrap();
 }
 
 fn build_collapsed_diff_horizontal_scroll_fixture_texts() -> (String, String, String) {

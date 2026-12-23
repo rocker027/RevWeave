@@ -2727,6 +2727,14 @@ pub trait GitRepository: Send + Sync {
 
     fn discard_worktree_changes(&self, paths: &[&Path]) -> Result<()>;
 
+    /// Check every reviewed target against current status before the first
+    /// write. A path-only fallback could turn a restore into a deletion.
+    fn discard_reviewed_changes(&self, _targets: &[DiscardTarget]) -> Result<()> {
+        Err(Error::new(ErrorKind::Unsupported(
+            "reviewed discard is not implemented for this backend",
+        )))
+    }
+
     /// Discard only current unstaged changes, preserving staged-only paths and submodules.
     fn discard_unstaged_changes(&self, _paths: &[&Path]) -> Result<()> {
         Err(Error::new(ErrorKind::Unsupported(

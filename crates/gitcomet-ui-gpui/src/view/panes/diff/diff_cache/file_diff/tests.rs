@@ -43,6 +43,93 @@ fn file_backed_lines_are_read_once_across_frames() {
     );
 }
 
+fn file_backed_inline_pages(pages: usize) -> (tempfile::TempDir, PagedFileDiffInlineRows) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines.txt");
+    let count = pages * FILE_DIFF_PAGE_SIZE;
+    let text = (0..count)
+        .map(|i| format!("資料列 {i:06}\tcontent\n"))
+        .collect::<String>();
+    std::fs::write(&path, &text).unwrap();
+    let file = IndexedFileDiffSource::from_file(&path).unwrap();
+    let plan = file_diff_plan_from_runs(vec![gitcomet_core::file_diff::FileDiffPlanRun::Context {
+        old_start: 0,
+        new_start: 0,
+        len: count,
+    }]);
+    let source =
+        StreamedFileDiffSource::new(Arc::new(plan), file.clone(), file, DiffWhitespaceMode::Show);
+    (
+        dir,
+        PagedFileDiffInlineRows::new(Arc::new(source), FILE_DIFF_PAGE_SIZE),
+    )
+}
+
+#[test]
+fn a_cold_inline_page_opens_each_source_once_and_reads_only_its_own_lines() {
+    use gitcomet_core::file_diff::{
+        take_file_slice_bytes_read_for_tests as bytes, take_file_slice_opens_for_tests as opens,
+    };
+    let (_dir, provider) = file_backed_inline_pages(20);
+    opens();
+    bytes();
+    let rows = provider.load_page(3).unwrap();
+    assert_eq!(rows.len(), FILE_DIFF_PAGE_SIZE);
+    assert_eq!(rows[0].text.as_ref(), " 資料列 000768\tcontent");
+    assert_eq!(
+        bytes(),
+        FILE_DIFF_PAGE_SIZE * "資料列 000000\tcontent".len()
+    );
+    assert_eq!(opens(), 1);
+    assert!(Arc::ptr_eq(&rows, &provider.load_page(3).unwrap()));
+    assert_eq!((opens(), bytes()), (0, 0));
+}
+
+#[test]
+fn locating_an_inline_line_does_not_eagerly_read_or_prefix_its_content() {
+    use gitcomet_core::file_diff::{
+        take_file_slice_bytes_read_for_tests as bytes, take_file_slice_opens_for_tests as opens,
+    };
+    let (_dir, provider) = file_backed_inline_pages(2);
+    opens();
+    bytes();
+    let old = provider.line_text(5, true).unwrap();
+    let new = provider.line_text(6, false).unwrap();
+    assert_eq!((opens(), bytes()), (0, 0));
+    assert_eq!(old.as_str(), "資料列 000005\tcontent");
+    assert_eq!(new.as_str(), "資料列 000006\tcontent");
+}
+
+#[test]
+#[ignore = "source-backed inline diff timing probe"]
+fn timing_source_inline_page() {
+    use gitcomet_core::file_diff::{
+        take_file_slice_bytes_read_for_tests as bytes, take_file_slice_opens_for_tests as opens,
+    };
+    let (_dir, provider) = file_backed_inline_pages(12);
+    for sample in 0..12 {
+        opens();
+        bytes();
+        let start = std::time::Instant::now();
+        let rows = provider.load_page(sample).unwrap();
+        let elapsed = start.elapsed();
+        let file_opens = opens();
+        let read = bytes();
+        assert_eq!(rows.len(), FILE_DIFF_PAGE_SIZE);
+        assert_eq!(read, rows.len() * "資料列 000000\tcontent".len());
+        for (offset, row) in rows.iter().enumerate() {
+            let ix = sample * FILE_DIFF_PAGE_SIZE + offset;
+            assert_eq!(row.text.as_ref(), format!(" 資料列 {ix:06}\tcontent"));
+            assert_eq!(row.old_line, Some(ix as u32 + 1));
+            assert_eq!(row.new_line, row.old_line);
+        }
+        eprintln!(
+            "inline count={FILE_DIFF_PAGE_SIZE} sample={sample} page_ns={} opens={file_opens} bytes={read}",
+            elapsed.as_nanos()
+        );
+    }
+}
+
 fn streamed_file_diff_source_for_test_with_mode(
     old: &str,
     new: &str,

@@ -263,6 +263,21 @@ impl ToastHost {
         );
     }
 
+    /// Collapse repeated attempts while a stage shortcut is blocked. Other
+    /// commands still report their result once per invocation.
+    pub(super) fn stage_shortcut_skipped(&mut self, message: &str, cx: &mut gpui::Context<Self>) {
+        if let Some(last) = self.toasts.last()
+            && last.kind == components::ToastKind::Warning
+            && !last.leaving
+            && last.actions.is_empty()
+            && let ToastBody::Text { input, .. } = &last.body
+            && input.read(cx).text() == message
+        {
+            return;
+        }
+        self.push_toast(components::ToastKind::Warning, message.to_owned(), cx);
+    }
+
     /// Show the report until dismissed, counting repeats from the same source.
     pub(super) fn push_error(&mut self, report: ErrorReport, cx: &mut gpui::Context<Self>) {
         if report.message.trim().is_empty() {

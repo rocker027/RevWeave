@@ -35,16 +35,13 @@ use gitcomet_core::text_search::{TextSearchMatcher, TextSearchOptions};
 pub(in crate::view) mod explorer_operations;
 pub(in crate::view) use explorer_operations::ExplorerAction;
 mod file_browser_status;
+mod file_rows;
 use file_browser_status::FileBrowserStatusCache;
+use file_rows::{FileNavigation, FileRowsKey};
 // File rows borrow the branch tree's row height: one rhythm for both lists.
 use crate::view::rows::sidebar::{sidebar_list_row_height, sidebar_list_row_height_px};
 
-type FileBrowserRowsCache = std::cell::RefCell<
-    Option<(
-        (RepoId, u64, TextSearchOptions, u64, bool),
-        Rc<[FileBrowserVisibleRow]>,
-    )>,
->;
+type FileBrowserRowsCache = std::cell::RefCell<Option<(FileRowsKey, Rc<FileNavigation>)>>;
 type ExplorerCutCache = std::cell::RefCell<Option<(u64, Option<Rc<[PathBuf]>>)>>;
 
 type FileSearchMatcherCache =
@@ -80,6 +77,7 @@ enum FileBrowserVisibleRow {
         depth: usize,
         is_directory: bool,
         is_expanded: bool,
+        search_match: bool,
     },
 }
 
@@ -329,9 +327,6 @@ impl SidebarExtensionTabs {
     }
 }
 
-/// A visible-row list and the indices of its rows the file search matches.
-type FileSearchMatchRows = (Rc<[FileBrowserVisibleRow]>, Rc<[usize]>);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::view) enum WorktreeWorkspaceMount {
     Hidden,
@@ -404,8 +399,6 @@ pub(in super::super) struct SidebarPaneView {
     /// cleared whenever the query or options change.
     branch_search_cursor: Option<usize>,
     file_matchers_cache: FileSearchMatcherCache,
-    /// The visible rows that match the file search, by their row index.
-    file_match_count_cache: std::cell::RefCell<Option<FileSearchMatchRows>>,
     section_locator_cache: std::cell::RefCell<Option<search::SectionLocatorCache>>,
     sidebar_presentation_cache: SidebarPresentationCache,
     path_display_cache: std::cell::RefCell<path_display::PathDisplayCache>,
@@ -416,6 +409,7 @@ pub(in super::super) struct SidebarPaneView {
     notify_fingerprint: SidebarNotifyFingerprint,
     sidebar_request_fingerprint: SidebarRequestFingerprint,
     worktree_overview: Option<worktree_workspace::overview::Overview>,
+    saved_worktree_overview: Option<worktree_workspace::overview::SavedOverview>,
     worktree_workspace_scan: Option<worktree_workspace_refresh::Scan>,
     worktree_workspace_tick: Option<gpui::Task<()>>,
     worktree_workspace_status:
@@ -427,6 +421,7 @@ pub(in super::super) struct SidebarPaneView {
     worktree_sync: Option<worktree_workspace_sync::Draft>,
     workspace_rows: Vec<worktree_workspace::keyboard::RowFocus>,
     workspace_scroll: ScrollHandle,
+    restored_workspace_query_rev: Option<u64>,
     workspace_filter: u8,
     workspace_owner: Option<Arc<std::path::Path>>,
     workspace_search: Entity<TextInput>,
@@ -593,6 +588,7 @@ impl SidebarPaneView {
             // Reflect the newly-active repo's stored search query in the input.
             // Guarded by repo change so it never fights per-keystroke edits.
             if repo_changed {
+                this.branch_search_cursor = None;
                 this.sticky_context = None;
                 this.pending_sidebar_navigation = None;
                 this.sidebar_scroll_animation = None;
@@ -624,7 +620,15 @@ impl SidebarPaneView {
         });
         let workspace_search_subscription = cx.subscribe(
             &workspace_search,
-            |_, _, _: &crate::kit::TextInputChanged, cx| cx.notify(),
+            |this, input, change: &crate::kit::TextInputChanged, cx| {
+                // A programmatically restored query brings its own position.
+                if change.revision == input.read(cx).text_snapshot().revision()
+                    && this.restored_workspace_query_rev.take() != Some(change.revision)
+                {
+                    this.workspace_scroll.set_offset(gpui::Point::default());
+                }
+                cx.notify();
+            },
         );
 
         let file_search_scroll = ScrollHandle::new();
@@ -751,7 +755,6 @@ impl SidebarPaneView {
             file_search_scroll,
             branch_search_cursor: None,
             file_matchers_cache: Default::default(),
-            file_match_count_cache: Default::default(),
             section_locator_cache: Default::default(),
             sidebar_presentation_cache,
             path_display_cache: std::cell::RefCell::new(path_display::PathDisplayCache::default()),
@@ -766,6 +769,7 @@ impl SidebarPaneView {
             notify_fingerprint: initial_fingerprint,
             sidebar_request_fingerprint: SidebarRequestFingerprint::default(),
             worktree_overview: None,
+            saved_worktree_overview: None,
             worktree_workspace_scan: None,
             worktree_workspace_tick: None,
             worktree_workspace_status: Default::default(),
@@ -775,6 +779,7 @@ impl SidebarPaneView {
             worktree_sync: None,
             workspace_rows: Vec::new(),
             workspace_scroll: ScrollHandle::new(),
+            restored_workspace_query_rev: None,
             workspace_filter: 0,
             workspace_owner: None,
             workspace_search,
@@ -2393,13 +2398,15 @@ impl Render for SidebarPaneView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(theme.ui_text(22.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(text(cx, "Worktrees", "工作樹")),
-                        )
+                        .when(self.worktree_overview.is_none(), |page| {
+                            page.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(theme.ui_text(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(text(cx, "Worktrees", "工作樹")),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()

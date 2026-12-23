@@ -507,66 +507,72 @@ impl SettingsCategory {
             Self::General => {
                 // Keep the upstream CLI name searchable alongside the current product's CLI.
                 "general date format external code editor date timezone \
-                 command line cli gitcomet open repository window integrations"
+                 command line cli gitcomet open repository window integrations 日期格式 時區 外部程式碼編輯器 命令列 視窗 整合"
             }
             Self::Appearance => {
                 "appearance theme themes color colour scheme dark light automatic custom \
                  interface default ui scale zoom density compact comfortable spacious window controls \
                  title bar minimize maximize tiling typography ui font editor font ligatures \
-                 font size markdown preview"
+                 font size markdown preview 介面語言 繁體中文 interface language english zh-tw \
+                 字型大小 字體 字型連字 主題 佈景 配色 深色 淺色 密度 介面縮放 視窗控制項 預覽"
             }
             Self::Workspaces => {
                 "workspaces workspace window group rename name title bar color colour theme \
-                 override delete open repositories"
+                 override delete open repositories 工作區 標題列顏色 主題 名稱 刪除 儲存庫"
             }
             Self::SecurityPrivacy => {
                 "security privacy allowed remote protocols https http ssh git file ftp ftps \
                  git+ssh ssh+git remote markdown images load image tracking pixels updates \
-                 automatically check updates startup"
+                 automatically check updates startup 允許的遠端通訊協定 圖片 啟動時自動檢查更新"
             }
-            Self::Terminal => "terminal external terminal button opens status bar",
+            Self::Terminal => {
+                "terminal external terminal button opens status bar 外部終端機 內嵌 按鈕 狀態列"
+            }
             Self::ChangeTracking => {
-                "change tracking untracked files open next file automatically stage unstage discard last change"
+                "change tracking untracked files open next file automatically stage unstage discard last change \
+                 list sort order tree group path 未追蹤 變更檔案清單 排序 樹狀 分組 路徑 暫存 自動開啟下一個檔案"
             }
             Self::Diff => {
                 "diff engine difftastic structural line by line mode scroll sync show whitespace changes reveal whitespace characters \
-                 word wrap show line numbers unified split"
+                 word wrap show line numbers unified split tab width 差異比對引擎 檢視模式 同步捲動 \
+                 空白字元 自動換行 定位字元寬度 顯示行號"
             }
             Self::FileEditing => {
-                "file editing edit file auto save autosave save automatically editor"
+                "file editing edit file auto save autosave save automatically editor 自動儲存編輯"
             }
             Self::GitLog => {
                 "git log default history mode history columns relative dates show tags graph gradient fade glow \
                  author sha files tab follows selected commit browse repository file browsing start exit \
                  verify commit signatures verification signing key trust hidden refs namespaces \
-                 checkpoints pull requests notes agent tools"
+                 checkpoints pull requests notes agent tools 歷史欄位 提交圖 漸層 相對時間 作者 標籤 分支名稱 \
+                 驗證提交簽章 瀏覽檔案 跟隨選取的提交"
             }
             Self::Remotes => {
                 "remotes remote fetch pull prune deleted branches automatically automatic fetch auto fetch background interval minutes ghost \
-                 automatically fetch tags remote tags"
+                 automatically fetch tags remote tags 自動擷取 標籤 間隔 分鐘 清理 分支"
             }
             Self::Integrations => {
                 "integrations github gitlab self-managed oauth pkce pat token ssh key generate upload clone remote 整合 服務 金鑰"
             }
             Self::LargeFiles => {
                 "large files git lfs git-annex annex synced branches adjusted branch pull push \
-                 sync content"
+                 sync content 同步內容 分支"
             }
-            Self::Tags => "tags default tag type lightweight annotated",
+            Self::Tags => "tags default tag type lightweight annotated 預設標籤類型 輕量 附註",
             Self::Maintenance => {
                 "maintenance recommend repository gc garbage collection repack pack packs \
-                 loose objects optimize optimise housekeeping"
+                 loose objects optimize optimise housekeeping 儲存庫 最佳化 清理"
             }
             Self::GitExecutable => {
                 "executables git executable custom path system path version gpg gnupg \
-                 openpgp x.509 ssh-keygen openssh commit signature verification verified trust key guide"
+                 openpgp x.509 ssh-keygen openssh commit signature verification verified trust key guide 系統路徑 自訂路徑 版本 驗證提交簽章 金鑰"
             }
             Self::Environment => {
-                "environment build operating system app version cpu memory gpu graphics driver renderer hardware software kernel wayland x11"
+                "environment build operating system app version cpu memory gpu graphics driver renderer hardware software kernel wayland x11 作業系統 版本 記憶體 顯示卡 驅動程式"
             }
             Self::Links => {
                 "links theme guide github license open source licenses professional edition \
-                 upgrade waitlist"
+                 upgrade waitlist 授權 開放原始碼 主題指南"
             }
             Self::CommitMessage => {
                 "ai commit message prompt template orca agent generate staged 提交訊息 提示詞 模板"
@@ -574,39 +580,39 @@ impl SettingsCategory {
         }
     }
 
+    #[cfg(test)]
     fn matches_query(self, query: &str) -> bool {
         self.matches_query_for_cli(query, gitcomet_core::identity::current().executable_name())
     }
 
+    #[cfg(test)]
     fn matches_query_for_cli(self, query: &str, executable_name: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return true;
-        }
-        #[cfg(target_os = "windows")]
-        if self == Self::General
-            && "graphics renderer directx 11 directx 12 dx11 dx12 compatibility".contains(&query)
-        {
-            return true;
-        }
-        self.search_haystack().contains(query.as_str())
-            || (self == Self::General && executable_name.to_lowercase().contains(query.as_str()))
-            || self
-                .label(Language::TraditionalChinese)
-                .to_lowercase()
-                .contains(query.as_str())
-            || (matches!(self, Self::Appearance)
-                && ("interface language english zh-tw 介面語言 繁體中文".contains(query.as_str())
-                    || theme_names_match(&query)))
+        self.matches_normalized(&query.to_lowercase(), &executable_name.to_lowercase())
     }
-}
 
-/// Theme names come from the theme list, so custom and newly bundled themes
-/// are found too. Keys match as well, for names with accents ("frappe").
-fn theme_names_match(query: &str) -> bool {
-    crate::theme::available_themes().iter().any(|option| {
-        option.label.to_lowercase().contains(query) || option.key.replace('_', " ").contains(query)
-    })
+    fn matches_normalized(self, query: &str, executable_name: &str) -> bool {
+        // Load the theme list at most once per edit, and only for terms
+        // not already covered by the category label or setting names.
+        let mut themes = None;
+        query.split_whitespace().all(|term| {
+            #[cfg(target_os = "windows")]
+            if self == Self::General
+                && "graphics renderer directx 11 directx 12 dx11 dx12 compatibility".contains(term)
+            {
+                return true;
+            }
+            self.search_haystack().contains(term)
+                || self.label(Language::TraditionalChinese).contains(term)
+                || (self == Self::General && executable_name.contains(term))
+                || (self == Self::Appearance
+                    && themes
+                        .get_or_insert_with(crate::theme::available_themes)
+                        .iter()
+                        .any(|option| {
+                            option.label.to_lowercase().contains(term) || option.key.contains(term)
+                        }))
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -750,7 +756,8 @@ pub(crate) struct SettingsWindowView {
     extension_pages: extension_pages::ExtensionPages,
     /// The selected extension page and its view, replacing the category page.
     extension_page: Option<(usize, gpui::AnyView)>,
-    search_query: String,
+    search_results: Vec<search::SettingsPage>,
+    search_scope: gpui::FocusHandle,
     search_input: Entity<components::TextInput>,
     nav_scroll: ScrollHandle,
     open_source_licenses_scroll: UniformListScrollHandle,
@@ -850,6 +857,7 @@ pub(crate) fn open_settings_window_to_workspace(
     };
     let _ = window.update(cx, |view, _window, cx| {
         view.current_view = SettingsView::Root;
+        view.clear_search(cx);
         view.select_category(SettingsCategory::Workspaces, cx);
         view.select_workspace(workspace_id, cx);
         cx.notify();
@@ -877,6 +885,7 @@ pub(in crate::view) fn open_settings_at(
                     .iter()
                     .position(|(candidate, _)| *candidate == id)
                 {
+                    view.clear_search(cx);
                     view.select_extension_page(index, window, cx);
                 }
             }
@@ -899,6 +908,7 @@ pub(in crate::view) fn open_settings_at(
                     "commit-message" => SettingsCategory::CommitMessage,
                     _ => return,
                 };
+                view.clear_search(cx);
                 view.select_category(page, cx);
             }
             _ => return,
@@ -1401,37 +1411,14 @@ impl SettingsWindowView {
                 cx,
             )
         });
-        let search_input_subscription = cx.observe(&search_input, |this, input, cx| {
-            let next = input.read(cx).text().to_string();
-            if this.search_query == next {
-                return;
-            }
-            this.search_query = next;
-            if let Some((index, _)) = &this.extension_page
-                && !extension_pages::page_matches_query(
-                    &this.extension_pages[*index].1,
-                    &this.search_query,
-                )
-            {
-                this.extension_page = None;
-            }
-            // Keep the visible page in the filtered set: if the current
-            // category no longer matches, jump to the first one that does.
-            if this.extension_page.is_none()
-                && !this.selected_category.matches_query(&this.search_query)
-                && let Some(first) = SettingsCategory::ALL
-                    .iter()
-                    .copied()
-                    .find(|category| category.matches_query(&this.search_query))
-            {
-                this.selected_category = first;
-                this.expanded_section = None;
-                if first == SettingsCategory::Environment {
-                    crate::environment::request_refresh(cx);
-                }
-            }
-            cx.notify();
-        });
+        let search_input_subscription = cx.subscribe(
+            &search_input,
+            |this, input, _: &crate::kit::TextInputChanged, cx| {
+                let query = input.read(cx).text().trim().to_lowercase();
+                this.update_search(&query, cx);
+            },
+        );
+        let extension_pages = extension_pages::extension_pages(cx);
 
         let external_editor_custom_arguments_input_subscription = cx.observe(
             &external_editor_custom_arguments_input,
@@ -1639,9 +1626,10 @@ impl SettingsWindowView {
             recommend_repo_maintenance,
             current_view: SettingsView::Root,
             selected_category: SettingsCategory::General,
-            extension_pages: extension_pages::extension_pages(cx),
+            search_results: search::results("", &extension_pages),
+            search_scope: cx.focus_handle(),
+            extension_pages,
             extension_page: None,
-            search_query: String::new(),
             search_input,
             nav_scroll: ScrollHandle::default(),
             open_source_licenses_scroll: UniformListScrollHandle::default(),
@@ -1794,6 +1782,7 @@ mod prefs;
 mod render;
 mod rows;
 mod runtime;
+mod search;
 mod theme_grid;
 mod workspaces;
 

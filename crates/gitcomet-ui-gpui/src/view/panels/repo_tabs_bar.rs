@@ -247,6 +247,45 @@ impl IntoElement for RepoTabSlide {
     }
 }
 
+/// When even the whole window cannot hold the tabs at their minimum
+/// width, each slot has a known pitch. Keep one extra tab on each side for
+/// separators, curves and fractional scrolling. GPUI may also reveal a
+/// distant tab during prepaint, after this render has already finished.
+struct OverflowingTabs {
+    visible: std::ops::Range<usize>,
+    reveal: Option<usize>,
+    slots: usize,
+}
+
+impl OverflowingTabs {
+    fn new(
+        count: usize,
+        window_width: Pixels,
+        scrolled: Pixels,
+        reveal: Option<usize>,
+    ) -> Option<Self> {
+        let pitch = components::Tab::MIN_WIDTH_PX + 2.0 * components::Tab::HORIZONTAL_MARGIN_PX;
+        let slots = (f32::from(window_width) / pitch).ceil() as usize;
+        if slots == 0 || count <= slots {
+            return None;
+        }
+        // A resize or closing tabs can clamp the offset during prepaint.
+        let first = ((f32::from(scrolled) / pitch) as usize).min(count - slots);
+        Some(Self {
+            visible: first.saturating_sub(1)..first + slots + 2,
+            reveal,
+            slots,
+        })
+    }
+
+    fn includes(&self, index: usize) -> bool {
+        self.visible.contains(&index)
+            || self
+                .reveal
+                .is_some_and(|target| index.abs_diff(target) <= self.slots + 1)
+    }
+}
+
 struct RepoTabSlideState {
     layout_x: Pixels,
     from_offset_x: Pixels,
@@ -295,27 +334,31 @@ impl Element for RepoTabSlide {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        // Layout bounds include the parent's snapped scroll offset. Animate
+        // reorders in the strip's coordinate system, or a wheel event (and
+        // even "reveal active tab") leaves the hitbox behind the scroll.
+        let layout_x = bounds.left() - window.pixel_snap(window.element_offset().x);
         let now = Instant::now();
         let offset_x = window.with_element_state(
             global_id.expect("repo tab slide requires a stable element id"),
             |state: Option<RepoTabSlideState>, window| {
                 let mut state = state.unwrap_or(RepoTabSlideState {
-                    layout_x: bounds.left(),
+                    layout_x,
                     from_offset_x: px(0.0),
                     started_at: now - REPO_TAB_SLIDE_DURATION,
                 });
 
                 let offset_x = if let Some(drag_left) = self.drag_left {
                     let offset_x = drag_left - bounds.left();
-                    state.layout_x = bounds.left();
+                    state.layout_x = layout_x;
                     state.from_offset_x = offset_x;
                     state.started_at = now;
                     offset_x
-                } else if state.layout_x != bounds.left() {
+                } else if state.layout_x != layout_x {
                     let current_offset_x = state.offset_at(now);
                     let previous_visual_x = state.layout_x + current_offset_x;
-                    state.layout_x = bounds.left();
-                    state.from_offset_x = previous_visual_x - bounds.left();
+                    state.layout_x = layout_x;
+                    state.from_offset_x = previous_visual_x - layout_x;
                     state.started_at = now;
                     state.from_offset_x
                 } else {
@@ -515,10 +558,6 @@ impl RepoTabsBarView {
 
     fn repo_tab_shows_missing_warning(repo: &RepoState, show_spinner: bool) -> bool {
         repo.feedback.missing_on_disk && !show_spinner
-    }
-
-    fn repo_tab_click_message(active_repo: Option<RepoId>, repo_id: RepoId) -> Option<Msg> {
-        (active_repo != Some(repo_id)).then_some(Msg::SetActiveRepo { repo_id })
     }
 
     fn close_repo_tab(&mut self, repo_id: RepoId, cx: &mut gpui::Context<Self>) {
@@ -935,54 +974,39 @@ impl Render for RepoTabsBarView {
         self.drive_repo_tab_drag_scroll(window);
 
         let tab_horizontal_padding = px(REPO_TAB_SIDE_PADDING_PX);
-        let repo_tab_labels = self
-            .state
-            .repos
-            .iter()
-            .map(|repo| repo_identity_label(repo, &self.state.repos))
-            .collect::<Vec<_>>();
-        let incoming_labels = self
-            .state
-            .repos
-            .iter()
-            .map(Self::repo_tab_incoming_text)
-            .collect::<Vec<_>>();
-        // The count takes the repository mark's place, so it only widens the
-        // tab when it needs more room than the mark's square.
-        let status_slot_widths = incoming_labels
-            .iter()
-            .map(|label| {
-                label.as_ref().map_or(px(REPO_TAB_STATUS_SIZE_PX), |label| {
-                    components::repository_behind_box_width(
-                        label,
-                        crate::view::chrome::chrome_scale(),
-                        window,
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        let natural_tab_widths = self
-            .state
-            .repos
-            .iter()
-            .zip(&repo_tab_labels)
-            .zip(&status_slot_widths)
-            .map(|((repo, label), status_width)| {
-                let text_width =
-                    repo_tab_text_width(label.clone(), px(REPO_TAB_FONT_SIZE_PX), window);
-                let terminal_width = if self.open_terminal_repo_ids.contains(&repo.id) {
-                    px(REPO_TAB_LABEL_GAP_PX + REPO_TAB_STATUS_SIZE_PX)
-                } else {
-                    px(0.0)
-                };
-                let content_width =
-                    *status_width + px(REPO_TAB_LABEL_GAP_PX) + text_width + terminal_width;
-                components::Tab::natural_width(content_width, tab_horizontal_padding)
-            })
-            .collect::<Vec<_>>();
+        let reveal = self
+            .pending_reveal
+            .and_then(|(id, _)| self.state.repos.iter().position(|repo| repo.id == id));
+        let overflow = OverflowingTabs::new(
+            self.state.repos.len(),
+            window.viewport_size().width,
+            self.tab_scroll.scrolled(),
+            reveal,
+        );
         let mut bar = components::TabBar::new("repo_tab_bar").scroll(self.tab_scroll.clone());
         for (ix, repo) in self.state.repos.iter().enumerate() {
             let repo_id = repo.id;
+            let drag_left = self
+                .repo_tab_drag_visual
+                .filter(|drag| drag.repo_id == repo_id)
+                .map(|drag| drag.left);
+            if overflow.as_ref().is_some_and(|tabs| !tabs.includes(ix))
+                && drag_left.is_none()
+                && self.hovered_repo_tab != Some(repo_id)
+                && self.pressed_repo_tab != Some(repo_id)
+            {
+                // Retain every direct child so GPUI's scroll, reveal and
+                // drag/drop hit testing continue to use repository indices.
+                bar = bar.tab(
+                    div()
+                        .debug_selector(move || format!("repo_tab_{}", repo_id.0))
+                        .flex_none()
+                        .h_full()
+                        .w(px(components::Tab::MIN_WIDTH_PX))
+                        .mx(px(components::Tab::HORIZONTAL_MARGIN_PX)),
+                );
+                continue;
+            }
             let next_repo_id = self.state.repos.get(ix + 1).map(|r| r.id);
             let is_active = Some(repo_id) == active;
             let show_spinner = self.shows_spinner(repo);
@@ -1004,8 +1028,33 @@ impl Render for RepoTabsBarView {
             let context_menu_invoker_for_right_click = context_menu_invoker.clone();
             let is_hovered = self.hovered_repo_tab == Some(repo_id);
             let is_pressed = self.pressed_repo_tab == Some(repo_id);
-            let label = repo_tab_labels[ix].clone();
-            let incoming_label = incoming_labels[ix].clone();
+            let label = repo_identity_label(repo, &self.state.repos);
+            let incoming_label = Self::repo_tab_incoming_text(repo);
+            // The incoming count and the repository mark share one slot.
+            let status_width =
+                incoming_label
+                    .as_ref()
+                    .map_or(px(REPO_TAB_STATUS_SIZE_PX), |label| {
+                        components::repository_behind_box_width(
+                            label,
+                            crate::view::chrome::chrome_scale(),
+                            window,
+                        )
+                    });
+            let tab_width = if overflow.is_some() {
+                px(components::Tab::MIN_WIDTH_PX)
+            } else {
+                let text_width =
+                    repo_tab_text_width(label.clone(), px(REPO_TAB_FONT_SIZE_PX), window);
+                let terminal_width = if self.open_terminal_repo_ids.contains(&repo.id) {
+                    px(REPO_TAB_LABEL_GAP_PX + REPO_TAB_STATUS_SIZE_PX)
+                } else {
+                    px(0.0)
+                };
+                let content_width =
+                    status_width + px(REPO_TAB_LABEL_GAP_PX) + text_width + terminal_width;
+                components::Tab::natural_width(content_width, tab_horizontal_padding)
+            };
             let initials: SharedString = components::repository_initials(label.as_ref()).into();
             let label_bg = controls::InteractionStyle::new(theme).resolved_background(
                 strip_bg,
@@ -1021,10 +1070,6 @@ impl Render for RepoTabsBarView {
                     controls::InteractionFeedback::Resting
                 },
             );
-            let drag_left = self
-                .repo_tab_drag_visual
-                .filter(|drag| drag.repo_id == repo_id)
-                .map(|drag| drag.left);
 
             let tooltip = Self::repo_tab_tooltip(repo);
             let close_tooltip: SharedString = "Close repository".into();
@@ -1070,7 +1115,7 @@ impl Render for RepoTabsBarView {
             let mut tab = components::Tab::new(("repo_tab", repo_id.0))
                 .selected(is_active || context_menu_active)
                 .horizontal_padding(tab_horizontal_padding)
-                .responsive_width(natural_tab_widths[ix]);
+                .responsive_width(tab_width);
             if is_hovered {
                 tab = tab.end_slot(close_overlay);
             }
@@ -1115,7 +1160,7 @@ impl Render for RepoTabsBarView {
                     div()
                         .flex_none()
                         .h(px(REPO_TAB_STATUS_SIZE_PX))
-                        .w(status_slot_widths[ix])
+                        .w(status_width)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1139,7 +1184,7 @@ impl Render for RepoTabsBarView {
                                     theme,
                                     crate::view::chrome::chrome_scale(),
                                     incoming,
-                                    status_slot_widths[ix],
+                                    status_width,
                                     repo.incoming_is_stale(),
                                 )
                                 .debug_selector(move || format!("repo_tab_incoming_{}", repo_id.0)),
@@ -1272,12 +1317,15 @@ impl Render for RepoTabsBarView {
                     cx.notify();
                 }))
                 .on_hover(cx.listener(move |this, hovering: &bool, _w, cx| {
+                    let previous = this.hovered_repo_tab;
                     if *hovering {
                         this.hovered_repo_tab = Some(repo_id);
                     } else if this.hovered_repo_tab == Some(repo_id) {
                         this.hovered_repo_tab = None;
                     }
-                    cx.notify();
+                    if previous != this.hovered_repo_tab {
+                        cx.notify();
+                    }
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1311,12 +1359,7 @@ impl Render for RepoTabsBarView {
                     cx.listener(move |this, _e: &ClickEvent, _w, cx| {
                         let _ = this
                             .root_view
-                            .update(cx, |root, cx| root.show_repository_canvas(cx));
-                        if let Some(msg) =
-                            Self::repo_tab_click_message(this.active_repo_id(), repo_id)
-                        {
-                            this.store.dispatch(msg);
-                        }
+                            .update(cx, |root, cx| root.activate_repo(repo_id, cx));
                     }),
                 )
                 .on_aux_click(cx.listener(move |this, e: &ClickEvent, _w, cx| {
@@ -1503,6 +1546,33 @@ impl Render for RepoTabsBarView {
             .child(bar)
             .child(external_drop_target)
             .id("repo_tabs_responsive_root")
+            // GPUI has already applied the wheel delta to the scroll handle.
+            // Draw the close button on the tab now under the pointer in the
+            // same frame. The normal hover listener still reconciles layout
+            // changes, clamped offsets, overlays and drag transitions.
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                let scroll = &this.tab_scroll;
+                if cx.has_active_drag()
+                    || this.pressed_repo_tab.is_some()
+                    || scroll.max_scroll() <= px(0.0)
+                    || !scroll.viewport().contains(&event.position)
+                    // Pixels uses total ordering. Both -0 and +0 denote
+                    // the leading edge after reversing the scroll direction.
+                    || !(0.0..=f32::from(scroll.max_scroll())).contains(&f32::from(scroll.scrolled()))
+                {
+                    return;
+                }
+                let hovered = this.state.repos.iter().enumerate().find_map(|(ix, repo)| {
+                    scroll
+                        .tab_bounds(ix)
+                        .filter(|tab| tab.contains(&event.position))
+                        .map(|_| repo.id)
+                });
+                if this.hovered_repo_tab != hovered {
+                    this.hovered_repo_tab = hovered;
+                    cx.notify();
+                }
+            }))
             .on_drag_move(tab_strip_drag_listener)
             .on_mouse_up(
                 MouseButton::Left,
@@ -1584,10 +1654,34 @@ mod tests {
     use gitcomet_state::model::{
         AppState, RepoId, RepoIncomingSnapshot, RepoIncomingState, RepoState,
     };
-    use gitcomet_state::msg::Msg;
     use gpui::{Bounds, point, px, size};
     use std::path::PathBuf;
     use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn overflowing_tabs_keep_visible_slots_during_scroll_reveal_and_resize() {
+        use super::{OverflowingTabs, components::Tab};
+        let pitch = Tab::MIN_WIDTH_PX + 2.0 * Tab::HORIZONTAL_MARGIN_PX;
+        assert!(OverflowingTabs::new(10, px(0.0), px(0.0), None).is_none());
+        assert!(OverflowingTabs::new(4, px(4.0 * pitch), px(0.0), None).is_none());
+        for offset in [-0.0, 0.0, pitch - 0.5, pitch, pitch + 0.5, 5.75 * pitch] {
+            let width = 3.25 * pitch;
+            let tabs = OverflowingTabs::new(60, px(width), px(offset), Some(43)).unwrap();
+            for ix in 0..60 {
+                let x = (ix as f32) * pitch - offset;
+                if x < width && x + pitch > 0.0 {
+                    assert!(tabs.includes(ix), "skipped slot {ix} at {offset}");
+                }
+            }
+            assert!((39..=47).all(|ix| tabs.includes(ix)));
+            assert!(!tabs.includes(22));
+        }
+        // Fewer open tabs can leave the previous offset past the end until
+        // prepaint. The new right edge must already have real tab contents.
+        let resized = OverflowingTabs::new(20, px(6.5 * pitch), px(50.0 * pitch), None).unwrap();
+        assert!((13..20).all(|ix| resized.includes(ix)));
+        assert!(!resized.includes(0));
+    }
 
     fn repo_state(path: &str) -> RepoState {
         RepoState::new_opening(
@@ -1998,18 +2092,5 @@ mod tests {
             (-1, px(98.0)),
             "deliberate travel beyond the dead band must still reverse"
         );
-    }
-
-    #[test]
-    fn repo_tab_click_message_is_none_for_active_repo() {
-        assert!(RepoTabsBarView::repo_tab_click_message(Some(RepoId(5)), RepoId(5)).is_none());
-    }
-
-    #[test]
-    fn repo_tab_click_message_activates_inactive_repo() {
-        assert!(matches!(
-            RepoTabsBarView::repo_tab_click_message(Some(RepoId(5)), RepoId(6)),
-            Some(Msg::SetActiveRepo { repo_id: RepoId(6) })
-        ));
     }
 }

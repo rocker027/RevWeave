@@ -48,7 +48,7 @@ fn review_search_edits_reuse_unfiltered_tree_and_pins() {
     let raw_pins = cache.projection.as_ref().unwrap().pins.clone();
     let second =
         build_sidebar_presentation(&mut cache, &state, &collapsed, &pins, "feat/A").unwrap();
-    assert!(second.match_count < first.match_count);
+    assert!(second.match_rows.len() < first.match_rows.len());
     assert!(
         Rc::ptr_eq(&tree, &cache.projection.as_ref().unwrap().tree),
         "query edits rebuilt the branch tree"
@@ -341,11 +341,16 @@ fn combined_pins_keep_distinct_identity_and_share_filtered_group_context() {
         build_sidebar_presentation_scoped(&mut cache, &state, &empty, &pins, "A$", options, None)
             .unwrap();
     assert_eq!(filtered.pins.len(), 3);
-    assert_eq!(filtered.match_count, 3);
+    assert_eq!(filtered.match_rows.len(), 3);
     let again =
         build_sidebar_presentation_scoped(&mut cache, &state, &empty, &pins, "A$", options, None)
             .unwrap();
     assert!(Rc::ptr_eq(&filtered.rows, &again.rows));
+    assert!(Rc::ptr_eq(&filtered.match_rows, &again.match_rows));
+    assert!(filtered.match_rows.iter().all(|&ix| matches!(
+        &filtered.rows[ix],
+        BranchSidebarRow::Branch { name, .. } if name == "feat/A"
+    )));
     assert!(Rc::ptr_eq(&filtered.search, &again.search));
     let closed = BTreeMap::from([(
         PathBuf::from("/tmp/repo"),

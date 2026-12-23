@@ -70,6 +70,46 @@ fn a_superseded_explorer_reply_cannot_replace_current_rows() {
 }
 
 #[test]
+fn selection_redraws_the_file_browser_without_rebuilding_the_tree() {
+    let (mut repos, ids, mut state, repo_id) = ready_state(SidebarMode::Files);
+    let initial = state.repos[0].file_browser.tree_rev;
+    for msg in [
+        Msg::SelectExplorerPath {
+            repo_id,
+            path: "a".into(),
+            visible: Vec::new(),
+            toggle: false,
+            range: false,
+            context_menu: false,
+        },
+        Msg::FocusExplorerPath {
+            repo_id,
+            path: "b".into(),
+        },
+        Msg::SelectAllExplorerPaths {
+            repo_id,
+            visible: vec!["a".into(), "b".into()],
+        },
+    ] {
+        let previous = state.repos[0].file_browser.file_browser_rev;
+        reduce(&mut repos, &ids, &mut state, msg);
+        let browser = &state.repos[0].file_browser;
+        assert_eq!(browser.tree_rev, initial);
+        assert_ne!(browser.file_browser_rev, previous);
+    }
+    reduce(
+        &mut repos,
+        &ids,
+        &mut state,
+        Msg::SetFileBrowserSearch {
+            repo_id,
+            query: "a".into(),
+        },
+    );
+    assert_ne!(state.repos[0].file_browser.tree_rev, initial);
+}
+
+#[test]
 fn focusing_an_explorer_row_preserves_selection_and_range_anchor() {
     let (mut repos, ids, mut state, repo_id) = ready_state(SidebarMode::Files);
     let paths: Vec<_> = ["a", "b", "c"].into_iter().map(PathBuf::from).collect();

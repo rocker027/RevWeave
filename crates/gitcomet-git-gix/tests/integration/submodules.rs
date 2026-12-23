@@ -206,6 +206,131 @@ fn list_submodules_reports_missing_gitmodules_mapping() {
 }
 
 #[test]
+fn reviewed_discard_does_not_remove_a_staged_submodule_or_edit_unselected_gitmodules() {
+    use gitcomet_core::domain::{DiscardTarget, FileStatusKind};
+    use gitcomet_core::services::CancellationToken;
+    let _guard = setup_submodule_test();
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let parent = dir.path().join("parent");
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&parent).unwrap();
+    init_repo_with_seed(&origin, "nested", "one", "initial");
+    init_repo_with_seed(&parent, "tracked", "original", "parent");
+    add_submodule_raw(&parent, &origin, Path::new("deps/sm"), None);
+    fs::write(parent.join("deps/selected.txt"), "selected").unwrap();
+    run_git(&parent, &["add", "deps/selected.txt"]);
+    let opened = GixBackend.open(&parent).unwrap();
+    let cancel = CancellationToken::new();
+    let module = opened.list_submodules(&cancel).unwrap().remove(0);
+    let status = opened.status(&cancel).unwrap();
+    let targets: Vec<_> = status
+        .staged
+        .iter()
+        .filter(|entry| entry.path.starts_with("deps"))
+        .map(|entry| DiscardTarget {
+            entry: entry.clone(),
+            area: DiffArea::Staged,
+            submodule: (entry.path == module.path).then(|| Box::new(module.clone())),
+        })
+        .collect();
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .all(|t| t.entry.kind == FileStatusKind::Added)
+    );
+    assert_eq!(targets.iter().filter(|t| t.submodule.is_some()).count(), 1);
+    let index = git_stdout(&parent, &["ls-files", "--stage"]);
+    let metadata = fs::read(parent.join(".gitmodules")).unwrap();
+    let result = opened.discard_reviewed_changes(&targets);
+    assert!(
+        fs::read(parent.join(".gitmodules")).is_ok_and(|bytes| bytes == metadata),
+        "discarding a folder must not rewrite .gitmodules outside it ({result:?})"
+    );
+    assert!(result.is_err());
+    assert_eq!(git_stdout(&parent, &["ls-files", "--stage"]), index);
+    assert_eq!(
+        fs::read_to_string(parent.join("deps/sm/nested")).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("deps/selected.txt")).unwrap(),
+        "selected"
+    );
+}
+
+#[test]
+fn reviewed_discard_rechecks_a_moved_submodule_head_before_restoring_files() {
+    use gitcomet_core::domain::DiscardTarget;
+    use gitcomet_core::services::CancellationToken;
+    let _guard = setup_submodule_test();
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let parent = dir.path().join("parent");
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&parent).unwrap();
+    init_repo_with_seed(&origin, "nested", "one", "initial");
+    init_repo_with_seed(&parent, "tracked", "original", "parent");
+    add_submodule_raw(&parent, &origin, Path::new("sm"), None);
+    run_git(&parent, &["commit", "-m", "add module"]);
+    let nested = parent.join("sm");
+    let commit = |value: &str| {
+        fs::write(nested.join("nested"), value).unwrap();
+        run_git(
+            &nested,
+            &[
+                "-c",
+                "user.name=You",
+                "-c",
+                "user.email=you@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-am",
+                value,
+            ],
+        );
+    };
+    fs::write(parent.join("tracked"), "edited").unwrap();
+    let opened = GixBackend.open(&parent).unwrap();
+    let cancel = CancellationToken::new();
+    let review = || {
+        let module = opened.list_submodules(&cancel).unwrap().remove(0);
+        assert_eq!(module.status, SubmoduleStatus::HeadMismatch);
+        let status = opened.status(&cancel).unwrap();
+        ["tracked", "sm"].map(|name| DiscardTarget {
+            entry: status
+                .unstaged
+                .iter()
+                .find(|f| f.path == Path::new(name))
+                .unwrap()
+                .clone(),
+            area: DiffArea::Unstaged,
+            submodule: (name == "sm").then(|| Box::new(module.clone())),
+        })
+    };
+    commit("two");
+    let targets = review();
+    commit("three");
+    let fresh = review();
+    assert_eq!(targets[1].entry, fresh[1].entry);
+    assert_ne!(targets[1].submodule, fresh[1].submodule);
+    assert!(opened.discard_reviewed_changes(&targets).is_err());
+    assert_eq!(
+        fs::read_to_string(parent.join("tracked")).unwrap(),
+        "edited"
+    );
+    assert_eq!(fs::read_to_string(nested.join("nested")).unwrap(), "three");
+    opened.discard_reviewed_changes(&fresh).unwrap();
+    assert_eq!(
+        fs::read_to_string(parent.join("tracked")).unwrap(),
+        "original"
+    );
+    assert_eq!(fs::read_to_string(nested.join("nested")).unwrap(), "one");
+}
+
+#[test]
 fn list_submodules_reports_not_initialized_and_head_mismatch() {
     let _guard = setup_submodule_test();
     let dir = tempfile::tempdir().expect("create tempdir");

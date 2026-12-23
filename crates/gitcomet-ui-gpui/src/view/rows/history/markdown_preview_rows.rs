@@ -1243,11 +1243,12 @@ pub(in crate::view) fn worktree_preview_bar_color(
     }
 }
 
-/// What a markdown row's styling takes from the theme: the syntax colours of
-/// its code lines and the colours of its inline styles.
-pub(in crate::view) fn markdown_preview_theme_signature(theme: AppTheme) -> u64 {
+/// Cached rows contain the expanded text and its remapped highlights. A
+/// different tab stop moves those ranges even when the theme is unchanged.
+fn markdown_preview_style_signature(theme: AppTheme, tab_width: usize) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = FxHasher::default();
+    tab_width.hash(&mut hasher);
     crate::view::rows::diff_text::syntax_theme_signature(theme).hash(&mut hasher);
     theme.is_dark.hash(&mut hasher);
     for color in [
@@ -1266,7 +1267,7 @@ pub(in crate::view) fn markdown_preview_row_styled_text(
     theme: AppTheme,
     row: &MarkdownPreviewRow,
 ) -> CachedDiffStyledText {
-    let signature = markdown_preview_theme_signature(theme);
+    let signature = markdown_preview_style_signature(theme, tab_width);
     row.styled_text_cache.get_or_insert_with(signature, || {
         if matches!(row.kind, MarkdownPreviewRowKind::CodeLine { .. }) {
             return build_cached_diff_styled_text(

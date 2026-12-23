@@ -1105,6 +1105,11 @@ pub enum Msg {
         paths: Vec<PathBuf>,
         unstaged_only: bool,
     },
+    DiscardReviewed {
+        repo_id: RepoId,
+        lifetime: crate::model::RepoLifetime,
+        targets: Arc<[DiscardTarget]>,
+    },
     SaveWorktreeFile {
         repo_id: RepoId,
         path: PathBuf,

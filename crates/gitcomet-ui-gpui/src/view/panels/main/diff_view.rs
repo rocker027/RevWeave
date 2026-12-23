@@ -1,3 +1,4 @@
+use super::diff_loading::DiffProgress;
 use super::*;
 use crate::kit::interaction as controls;
 use crate::view::components::{ControlInteractionExt, InteractionState, InteractionStyle};
@@ -100,7 +101,7 @@ impl DiffRenderer {
     }
 
     /// Stages the shown working-tree file, or unstages it, and opens the next
-    /// file of its section: Space, and the bottom bar's Stage button. A
+    /// file of its section. Space and the stage shortcuts use this path. A
     /// multi-file status selection wins over the shown file, and conflict
     /// markers ask first. `false` when the shown diff is not a working-tree
     /// file, or the file is open read-only.
@@ -130,38 +131,61 @@ impl DiffRenderer {
         };
         let path = path.clone();
         let area = *area;
-        let change_tracking_view = self.active_change_tracking_view(cx);
-        let status_section_order =
-            self.active_status_section_order(repo_id, change_tracking_view, cx);
-        let next_path_in_section = status_nav::status_navigation_context_for_repo(
-            repo,
-            &diff_target,
-            change_tracking_view,
-            status_section_order.as_deref(),
-        )
-        .and_then(|navigation| navigation.next_or_prev_path());
-        let status_ready =
-            !self.shows_linked_worktree() && repo.status_entries_for_area(area).is_some();
-
+        if self.skip_pending_file_action(cx) {
+            return true;
+        }
         // A multi-file status selection wins over the single shown file, so
         // the shortcut matches what the status row button and context menu
         // already do with the same selection.
-        if let Some(paths) = self.status_selection_for_shortcut(repo_id, area, &path, cx) {
-            if self.confirm_stage_conflict_markers(repo_id, area, paths.clone(), true, window, cx) {
+        let selection = self.status_selection_for_shortcut(repo_id, area, &path, cx);
+        let consumes_selection =
+            self.status_single_selection_for_shortcut(repo_id, area, &path, cx);
+        let list_ready = window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("StatusSection"))
+            && (consumes_selection
+                || self
+                    .stage_submission
+                    .as_ref()
+                    .is_some_and(|advance| advance.refreshed(repo, area, &path)));
+        if let Some(message) = crate::view::status_actions::stage_loading_warning(
+            repo,
+            area,
+            (selection.is_none() && !list_ready).then_some(diff_state),
+            cx,
+        ) {
+            self.commands
+                .send(DiffCommand::StageShortcutSkipped(message), cx);
+            return true;
+        }
+        if let Some(paths) = selection {
+            let submission = crate::view::status_actions::StageSubmission::new(repo, area, None);
+            if self.confirm_stage_conflict_markers(repo_id, area, &paths, true, window, cx) {
                 return true;
             }
             self.clear_status_selection_for_shortcut(repo_id, cx);
+            self.stage_submission = Some(submission);
             crate::view::status_actions::stage_or_unstage_paths(&self.store, repo_id, area, paths);
             self.rebuild_diff_cache(cx);
             return true;
         }
 
-        let consumes_selection =
-            self.status_single_selection_for_shortcut(repo_id, area, &path, cx);
+        let change_tracking_view = self.active_change_tracking_view(cx);
+        let next_path_in_section = self
+            .status_neighbor(repo, &diff_target, change_tracking_view, cx)
+            .map(|(_, path)| path);
+        let status_ready =
+            !self.shows_linked_worktree() && repo.status_entries_for_area(area).is_some();
+        let submission = crate::view::status_actions::StageSubmission::new(
+            repo,
+            area,
+            next_path_in_section.as_deref().filter(|_| status_ready),
+        );
         if self.confirm_stage_conflict_markers(
             repo_id,
             area,
-            vec![path.clone()],
+            std::slice::from_ref(&path),
             consumes_selection,
             window,
             cx,
@@ -172,46 +196,32 @@ impl DiffRenderer {
         if consumes_selection {
             self.clear_status_selection_for_shortcut(repo_id, cx);
         }
-        match (status_ready, area) {
-            (true, DiffArea::Unstaged) => {
-                self.store.dispatch(Msg::StagePath {
-                    repo_id,
-                    path: path.clone(),
-                });
-                if let Some(next_path) = next_path_in_section {
-                    self.store.dispatch(Msg::SelectDiff {
-                        repo_id,
-                        target: DiffTarget::working_tree(next_path, DiffArea::Unstaged),
-                    });
+        self.stage_submission = Some(submission);
+        self.store.dispatch(match area {
+            DiffArea::Unstaged => Msg::StagePath { repo_id, path },
+            DiffArea::Staged => Msg::UnstagePath { repo_id, path },
+        });
+        if status_ready {
+            if let Some(next_path) = next_path_in_section {
+                let target = DiffTarget::working_tree(next_path, area);
+                if self.store.binding.is_some() {
+                    self.store.dispatch(Msg::SelectDiff { repo_id, target });
                 } else {
-                    self.clear_diff_selection_or_exit(repo_id, cx);
-                }
-            }
-            (true, DiffArea::Staged) => {
-                self.store.dispatch(Msg::UnstagePath {
-                    repo_id,
-                    path: path.clone(),
-                });
-                if let Some(next_path) = next_path_in_section {
-                    self.store.dispatch(Msg::SelectDiff {
+                    // Subsequent F4 starts at the automatic selection, while
+                    // writes still wait for the receiving pane's snapshot.
+                    self.select_review_file(
                         repo_id,
-                        target: DiffTarget::working_tree(next_path, DiffArea::Staged),
-                    });
-                } else {
-                    self.clear_diff_selection_or_exit(repo_id, cx);
+                        gitcomet_state::store::ReviewFile::Diff(target),
+                    );
                 }
-            }
-            (false, DiffArea::Unstaged) => {
-                self.store.dispatch(Msg::StagePath {
-                    repo_id,
-                    path: path.clone(),
-                });
-            }
-            (false, DiffArea::Staged) => {
-                self.store.dispatch(Msg::UnstagePath {
-                    repo_id,
-                    path: path.clone(),
-                });
+            } else if self.store.binding.is_some()
+                || self.view_mode == GitCometViewMode::FocusedMergetool
+            {
+                self.clear_diff_selection_or_exit(repo_id, cx);
+            } else {
+                // The reducer retires this target when the path actually
+                // changes lanes. A refusal must leave the last file open.
+                self.end_diff_engine_override_with_target();
             }
         }
         self.rebuild_diff_cache(cx);
@@ -508,154 +518,19 @@ impl DiffRenderer {
         {
             let path = path.clone();
             let area = *area;
-            let status_ready =
-                !self.shows_linked_worktree() && repo.status_entries_for_area(area).is_some();
-
             match key {
                 "s" if area == DiffArea::Unstaged && !mods.shift => {
-                    let change_tracking_view = self.active_change_tracking_view(cx);
-                    let status_section_order =
-                        self.active_status_section_order(repo_id, change_tracking_view, cx);
-                    let next_path_in_section = status_nav::status_navigation_context_for_repo(
-                        repo,
-                        &diff_target,
-                        change_tracking_view,
-                        status_section_order.as_deref(),
-                    )
-                    .and_then(|navigation| navigation.next_or_prev_path());
-
-                    // A multi-file status selection wins over the single shown
-                    // file, matching the status row button and context menu.
-                    // Resolved before confirming, or the dialog would describe —
-                    // and then stage — only the shown file out of the selection.
-                    if let Some(paths) =
-                        self.status_selection_for_shortcut(repo_id, area, &path, cx)
-                    {
-                        if self.confirm_stage_conflict_markers(
-                            repo_id,
-                            area,
-                            paths.clone(),
-                            true,
-                            window,
-                            cx,
-                        ) {
-                            return true;
-                        }
-                        self.clear_status_selection_for_shortcut(repo_id, cx);
-                        crate::view::status_actions::stage_or_unstage_paths(
-                            &self.store,
-                            repo_id,
-                            area,
-                            paths,
-                        );
-                        self.rebuild_diff_cache(cx);
-                        return true;
-                    }
-
-                    let consumes_selection =
-                        self.status_single_selection_for_shortcut(repo_id, area, &path, cx);
-                    if self.confirm_stage_conflict_markers(
-                        repo_id,
-                        area,
-                        vec![path.clone()],
-                        consumes_selection,
-                        window,
-                        cx,
-                    ) {
-                        return true;
-                    }
-
-                    if consumes_selection {
-                        self.clear_status_selection_for_shortcut(repo_id, cx);
-                    }
-                    if status_ready {
-                        self.store.dispatch(Msg::StagePath {
-                            repo_id,
-                            path: path.clone(),
-                        });
-                        if let Some(next_path) = next_path_in_section {
-                            self.store.dispatch(Msg::SelectDiff {
-                                repo_id,
-                                target: DiffTarget::working_tree(next_path, DiffArea::Unstaged),
-                            });
-                        } else {
-                            self.clear_diff_selection_or_exit(repo_id, cx);
-                        }
-                    } else {
-                        self.store.dispatch(Msg::StagePath {
-                            repo_id,
-                            path: path.clone(),
-                        });
-                    }
-                    self.rebuild_diff_cache(cx);
-                    handled = true;
+                    handled = self.toggle_stage_shown_file(window, cx);
                 }
                 "u" if area == DiffArea::Staged && !mods.shift => {
-                    let change_tracking_view = self.active_change_tracking_view(cx);
-                    let status_section_order =
-                        self.active_status_section_order(repo_id, change_tracking_view, cx);
-                    let next_path_in_section = status_nav::status_navigation_context_for_repo(
-                        repo,
-                        &diff_target,
-                        change_tracking_view,
-                        status_section_order.as_deref(),
-                    )
-                    .and_then(|navigation| navigation.next_or_prev_path());
-
-                    // A multi-file status selection wins over the single shown
-                    // file, matching the status row button and context menu.
-                    if let Some(paths) =
-                        self.status_selection_for_shortcut(repo_id, area, &path, cx)
-                    {
-                        if self.confirm_stage_conflict_markers(
-                            repo_id,
-                            area,
-                            paths.clone(),
-                            true,
-                            window,
-                            cx,
-                        ) {
-                            return true;
-                        }
-                        self.clear_status_selection_for_shortcut(repo_id, cx);
-                        crate::view::status_actions::stage_or_unstage_paths(
-                            &self.store,
-                            repo_id,
-                            area,
-                            paths,
-                        );
-                        self.rebuild_diff_cache(cx);
-                        return true;
-                    }
-
-                    if self.status_single_selection_for_shortcut(repo_id, area, &path, cx) {
-                        self.clear_status_selection_for_shortcut(repo_id, cx);
-                    }
-                    if status_ready {
-                        self.store.dispatch(Msg::UnstagePath {
-                            repo_id,
-                            path: path.clone(),
-                        });
-                        if let Some(next_path) = next_path_in_section {
-                            self.store.dispatch(Msg::SelectDiff {
-                                repo_id,
-                                target: DiffTarget::working_tree(next_path, DiffArea::Staged),
-                            });
-                        } else {
-                            self.clear_diff_selection_or_exit(repo_id, cx);
-                        }
-                    } else {
-                        self.store.dispatch(Msg::UnstagePath {
-                            repo_id,
-                            path: path.clone(),
-                        });
-                    }
-                    self.rebuild_diff_cache(cx);
-                    handled = true;
+                    handled = self.toggle_stage_shown_file(window, cx);
                 }
                 // Ctrl/Cmd+U discards in an unstaged diff (unstage, above, is
                 // the staged diff's); Ctrl/Cmd+D no longer does, D being next to S.
                 "u" if area == DiffArea::Unstaged && !mods.shift => {
+                    if self.skip_pending_file_action(cx) {
+                        return true;
+                    }
                     let anchor = crate::view::conflict_markers::centered_dialog_anchor(window);
                     self.open_popover_at(
                         PopoverKind::DiscardChangesConfirm {
@@ -2218,7 +2093,7 @@ impl DiffRenderer {
             if is_markdown_preview_view || is_diagram_preview_view {
                 match &self.worktree_preview {
                     Loadable::NotLoaded | Loadable::Loading => {
-                        components::empty_state(theme, "Preview", "Loading").into_any_element()
+                        self.diff_progress(DiffProgress::Preview, window, cx)
                     }
                     Loadable::Error(e) => {
                         components::empty_state(theme, "Preview", e.clone()).into_any_element()
@@ -2230,8 +2105,7 @@ impl DiffRenderer {
                         self.ensure_single_markdown_preview_cache(cx);
                         match &self.worktree_markdown.document {
                             Loadable::NotLoaded | Loadable::Loading => {
-                                components::empty_state(theme, "Preview", "Loading")
-                                    .into_any_element()
+                                self.diff_progress(DiffProgress::Preview, window, cx)
                             }
                             Loadable::Error(e) => {
                                 components::empty_state(theme, "Preview", e.clone())
@@ -2363,7 +2237,7 @@ impl DiffRenderer {
             } else {
                 match &self.worktree_preview {
                     Loadable::NotLoaded | Loadable::Loading => {
-                        components::empty_state(theme, "File", "Loading").into_any_element()
+                        self.diff_progress(DiffProgress::File, window, cx)
                     }
                     Loadable::Error(e) => {
                         self.diff_raw_input.update(cx, |input, cx| {
@@ -2734,6 +2608,7 @@ impl DiffRenderer {
                     if let Some(repo_id) = this.active_repo_id()
                         && this
                             .try_select_adjacent_diff_file_preserving_focus(repo_id, -1, window, cx)
+                        && this.hosted_decor.is_some()
                     {
                         cx.notify();
                     }
@@ -2745,6 +2620,7 @@ impl DiffRenderer {
                     if let Some(repo_id) = this.active_repo_id()
                         && this
                             .try_select_adjacent_diff_file_preserving_focus(repo_id, 1, window, cx)
+                        && this.hosted_decor.is_some()
                     {
                         cx.notify();
                     }

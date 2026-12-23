@@ -664,7 +664,8 @@ fn yaml_commit_file_diff_keeps_consistent_highlighting_for_added_paths_and_keys(
         "YAML commit file-diff cache and prepared syntax documents",
         |pane| {
             pane.file_diff_cache_inflight.is_none()
-                && pane.file_diff_cache_repo_id == Some(repo_id.into())
+                && pane.active_repo_id() == Some(repo_id)
+                && pane.file_diff_cache_repo_id == pane.diff_source_id()
                 && pane.file_diff_cache_rev == 1
                 && pane.file_diff_cache_target == Some(target.clone())
                 && pane.file_diff_cache_path == Some(workdir.join(&path))
@@ -1209,7 +1210,8 @@ fn yaml_commit_patch_diff_matches_commit_file_diff_for_build_release_artifacts(
 
             pane.file_diff_cache_inflight.is_none()
                 && pane.is_file_diff_view_active()
-                && pane.file_diff_cache_repo_id == Some(repo_id.into())
+                && pane.active_repo_id() == Some(repo_id)
+                && pane.file_diff_cache_repo_id == pane.diff_source_id()
                 && pane.file_diff_cache_rev == 1
                 && pane.file_diff_cache_target == Some(file_target.clone())
                 && pane.file_diff_cache_path == Some(workdir.join(&path))
@@ -1531,7 +1533,7 @@ fn smoke_tests_diff_draw_stabilizes_without_notify_churn(cx: &mut gpui::TestAppC
             let right_doc =
                 pane.file_diff_split_prepared_syntax_document(DiffTextRegion::SplitRight);
             (
-                pane.file_diff_cache_inflight,
+                pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
                 pane.file_diff_cache_path.clone(),
                 pane.is_file_diff_view_active(),
                 left_doc,

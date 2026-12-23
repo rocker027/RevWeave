@@ -11,7 +11,7 @@ pub(super) fn panel(
     let can_commit = this.can_submit_commit_prompt(cx);
     let submit_label = if this
         .active_repo()
-        .is_some_and(|repo| stage_all_commit_paths(repo, false).is_ok())
+        .is_some_and(|repo| stage_all_commit_entries(repo, false).is_ok())
     {
         language.text("Stage All & Commit", "暫存全部並提交")
     } else {

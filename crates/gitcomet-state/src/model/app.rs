@@ -146,6 +146,8 @@ pub struct AppState {
         std::collections::BTreeMap<PathBuf, (gitcomet_core::filesystem::OperationId, String)>,
     pub repos: Vec<RepoState>,
     pub active_repo: Option<RepoId>,
+    /// Last applied tab step. A re-selection leaves the snapshot unchanged.
+    pub repo_tab_revision: u64,
     /// Unacknowledged open failures, shared by snapshots until they change.
     /// Window routing releases its reservations before acknowledging these.
     pub repo_open_failures: Arc<FxHashMap<PathBuf, u64>>,

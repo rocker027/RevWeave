@@ -99,6 +99,8 @@ struct GroupBuckets {
 pub(in crate::view) struct FileListController {
     pub(in crate::view) files: Arc<Vec<CommitFileChange>>,
     pub(in crate::view) files_rev: u64,
+    // A replacement can reuse both a revision and a previous heap address.
+    files_generation: u64,
     pub(in crate::view) sort: CommitFileSort,
     pub(in crate::view) kind_filter: CommitFileFilter,
     pub(in crate::view) review: crate::view::incremental_review::Review,
@@ -131,6 +133,7 @@ impl FileListController {
         Self {
             files: Arc::default(),
             files_rev: 0,
+            files_generation: 0,
             sort: CommitFileSort::default(),
             kind_filter: CommitFileFilter::default(),
             review: Default::default(),
@@ -331,6 +334,9 @@ impl FileListController {
     }
 
     pub(in crate::view) fn set_files(&mut self, files: Arc<Vec<CommitFileChange>>, rev: u64) {
+        if self.files_rev != rev || !Arc::ptr_eq(&self.files, &files) {
+            self.files_generation = self.files_generation.wrapping_add(1);
+        }
         self.files = files;
         self.files_rev = rev;
     }
@@ -354,12 +360,17 @@ impl FileListController {
         self.sort = sort;
     }
 
-    fn projection_key(&self) -> u64 {
+    fn order_key(&self) -> u64 {
         let mut hasher = rustc_hash::FxHasher::default();
-        self.files_rev.hash(&mut hasher);
-        Arc::as_ptr(&self.files).hash(&mut hasher);
+        self.files_generation.hash(&mut hasher);
         self.sort.hash(&mut hasher);
         self.kind_filter.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn projection_key(&self) -> u64 {
+        let mut hasher = rustc_hash::FxHasher::default();
+        self.order_key().hash(&mut hasher);
         self.query.hash(&mut hasher);
         self.search_options.hash(&mut hasher);
         if let Some(visible) = &self.visible {
@@ -378,7 +389,7 @@ impl FileListController {
             return Arc::clone(shown);
         }
         let projection = self.projection_cache.projection_for_query(
-            &key,
+            &self.order_key(),
             &self.files,
             self.sort,
             self.kind_filter,
@@ -452,11 +463,9 @@ impl FileListController {
     )> {
         let shown = self.shown();
         let source = *shown.get(ordinal)?;
-        let mut hasher = rustc_hash::FxHasher::default();
-        self.files_rev.hash(&mut hasher);
-        Arc::as_ptr(&self.files).hash(&mut hasher);
-        let source_key = hasher.finish();
-        let presentations = self.presentations.rows_for(&source_key, &self.files);
+        let presentations = self
+            .presentations
+            .rows_for(&self.files_generation, &self.files);
         Some((
             self.files.get(source)?.clone(),
             presentations.get(source)?.clone(),

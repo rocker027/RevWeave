@@ -4,10 +4,10 @@ use crate::util::git_workdir_cmd_for as util_git_workdir_cmd_for;
 use gitcomet_core::conflict_session::ConflictSession;
 use gitcomet_core::domain::{
     Branch, Commit, CommitDetails, CommitId, CommitSignature, Diff, DiffArea, DiffPreviewTextFile,
-    DiffPreviewTextSide, DiffTarget, FileDiffImage, FileDiffText, FileEntry, HistoryFocusSet,
-    HistoryMode, LogCursor, LogPage, RecentCommitMessage, RefMetadata, ReflogEntry, Remote,
-    RemoteBranch, RemoteTag, RepoSpec, RepoStatus, StashEntry, Submodule, SubmoduleDiffSummary,
-    Tag, Upstream, UpstreamDivergence, Worktree,
+    DiffPreviewTextSide, DiffTarget, DiscardTarget, FileDiffImage, FileDiffText, FileEntry,
+    HistoryFocusSet, HistoryMode, LogCursor, LogPage, RecentCommitMessage, RefMetadata,
+    ReflogEntry, Remote, RemoteBranch, RemoteTag, RepoSpec, RepoStatus, StashEntry, Submodule,
+    SubmoduleDiffSummary, Tag, Upstream, UpstreamDivergence, Worktree,
 };
 use gitcomet_core::git_ops_trace::{self, GitOpTraceKind};
 use gitcomet_core::remote_url::RemoteUrlPolicy;
@@ -332,7 +332,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct TestRacyClock {
     now: Option<std::time::SystemTime>,
     skew: std::time::Duration,
@@ -1130,7 +1130,7 @@ impl GitRepository for GixRepo {
         let _operation = self.operation_lease()?;
         let _scope = git_ops_trace::scope(GitOpTraceKind::RefEnumerate);
         cancellation.check_cancelled()?;
-        let branches = self.list_branches_impl()?;
+        let branches = self.list_branches_impl(cancellation)?;
         cancellation.check_cancelled()?;
         Ok(branches)
     }
@@ -2467,13 +2467,19 @@ impl GitRepository for GixRepo {
     fn discard_worktree_changes(&self, paths: &[&Path]) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.discard_worktree_changes_impl(paths, false)
+        self.discard_worktree_changes_impl(discard::Selection::Paths(paths))
+    }
+
+    fn discard_reviewed_changes(&self, targets: &[DiscardTarget]) -> Result<()> {
+        let _operation = self.operation_lease()?;
+        self.require_working_tree()?;
+        self.discard_worktree_changes_impl(discard::Selection::Reviewed(targets))
     }
 
     fn discard_unstaged_changes(&self, paths: &[&Path]) -> Result<()> {
         let _operation = self.operation_lease()?;
         self.require_working_tree()?;
-        self.discard_worktree_changes_impl(paths, true)
+        self.discard_worktree_changes_impl(discard::Selection::Unstaged(paths))
     }
 }
 

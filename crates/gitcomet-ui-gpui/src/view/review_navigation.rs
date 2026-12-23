@@ -72,6 +72,7 @@ impl GitCometView {
         }
         let main = self.main_pane.read(cx);
         match main.active_content(cx) {
+            MainPaneContent::OpenFailed => Some(main.retry_open_focus.clone()),
             MainPaneContent::History => Some(
                 main.history_view
                     .read(cx)
@@ -127,6 +128,17 @@ impl GitCometView {
                 let focus = self.sidebar_pane.read(cx).sidebar_focus.clone();
                 window.focus(&focus, cx);
             }
+            return;
+        }
+        if self.main_slot() == MainSlot::History
+            && self.main_pane.read(cx).active_content(cx) == MainPaneContent::OpenFailed
+            && matches!(
+                navigation,
+                ReviewNavigation::Graph | ReviewNavigation::Diff | ReviewNavigation::Files { .. }
+            )
+        {
+            let focus = self.main_pane.read(cx).retry_open_focus.clone();
+            window.focus(&focus, cx);
             return;
         }
         let details_were_hidden = self.details_auto_hidden(cx);

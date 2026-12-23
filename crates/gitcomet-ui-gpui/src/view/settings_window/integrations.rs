@@ -4,6 +4,7 @@
 //! the left and account connection + SSH key management on the right.
 
 use super::*;
+use crate::kit::interaction::{self as controls, ControlInteractionExt as _};
 use gitcomet_integrations::{
     AuthMethod, DEFAULT_GITHUB_OAUTH_SCOPE, DEFAULT_GITLAB_OAUTH_SCOPE, GitHubClient, GitLabClient,
     HttpConfig, IntegrationError, OsKeychainStore, SecretStore as _, SecretToken,
@@ -437,12 +438,18 @@ impl SettingsWindowView {
                     .px_2()
                     .py_1p5()
                     .rounded(px(theme.radii.row))
-                    .cursor_pointer()
-                    .when(is_selected, |d| d.bg(theme.colors.surface.raised))
-                    .hover_style(|s| s.bg(theme.colors.surface.raised))
-                    .on_click(cx.listener(move |this, _e, _w, cx| {
-                        this.select_integration_connection(&conn_id, cx);
-                    }))
+                    .control_interaction(
+                        controls::InteractionStyle::new(theme),
+                        controls::InteractionState::default()
+                            .selected(is_selected, theme.colors.surface.raised),
+                    )
+                    .on_activate(
+                        false,
+                        controls::ControlActivation::Action,
+                        cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                            this.select_integration_connection(&conn_id, cx);
+                        }),
+                    )
                     .flex()
                     .items_center()
                     .justify_between()

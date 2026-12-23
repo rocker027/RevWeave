@@ -447,7 +447,9 @@ fn opening_settings_to_a_workspace_selects_its_page_and_row(cx: &mut gpui::TestA
                 .find_map(|window| window.downcast::<SettingsWindowView>())
                 .expect("settings window");
             window
-                .read_with(app, |view, _| {
+                .read_with(app, |view, cx| {
+                    assert!(view.search_input.read(cx).text().is_empty());
+                    assert!(view.selected_search_index().is_some());
                     (view.selected_category, view.selected_workspace)
                 })
                 .expect("readable settings window")
@@ -470,6 +472,8 @@ fn opening_settings_to_a_workspace_selects_its_page_and_row(cx: &mut gpui::TestA
             .expect("settings window");
         let _ = window.update(app, |view, _window, cx| {
             view.select_category(SettingsCategory::Diff, cx);
+            view.search_input
+                .update(cx, |input, cx| input.set_text("difftastic", cx));
         });
         open_settings_window_to_workspace(app, first_id);
     });

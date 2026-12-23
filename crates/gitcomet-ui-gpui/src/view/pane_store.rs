@@ -171,6 +171,12 @@ impl PaneStore {
         self.filesystem
     }
 
+    /// Only the owning checkout accepts whole-file discard messages.
+    /// Hosted sessions can apply an allowed patch, never this operation.
+    pub(in crate::view) fn admits_file_discard(&self) -> bool {
+        !self.read_only && !self.linked && self.binding.is_none()
+    }
+
     pub fn disable_commands(&mut self) {
         self.read_only = true;
     }
@@ -258,6 +264,17 @@ impl PaneStore {
 
     pub fn snapshot(&self) -> Option<Arc<AppState>> {
         self.store.upgrade().map(|store| store.snapshot())
+    }
+
+    pub(in crate::view) fn select_review_file(
+        &self,
+        repo: &RepoState,
+        file: gitcomet_state::store::ReviewFile,
+    ) -> Option<gitcomet_state::store::ReviewFileRequest> {
+        if self.read_only || self.binding.is_some() {
+            return None;
+        }
+        self.store.upgrade()?.select_review_file(repo, file)
     }
 
     pub fn dispatch(&self, msg: Msg) {

@@ -111,6 +111,15 @@ impl InteractionStyle {
         Self::new(theme).persistent_background(control_open_background(theme))
     }
 
+    /// List labels keep their resting colour until selection. Keep the hover
+    /// surface while pressed and draw a ring instead of darkening it again.
+    pub fn list_row(theme: AppTheme) -> Self {
+        let hover = StyleRefinement::default().bg(theme.colors.interaction.hover_background);
+        Self::new(theme)
+            .hover(hover.clone())
+            .pressed(hover.shadow(vec![interaction_outline(theme.colors.accent.foreground)]))
+    }
+
     /// Compact selectors in table and diff headers share a quieter hover.
     pub fn header(theme: AppTheme) -> Self {
         Self::new(theme)

@@ -16,6 +16,12 @@ Notes:
 - `Cmd` and `Option` are the macOS names. `Ctrl` and `Alt` are the Windows/Linux equivalents.
 - Some controls keep extra compatibility aliases in addition to the primary platform shortcut.
 - Context menus also display per-entry shortcuts inline.
+- In Keyboard Shortcuts, combine an action or category with the keys printed
+  here. On macOS, `Cmd-U`, `Cmd+U` and `⌘U` find the same shortcuts. On
+  Windows and Linux, try `Ctrl-U` or `Ctrl+U`. Search for any tab number
+  from 1 through 9 even when the reference displays the range as one row.
+- When an open error or a standalone document covers the repository diff,
+  unhandled keys no longer act on the file underneath it.
 
 ## App window shortcuts
 
@@ -38,7 +44,7 @@ These shortcuts apply in the normal RevWeave window.
 | Close the active window | `Cmd-Shift-W` | `Ctrl-Shift-W` | |
 | Previous repository tab | `Cmd-PageUp`, `Cmd-{`, `Cmd-Option-Left` | `Ctrl-PageUp`, `Ctrl-Shift-Tab` | |
 | Next repository tab | `Cmd-PageDown`, `Cmd-}`, `Cmd-Option-Right` | `Ctrl-PageDown`, `Ctrl-Tab` | |
-| Switch to repository tab 1–9 | `Cmd-1` … `Cmd-9` | `Ctrl-1` … `Ctrl-9` | As in GitKraken. The conflict resolver keeps `Cmd-1`–`Cmd-3` / `Ctrl-1`–`Ctrl-3` for picking a side. |
+| Switch to repository tab 1–9 | `Cmd-1` … `Cmd-9` | `Ctrl-1` … `Ctrl-9` | Only a visible conflict resolver uses `Cmd-1`–`Cmd-3` / `Ctrl-1`–`Ctrl-3` to pick a side. |
 | Toggle full screen | `Cmd-Ctrl-F` | `F11` | |
 | Increase UI scale | `Cmd-+`, `Cmd-=` | `Ctrl-+`, `Ctrl-=` | |
 | Decrease UI scale | `Cmd--` | `Ctrl--` | |
@@ -52,6 +58,22 @@ Additional window-management shortcuts:
 | Minimize the active window | `Cmd-M` | None | macOS only. |
 | Hide the application | `Cmd-H` | None | macOS only. |
 | Hide other applications | `Cmd-Option-H` | None | macOS only. |
+
+### Home, command palette and Settings
+
+On Home, type to filter workspaces and repositories. At the start or end of
+the search text, `Left` or `Right` moves to the corresponding row of the
+other list. Use `Up` and `Down` to walk both lists, or `PageUp` and
+`PageDown` to move a page. `Enter` opens the selected item.
+
+In the command palette, use the [picker shortcuts](#picker-shortcuts).
+Select a disabled command to see why it is unavailable.
+
+In Settings, `Cmd-F` on macOS or `Ctrl-F` on Windows and Linux focuses
+the search box and selects its text. Combine terms in English or Traditional
+Chinese to narrow the list of pages. With search focused, `Up` and `Down`
+or `F2` and `F3` move between matches. When only extension pages match,
+press `Enter` to open the first one. `Escape` clears the search.
 
 ## Repository and layout shortcuts
 
@@ -286,7 +308,6 @@ These shortcuts apply in the main diff panel, including conflict resolution view
 | Save the edited file | `Cmd-S` | `Ctrl-S` | While the file editor is open, wherever focus is. Outside the editor the same chord stages the file. |
 | Stage the current or selected working-tree files | `Cmd-S` | `Ctrl-S` | Outside the file editor. Conflicts with unresolved markers require confirmation. |
 | Unstage the current or selected files | `Cmd-U` | `Ctrl-U` | Staged file diff or status section. |
-| Discard current file changes | `Cmd-D` | `Ctrl-D` | Opens the existing confirmation dialog. |
 | Copy the current file path | `Cmd-Shift-C` | `Ctrl-Shift-C` | Working-tree file diff. |
 | Open the current file in the code editor | `Cmd-E` | `Ctrl-E` | Requires a configured external editor. |
 | Toggle blame / annotation | `Option-B` | `Alt-B` | Raw text diff. |
@@ -311,18 +332,40 @@ These shortcuts apply in the main diff panel, including conflict resolution view
 
 In a focused status section, `Space` also stages or unstages its single selected
 file and advances when that file is shown in the diff. Keyboard focus stays in
-the list, so another `Space` acts on the next file and `Ctrl-A` / `Cmd-A` still
-selects the section's files. At the end of the section, advancement selects the
-previous file; when the section is empty, it clears the diff.
+the list. At the end of the section, advancement selects the previous file.
+When the section is empty, it clears the diff.
+
+You can press `F4` or `F1` again before the diff opens. Each step starts
+from the last file you requested. Wait for the filename and selection to
+catch up before staging, unstaging or discarding changes.
+
+Press and release `Space` for each file. Holding it down does not stage a
+sequence of files. If a message says RevWeave is switching files, Git is
+busy or the file or list is loading, the action was skipped. Check the
+selection and press again once it is ready. To act on several files
+together, select them in the list or
+use `Cmd-A` / `Ctrl-A` for the whole section, then press `Space` once.
+
+After `S` stages a change, wait for the new outline before pressing
+`S` again. A fresh `Space` after the refresh stages the rest of the file.
+
+In a whole-file discard confirmation, use `Up` / `Down` or
+`PageUp` / `PageDown` to scroll the explanation and file list. Use
+`Home` / `End` to reach either end. `Esc` cancels the review.
+See [what each action does](review-workflows.md#check-which-files-will-be-discarded).
+
 `Up` / `Down`, `PageUp` / `PageDown` and `Home` / `End` step through the
 section's files and open each file in the diff. Keyboard focus stays in the list.
 
 When `S`, `U`, the gutter buttons, a diff menu or Discard leaves the open file
 with no changes in its list, the diff opens the next file in that list, or the
 previous one at the end. Settings → Change tracking → "Automatically open the
-next file when the current one has no changes left" turns this off; the diff
-then stays on the file, or closes if you discarded the whole file. `Space` and
-the Stage/Unstage button move to the next file either way.
+next file when the current one has no changes left" turns this off.
+The diff then stays on the file, or closes if you discarded the whole file.
+
+For a single file, `Space` advances regardless of this preference. The
+**Stage** and **Unstage** buttons on the diff bar keep the same file
+open in the other list.
 
 Preview-mode note:
 - [Markdown previews](markdown-previews.md) also support text selection, link menus, and keyboard-operated disclosures in embedded descriptions.

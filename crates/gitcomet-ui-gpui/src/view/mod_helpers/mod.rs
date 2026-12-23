@@ -244,10 +244,10 @@ pub(in crate::view) fn amend_allowed(repo: &RepoState) -> bool {
 /// included, when nothing is staged and the commit is an ordinary one, as
 /// GitKraken's commit button does. Otherwise why not: an amend, a merge or
 /// rebase in progress, or a conflict needs the user to pick what to stage.
-pub(in crate::view) fn stage_all_commit_paths(
+pub(in crate::view) fn stage_all_commit_entries(
     repo: &RepoState,
     amend: bool,
-) -> Result<Vec<std::path::PathBuf>, &'static str> {
+) -> Result<&[gitcomet_core::domain::FileStatus], &'static str> {
     if repo.is_bare() {
         return Err(gitcomet_core::domain::WORKING_TREE_REQUIRED_MESSAGE);
     }
@@ -271,7 +271,19 @@ pub(in crate::view) fn stage_all_commit_paths(
     if unstaged.is_empty() {
         return Err("No changes to commit");
     }
-    Ok(unstaged.iter().map(|entry| entry.path.clone()).collect())
+    Ok(unstaged)
+}
+
+/// Only a submitted request needs owned paths. Labels, counts and command
+/// availability read the same eligibility check without copying the list.
+pub(in crate::view) fn stage_all_commit_paths(
+    repo: &RepoState,
+    amend: bool,
+) -> Result<Vec<std::path::PathBuf>, &'static str> {
+    Ok(stage_all_commit_entries(repo, amend)?
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect())
 }
 
 /// The rebase, apply, cherry-pick, or revert the repository is part-way
@@ -1101,6 +1113,7 @@ pub struct GitCometView {
     pub(super) sidebar_pane: Entity<SidebarPaneView>,
     pub(super) _sidebar_header_subscription: gpui::Subscription,
     pub(super) diff_renderer: Entity<DiffRenderer>,
+    pub(super) file_navigation: crate::view::file_navigation::FileNavigation,
     pub(super) main_pane: Entity<MainPaneView>,
     pub(super) details_pane: Entity<DetailsPaneView>,
     pub(super) repo_tabs_bar: Entity<RepoTabsBarView>,
@@ -1111,6 +1124,8 @@ pub struct GitCometView {
     pub(super) window_gated: bool,
     pub(super) extension_window: Option<super::extension_host::ExtensionWindow>,
     pub(super) diff_environment: super::hosted::environment::DiffPaneEnvironment,
+    /// A neutral target for shortcuts when the focused child disappears.
+    pub(super) review_window_focus: FocusHandle,
     /// Scopes the active extension view, so the diff keys can find the
     /// hosted pane inside it (see `diff_shortcut_target`).
     pub(super) repository_view_focus: FocusHandle,

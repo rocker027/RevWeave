@@ -222,9 +222,9 @@ fn shown_after(cx: &mut gpui::TestAppContext, case: Case) -> Option<String> {
                 );
             });
         }),
-        Trigger::DiscardFileDialog => discard_through_dialog(cx, &view, case.open),
+        Trigger::DiscardFileDialog => discard_through_dialog(cx, &view, &store, case.open),
         Trigger::DiscardOtherThenStageFromRow => {
-            discard_through_dialog(cx, &view, "c.txt");
+            discard_through_dialog(cx, &view, &store, "c.txt");
             draw_and_drain_test_window(cx);
             wait_settled(cx, &view, &store, &label, before);
             before = store.snapshot().repos[0].ops_rev;
@@ -332,7 +332,7 @@ fn shown_after(cx: &mut gpui::TestAppContext, case: Case) -> Option<String> {
                 DiffArea::Staged => StatusSection::CombinedUnstaged,
             };
             let position = pane
-                .status_path_display_position(section, std::path::Path::new(case.open))
+                .status_path_display_position(section, std::path::Path::new(case.open), None)
                 .unwrap();
             assert!(position >= 60, "{label}: fixture must require scrolling");
             let scroll = if case.area == DiffArea::Unstaged {
@@ -373,6 +373,7 @@ fn shown_after(cx: &mut gpui::TestAppContext, case: Case) -> Option<String> {
                                 StatusSection::CombinedUnstaged
                             },
                             path: case.open.into(),
+                            position_hint: None,
                             after_transfer: Some((
                                 REPO,
                                 repo.lifetime(),
@@ -407,7 +408,12 @@ fn shown_after(cx: &mut gpui::TestAppContext, case: Case) -> Option<String> {
 }
 
 /// "Discard" in `path`'s row menu, then the dialog's Discard.
-fn discard_through_dialog(cx: &mut gpui::VisualTestContext, view: &View, path: &str) {
+fn discard_through_dialog(
+    cx: &mut gpui::VisualTestContext,
+    view: &View,
+    store: &AppStore,
+    path: &str,
+) {
     cx.update(|window, app| {
         view.read(app).popover_host.clone().update(app, |host, cx| {
             host.context_menu_activate_action(
@@ -421,7 +427,12 @@ fn discard_through_dialog(cx: &mut gpui::VisualTestContext, view: &View, path: &
             );
         });
     });
-    draw_and_drain_test_window(cx);
+    // Opening a review is what requests the actual submodule list. The
+    // live poller is off in tests, so deliver that read before clicking.
+    wait_for(cx, view, store, "discard review reads submodules", |repo| {
+        repo.submodules.ready().is_some()
+    });
+    assert!(cx.debug_bounds("discard_review_row_0").is_some());
     click(cx, "discard_changes_go");
 }
 

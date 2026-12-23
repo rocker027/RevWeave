@@ -16,6 +16,8 @@ use gix::bstr::ByteSlice as _;
 use rustc_hash::FxHashMap;
 use std::path::Path;
 
+mod branch_listing;
+
 const LOCAL_BRANCH_PREFIX: &[u8] = b"refs/heads/";
 
 #[derive(Debug)]
@@ -187,17 +189,24 @@ impl GixRepo {
         Ok(has_branch_sections)
     }
 
-    pub(super) fn list_branches_impl(&self) -> Result<Vec<Branch>> {
+    pub(super) fn list_branches_impl(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<Branch>> {
         let has_branch_tracking = self.branch_tracking_config_present()?;
         if has_branch_tracking {
             // Upstream tracking is config-driven (`branch.*`) and can change while the backend
             // stays open, e.g. after `push -u`. Re-open only while those sections exist so branch
             // listing reflects config edits without paying the reopen cost for ref-only repos.
-            return match self.list_branches_cli_with_tracking() {
+            return match self.list_branches_cli_with_tracking(cancellation) {
                 Ok(branches) => Ok(branches),
                 Err(cli_err) => {
+                    cancellation.check_cancelled()?;
                     let repo = self.reopen_repo()?;
-                    collect_local_branches(&repo, &self.divergence_cache, true).map_err(|gix_err| {
+                    let recovered =
+                        collect_local_branches(&repo, &self.divergence_cache, true, cancellation);
+                    cancellation.check_cancelled()?;
+                    recovered.map_err(|gix_err| {
                         BranchFallbackError::List {
                             cli: cli_err,
                             gix: gix_err,
@@ -212,7 +221,7 @@ impl GixRepo {
         if let Some(branches) = try_collect_loose_local_branches_fast(&repo)? {
             return Ok(branches);
         }
-        collect_local_branches(&repo, &self.divergence_cache, false)
+        collect_local_branches(&repo, &self.divergence_cache, false, cancellation)
     }
 
     fn current_branch_gix(&self) -> Result<String> {
@@ -257,35 +266,16 @@ impl GixRepo {
         ))))
     }
 
-    fn list_branches_cli_with_tracking(&self) -> Result<Vec<Branch>> {
-        let mut cmd = self.git_workdir_cmd();
-        // `%(upstream:track)` contains words such as "ahead", "behind", and
-        // "gone". Keep this machine-parsed command independent of the user's
-        // Git locale.
-        cmd.env("LC_ALL", "C");
-        // Strip exactly refs/heads/; :short can emit heads/origin/topic when
-        // the local origin/topic shares its shorthand with a remote branch.
-        cmd.arg("for-each-ref")
-            .arg("--format=%(refname:lstrip=2)\t%(objectname)\t%(upstream:short)\t%(upstream:track)\t%(upstream:remotename)\t%(upstream:remoteref)")
-            .arg("refs/heads");
-        let output = run_git_capture(
-            cmd,
-            "git for-each-ref --format=%(refname:lstrip=2)\\t%(objectname)\\t%(upstream:short)\\t%(upstream:track)\\t%(upstream:remotename)\\t%(upstream:remoteref) refs/heads",
-        )?;
-        let mut branches = parse_local_branches_for_each_ref(&output)?;
-        let repo = self.reopen_repo()?;
+    fn list_branches_cli_with_tracking(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<Branch>> {
+        let (repo, mut branches) = self.tracked_branches(cancellation)?;
         let refs = crate::refs::view(&repo)?;
         for branch in &mut branches {
+            cancellation.check_cancelled()?;
             let ref_name = format!("refs/heads/{}", branch.name);
-            let Some(branch_ref) = refs.find(ref_name.as_str()).map_err(|e| {
-                Error::new(ErrorKind::Backend(format!("gix try_find_reference: {e}")))
-                    .with_source(e)
-            })?
-            else {
-                continue;
-            };
-            let configured = configured_upstream_of(&branch_ref);
-            let pending = configured.is_some() && configured_upstream_is_pending(&branch_ref);
+            let configured = configured_upstream_for(&repo, ref_name.as_bytes());
             if branch.upstream.is_some() {
                 branch.upstream = configured;
                 if branch.upstream.is_none() {
@@ -294,7 +284,17 @@ impl GixRepo {
                 continue;
             }
 
-            if pending {
+            if configured.is_none() {
+                continue;
+            }
+            let Some(branch_ref) = refs.find(ref_name.as_str()).map_err(|e| {
+                Error::new(ErrorKind::Backend(format!("gix try_find_reference: {e}")))
+                    .with_source(e)
+            })?
+            else {
+                continue;
+            };
+            if configured_upstream_is_pending(&branch_ref) {
                 branch.upstream = configured;
                 branch.divergence = None;
                 continue;
@@ -303,19 +303,18 @@ impl GixRepo {
             // If Git's formatted tracking fields cannot resolve a configured
             // target, the exact remote still gives us one authoritative
             // refspec to try. Recover liveness and divergence through it.
-            if configured.is_some() {
-                let Some(local_tip) = branch_ref.try_id().map(|id| id.detach()) else {
-                    continue;
-                };
-                let (upstream, divergence) = branch_upstream_and_divergence_best_effort(
-                    &repo,
-                    &self.divergence_cache,
-                    &branch_ref,
-                    local_tip,
-                )?;
-                branch.upstream = upstream;
-                branch.divergence = divergence;
-            }
+            let Some(local_tip) = branch_ref.try_id().map(|id| id.detach()) else {
+                continue;
+            };
+            let (upstream, divergence) = branch_upstream_and_divergence_best_effort(
+                &repo,
+                &self.divergence_cache,
+                &branch_ref,
+                local_tip,
+                cancellation,
+            )?;
+            branch.upstream = upstream;
+            branch.divergence = divergence;
         }
         Ok(branches)
     }
@@ -486,6 +485,7 @@ fn collect_local_branches(
     repo: &gix::Repository,
     divergence_cache: &DivergenceCache,
     has_branch_tracking: bool,
+    cancellation: &CancellationToken,
 ) -> Result<Vec<Branch>> {
     let refs = crate::refs::view(repo).map_err(|e| {
         Error::new(ErrorKind::Backend(format!("gix references: {e}"))).with_source(e)
@@ -499,6 +499,7 @@ fn collect_local_branches(
     let mut target_ids = FxHashMap::default();
     let mut last_target = None;
     for reference in iter {
+        cancellation.check_cancelled()?;
         let mut reference = reference.map_err(|e| {
             Error::new(ErrorKind::Backend(format!("gix ref iter: {e}"))).with_source(e)
         })?;
@@ -512,6 +513,7 @@ fn collect_local_branches(
                 divergence_cache,
                 &reference,
                 target_id,
+                cancellation,
             )?
         } else {
             (None, None)
@@ -577,7 +579,7 @@ fn parse_local_branches_for_each_ref(output: &str) -> Result<Vec<Branch>> {
         let mut fields = line.split('\t');
         let name = fields.next().unwrap_or_default();
         let target_hex = fields.next().unwrap_or_default();
-        let upstream_short = fields.next().unwrap_or_default();
+        let upstream_name = fields.next().unwrap_or_default();
         let upstream_track = fields.next().unwrap_or_default();
         let upstream_remote = fields.next().unwrap_or_default();
         let upstream_remote_ref = fields.next().unwrap_or_default();
@@ -600,7 +602,7 @@ fn parse_local_branches_for_each_ref(output: &str) -> Result<Vec<Branch>> {
         // `Some` to decide whether Pull and Push can target a real tracking
         // branch.  Do not expose a configured-but-missing ref as live.
         let upstream_gone = matches!(upstream_track.trim(), "[gone]" | "gone");
-        let upstream = (!upstream_gone && !upstream_short.trim().is_empty())
+        let upstream = (!upstream_gone && !upstream_name.trim().is_empty())
             .then(|| parse_upstream_identity(upstream_remote, upstream_remote_ref))
             .flatten();
         let divergence = upstream.as_ref().and_then(|_| {
@@ -799,12 +801,15 @@ fn branch_upstream_and_divergence_best_effort(
     cache: &DivergenceCache,
     branch_ref: &crate::refs::Reference<'_>,
     local_tip: gix::ObjectId,
+    cancellation: &CancellationToken,
 ) -> Result<(Option<Upstream>, Option<UpstreamDivergence>)> {
     let Some((upstream, upstream_tip)) = branch_upstream_target(repo, branch_ref)? else {
         return Ok((None, None));
     };
 
-    let divergence = divergence_between(repo, cache, local_tip, upstream_tip, None).ok();
+    let divergence =
+        divergence_between(repo, cache, local_tip, upstream_tip, Some(cancellation)).ok();
+    cancellation.check_cancelled()?;
     Ok((Some(upstream), divergence))
 }
 

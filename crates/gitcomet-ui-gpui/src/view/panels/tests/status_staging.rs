@@ -3,6 +3,7 @@ use gitcomet_core::domain::{DiffArea, DiffTarget, FileSource};
 use gitcomet_core::services::GitBackend;
 use std::path::PathBuf;
 
+mod discard_git;
 mod fixture;
 mod line_keys;
 mod next_file_advance;
@@ -295,6 +296,15 @@ fn exercise_with_failure(
     repo.worktree_status = Loadable::Ready(status.unstaged.clone());
     repo.staged_status = Loadable::Ready(status.staged.clone());
     repo.status = Loadable::Ready(Arc::new(status));
+    if matches!(surface, Surface::DiscardSelected | Surface::DiscardPath) {
+        // Tests drive snapshots manually. Supply the same submodule list as
+        // the real repository open flow before clicking the enabled button.
+        repo.submodules = Loadable::Ready(Arc::new(
+            backend
+                .list_submodules(&gitcomet_core::services::CancellationToken::new())
+                .unwrap(),
+        ));
+    }
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     scenario.store = Some(store.clone());
     store.disable_repo_monitors_for_test();
@@ -1889,6 +1899,11 @@ fn resolve_button_menu_discards_a_conflict_as_ours(cx: &mut gpui::TestAppContext
     let mut repo = opening_repo_state(REPO, dir.path());
     repo.open = Loadable::Ready(());
     repo.repository_mode = Some(gitcomet_core::domain::RepositoryMode::WorkingTree);
+    repo.submodules = Loadable::Ready(Arc::new(
+        backend
+            .list_submodules(&gitcomet_core::services::CancellationToken::new())
+            .unwrap(),
+    ));
     repo.worktree_status = Loadable::Ready(status.unstaged.clone());
     repo.staged_status = Loadable::Ready(status.staged.clone());
     repo.status = Loadable::Ready(Arc::new(status));

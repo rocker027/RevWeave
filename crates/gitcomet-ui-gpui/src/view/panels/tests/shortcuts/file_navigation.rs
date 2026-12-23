@@ -944,6 +944,153 @@ fn create_branch_popover_text_input_f1_navigates_previous_diff_without_closing_p
     });
 }
 
+/// Dispatch from the end of a long list. Apply each new target outside the
+/// timer so this isolates the input side, including scroll and test redraws.
+#[gpui::test]
+#[ignore = "F1/F4 dispatch in a large status list"]
+fn timing_status_file_keys(cx: &mut gpui::TestAppContext) {
+    use crate::view::{FileListLayout, rows::CommitFileSort};
+    let count = 50_000usize;
+    let paths: Vec<_> = (0..count)
+        .map(|i| std::path::PathBuf::from(format!("src/module-{:04}/file-{i:05}.rs", i / 100)))
+        .collect();
+    // The first test window lives through the second layout's run.
+    let dir = tempfile::tempdir().unwrap();
+    for layout in [FileListLayout::Flat, FileListLayout::Tree] {
+        let repo_id = RepoId(70566);
+        let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.activate();
+            super::super::super::GitCometView::new(store.clone(), events, None, window, cx)
+        });
+        let repo = simple_worktree_repo(
+            repo_id,
+            dir.path(),
+            &CommitId("1234123412341234".into()),
+            &paths,
+            &paths[count - 1],
+        );
+        apply_state(cx, &view, app_state_with_active_repo(repo));
+        bind_app_keys_for_test(cx);
+        cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+        set_change_tracking_view_for_test(cx, &view, ChangeTrackingView::Combined);
+        let _guard = crate::view::enable_stable_cached_views_for_test();
+        let (details, renderer) = cx.update(|window, app| {
+            let root = view.read(app);
+            let details = root.details_pane.clone();
+            let renderer = root.diff_renderer.clone();
+            details.update(app, |pane, cx| {
+                pane.set_default_file_list_sort(CommitFileSort::PathAscending, cx);
+                pane.set_file_list_layout(layout, cx);
+            });
+            window.focus(&renderer.read(app).diff_panel_focus_handle.clone(), app);
+            (details, renderer)
+        });
+        crate::test_support::refresh_and_draw(cx);
+        cx.run_until_parked();
+        for sample in 0..16 {
+            let (key, to) = if sample < 8 {
+                ("f1", count - 2 - sample)
+            } else {
+                ("f4", count - 1 - (15 - sample))
+            };
+            let started = Instant::now();
+            cx.simulate_keystrokes(key);
+            let dispatch_us = started.elapsed().as_micros();
+            store
+                .barrier_for_test()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            let target = DiffTarget::working_tree(paths[to].clone(), DiffArea::Unstaged);
+            assert_eq!(
+                store.snapshot().repos[0].diff_state.diff_target.as_ref(),
+                Some(&target)
+            );
+            sync_store_snapshot(cx, &view);
+            assert!(diff_panel_is_focused(cx, &view));
+            cx.update(|_, app| {
+                assert!(
+                    details
+                        .read(app)
+                        .unstaged_scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .offset()
+                        .y
+                        < px(0.0)
+                );
+                renderer.update(app, |pane, cx| {
+                    let place = pane
+                        .diff_file_place(repo_id, cx)
+                        .expect("selected file has a position");
+                    assert_eq!((place.index, place.count), (to, count));
+                });
+            });
+            eprintln!("keys count={count}_{layout:?} sample={sample} dispatch_us={dispatch_us}");
+        }
+    }
+}
+
+/// The test poller leaves the old snapshot in place until we explicitly
+/// apply the new one. No waiting or assumptions about Git latency are needed.
+#[gpui::test]
+fn adjacent_file_dispatch_waits_for_the_new_diff_before_redrawing_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::super::GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["a.rs", "b.rs"].map(std::path::PathBuf::from);
+    let repo = simple_worktree_repo(
+        RepoId(70562),
+        dir.path(),
+        &CommitId("1234123412341234".into()),
+        &paths,
+        &paths[0],
+    );
+    apply_state(cx, &view, app_state_with_active_repo(repo));
+    bind_app_keys_for_test(cx);
+    let _guard = crate::view::enable_stable_cached_views_for_test();
+    let renderer = cx.update(|window, app| {
+        let renderer = view.read(app).diff_renderer.clone();
+        window.focus(&renderer.read(app).diff_panel_focus_handle.clone(), app);
+        renderer
+    });
+    // A no-op at the first file settles keyboard mode and focus styling.
+    cx.simulate_keystrokes("f1");
+    crate::test_support::refresh_and_draw(cx);
+    cx.run_until_parked();
+    assert!(diff_panel_is_focused(cx, &view));
+    let frame = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| renderer.read(app).diff_surface_frame)
+    };
+    let before = frame(cx);
+    cx.simulate_keystrokes("f4");
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    let expected = DiffTarget::working_tree(paths[1].clone(), DiffArea::Unstaged);
+    assert_eq!(
+        store.snapshot().repos[0].diff_state.diff_target.as_ref(),
+        Some(&expected)
+    );
+    assert_eq!(frame(cx), before, "repainted the old file on dispatch");
+    sync_store_snapshot(cx, &view);
+    assert!(frame(cx) > before);
+    assert!(diff_panel_is_focused(cx, &view));
+    cx.update(|_, app| {
+        let pane = renderer.read(app);
+        assert_eq!(
+            pane.active_repo().unwrap().diff_state.diff_target.as_ref(),
+            Some(&expected)
+        );
+    });
+}
+
 #[gpui::test]
 fn non_text_context_menu_focus_f4_uses_app_level_diff_navigation(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
@@ -1385,7 +1532,10 @@ fn the_diff_controls_name_their_keys(cx: &mut gpui::TestAppContext) {
             "diff_next_file",
             format!("Next file (F4 / {})", alt("Down")),
         ),
-        ("diff_bar_stage", "Stage this file".to_string()),
+        (
+            "diff_bar_stage",
+            "Stage this file and keep it open".to_string(),
+        ),
         (
             "diff_prev_hunk",
             "Previous change (F2 / Shift+F7 / Up)".to_owned(),

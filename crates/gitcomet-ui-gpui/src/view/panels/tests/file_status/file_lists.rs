@@ -1831,14 +1831,15 @@ fn status_navigation_order_matches_the_drawn_rows_in_a_tree(cx: &mut gpui::TestA
         assert_eq!(drawn.len(), 3, "and the comparison is not two empty lists");
         for (position, path) in drawn.iter().enumerate() {
             assert_eq!(
-                pane.status_path_display_position(StatusSection::CombinedUnstaged, path),
+                pane.status_path_display_position(StatusSection::CombinedUnstaged, path, None),
                 Some(position)
             );
         }
         assert_eq!(
             pane.status_path_display_position(
                 StatusSection::CombinedUnstaged,
-                std::path::Path::new("missing")
+                std::path::Path::new("missing"),
+                Some(0)
             ),
             None
         );

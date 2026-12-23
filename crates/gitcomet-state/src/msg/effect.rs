@@ -368,6 +368,10 @@ pub enum Effect {
         paths: Vec<PathBuf>,
         unstaged_only: bool,
     },
+    DiscardReviewed {
+        repo_id: RepoId,
+        targets: Arc<[DiscardTarget]>,
+    },
     Commit {
         repo_id: RepoId,
         request: crate::model::CommitRequest,
@@ -507,6 +511,7 @@ impl Effect {
             | Self::UnstagePaths { .. }
             | Self::DiscardWorktreeChangesPath { .. }
             | Self::DiscardWorktreeChangesPaths { .. }
+            | Self::DiscardReviewed { .. }
             | Self::Commit { .. }
             | Self::PreviewTagPush { .. }
             | Self::LoadBranchStatus { .. }

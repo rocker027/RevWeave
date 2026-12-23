@@ -282,17 +282,65 @@ pub(in crate::view) struct CommitFileProjection {
     pub(in crate::view) counts: CommitFileKindCounts,
 }
 
+/// The source key covers the files, sort, kind and any review subset. Typing
+/// changes membership only, so keep the sorted order and at most one result.
 #[derive(Clone, Debug)]
-struct CommitFileProjectionCacheEntry<K: Eq + Clone> {
+pub(in crate::view) struct FileOrder<K, T> {
     key: K,
+    sorted: T,
+    filtered: Option<FilteredFiles<T>>,
+}
+
+#[derive(Clone, Debug)]
+struct FilteredFiles<T> {
     query: String,
     options: gitcomet_core::text_search::TextSearchOptions,
-    projection: Arc<CommitFileProjection>,
+    files: T,
+}
+
+impl<K: Eq, T: Clone> FileOrder<K, T> {
+    pub(in crate::view) fn new(key: K, sorted: T) -> Self {
+        Self {
+            key,
+            sorted,
+            filtered: None,
+        }
+    }
+
+    pub(in crate::view) fn matches(&self, key: &K) -> bool {
+        self.key == *key
+    }
+
+    pub(in crate::view) fn for_query(
+        &mut self,
+        query: &str,
+        options: gitcomet_core::text_search::TextSearchOptions,
+        filter: impl FnOnce(&T, &gitcomet_core::text_search::TextSearchMatcher) -> T,
+    ) -> T {
+        if query.is_empty() {
+            self.filtered = None;
+            return self.sorted.clone();
+        }
+        if let Some(last) = &self.filtered
+            && last.query == query
+            && last.options == options
+        {
+            return last.files.clone();
+        }
+        let matcher = gitcomet_core::text_search::TextSearchMatcher::new(query, options);
+        let files = filter(&self.sorted, &matcher);
+        self.filtered = Some(FilteredFiles {
+            query: query.to_owned(),
+            options,
+            files: files.clone(),
+        });
+        files
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(in crate::view) struct CommitFileProjectionCache<K: Eq + Clone> {
-    cached: Option<CommitFileProjectionCacheEntry<K>>,
+    cached: Option<FileOrder<K, Arc<CommitFileProjection>>>,
 }
 
 impl<K: Eq + Clone> Default for CommitFileProjectionCache<K> {
@@ -546,14 +594,28 @@ pub(in crate::view) fn path_query_matcher(
     (!query.is_empty()).then(|| gitcomet_core::text_search::TextSearchMatcher::new(query, options))
 }
 
-/// Whether the filter keeps `path`. An invalid regex keeps nothing, as in the
-/// other searches.
-pub(in crate::view) fn path_matches_query(
-    path: &std::path::Path,
+/// Match the displayed name. Windows formats path prefixes specially. On
+/// Unix, valid UTF-8 paths need no allocation, even for a large result set.
+pub(in crate::view) fn matching_paths<'a>(
+    sorted: &[usize],
     matcher: &gitcomet_core::text_search::TextSearchMatcher,
-) -> bool {
-    matcher.regex_error().is_none()
-        && matcher.is_match(&super::path_display::path_display_string(path))
+    path_at: impl Fn(usize) -> &'a std::path::Path,
+) -> Arc<[usize]> {
+    if matcher.regex_error().is_some() {
+        return Arc::default();
+    }
+    sorted
+        .iter()
+        .copied()
+        .filter(|&ix| {
+            let path = path_at(ix);
+            #[cfg(windows)]
+            let displayed = super::path_display::path_display_string(path);
+            #[cfg(not(windows))]
+            let displayed = path.to_string_lossy();
+            matcher.is_match(&displayed)
+        })
+        .collect()
 }
 
 impl<K: Eq + Clone> CommitFileProjectionCache<K> {
@@ -590,31 +652,25 @@ impl<K: Eq + Clone> CommitFileProjectionCache<K> {
         include: impl Fn(usize) -> bool,
     ) -> Arc<CommitFileProjection> {
         let (query, options) = search;
-        if let Some(entry) = self.cached.as_ref()
-            && entry.key == *key
-            && entry.query == query
-            && entry.options == options
+        if self
+            .cached
+            .as_ref()
+            .is_some_and(|order| !order.matches(key))
         {
-            return Arc::clone(&entry.projection);
+            self.cached = None;
         }
-
-        let mut projection = build_commit_file_projection_subset(files, sort, filter, include);
-        if let Some(matcher) = path_query_matcher(query, options) {
-            projection.source_indices = projection
-                .source_indices
-                .iter()
-                .copied()
-                .filter(|&ix| path_matches_query(&files[ix].path, &matcher))
-                .collect();
-        }
-        let projection = Arc::new(projection);
-        self.cached = Some(CommitFileProjectionCacheEntry {
-            key: key.clone(),
-            query: query.to_owned(),
-            options,
-            projection: Arc::clone(&projection),
+        let order = self.cached.get_or_insert_with(|| {
+            let sorted = build_commit_file_projection_subset(files, sort, filter, include);
+            FileOrder::new(key.clone(), Arc::new(sorted))
         });
-        projection
+        order.for_query(query, options, |sorted, matcher| {
+            Arc::new(CommitFileProjection {
+                source_indices: matching_paths(&sorted.source_indices, matcher, |ix| {
+                    &files[ix].path
+                }),
+                counts: sorted.counts,
+            })
+        })
     }
 
     #[cfg(feature = "benchmarks")]
@@ -1264,10 +1320,12 @@ pub(in crate::view) use self::history::{
 };
 #[cfg(test)]
 pub(in crate::view) use self::markdown_document::markdown_block_estimate_for_tests;
+#[cfg(feature = "benchmarks")]
+pub(in crate::view) use self::markdown_document::render_markdown_document_with_blocks;
 pub(in crate::view) use self::markdown_document::{
     MarkdownChangeExtents, MarkdownDocumentBlockCache, MarkdownDocumentBlockScrolls,
     MarkdownDocumentContext, MarkdownDocumentLayoutCache, MarkdownRowBoxes,
-    render_markdown_diff_split, render_markdown_document, render_markdown_document_with_blocks,
+    render_markdown_diff_inline, render_markdown_diff_split, render_markdown_document,
 };
 #[cfg(test)]
 pub(in crate::view) use self::markdown_flow_text::{

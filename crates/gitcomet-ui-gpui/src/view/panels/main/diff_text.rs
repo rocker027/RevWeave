@@ -1,3 +1,4 @@
+use super::diff_loading::DiffProgress;
 use super::{
     AppTheme, DiffContentMode, DiffRenderer, DiffSplitResizeHandle, DiffSplitResizeState,
     DiffTextEmptySpaceDecoration, DiffTextRegion, DiffViewMode, Loadable, PANE_RESIZE_HANDLE_PX,
@@ -24,9 +25,7 @@ impl DiffRenderer {
             Some(Loadable::NotLoaded) => {
                 components::empty_state(theme, "Diff", "Select a file.").into_any_element()
             }
-            Some(Loadable::Loading) => {
-                components::empty_state(theme, "Diff", "Loading").into_any_element()
-            }
+            Some(Loadable::Loading) => self.diff_progress(DiffProgress::Diff, window, cx),
             Some(Loadable::Error(error)) => {
                 components::empty_state(theme, "Diff", error).into_any_element()
             }
@@ -35,7 +34,7 @@ impl DiffRenderer {
                 if self.rendered_patch_diff_cache_is_current() {
                     self.render_text_diff(theme, text_rows_rendered, window, cx)
                 } else {
-                    components::empty_state(theme, "Diff", "Processing patch…").into_any_element()
+                    self.diff_progress(DiffProgress::Preparing, window, cx)
                 }
             }
         }

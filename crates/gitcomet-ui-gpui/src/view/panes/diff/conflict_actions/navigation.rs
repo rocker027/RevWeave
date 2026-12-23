@@ -259,25 +259,45 @@ impl DiffRenderer {
         }
     }
 
+    pub(in crate::view::panes::diff) fn conflict_output_for_navigation(
+        &self,
+        cx: &gpui::App,
+    ) -> (Option<TextModelSnapshot>, usize) {
+        if self.conflict_resolved_output_is_streamed() {
+            return (None, self.conflict_resolved_preview_line_count.max(1));
+        }
+        let snapshot = self.conflict_resolver_input.read(cx).text_snapshot();
+        let rows = snapshot.line_count();
+        (Some(snapshot), rows)
+    }
+
     pub(in crate::view::panes::diff) fn conflict_resolver_output_line_for_conflict(
         &self,
         conflict_ix: usize,
-        output_text: &str,
+        output: Option<&TextModelSnapshot>,
     ) -> Option<usize> {
-        // Prefer the conflict block's start line so keyboard navigation keeps
-        // the three-way input panes and resolved output aligned to the same anchor.
-        if self.conflict_resolved_output_is_streamed() {
+        // The block map follows manual edits. Use its byte offset only for the
+        // current editor revision; protected or out-of-sync text still goes
+        // through the strict comparison and outline fallback.
+        if let Some(snapshot) = output {
+            if !self.conflict_resolver.output_is_protected
+                && self.conflict_resolved_preview_source_revision
+                    == Some(ResolvedOutputSourceRevision::from_snapshot(snapshot))
+                && let Some(line) =
+                    self.conflict_resolver_mapped_block_output_line(conflict_ix, snapshot)
+            {
+                return Some(line);
+            }
+            resolved_output_conflict_block_ranges_in_text(
+                &self.conflict_resolver.marker_segments,
+                &snapshot.rope(),
+            )
+            .and_then(|ranges| ranges.get(conflict_ix).map(|range| range.start))
+        } else {
             self.conflict_resolved_output_projection
                 .as_ref()
                 .and_then(|projection| projection.conflict_line_range(conflict_ix))
                 .map(|range| range.start)
-        } else {
-            output_line_range_for_conflict_block_in_text(
-                &self.conflict_resolver.marker_segments,
-                output_text,
-                conflict_ix,
-            )
-            .map(|range| range.start)
         }
         .or_else(|| {
             first_output_marker_line_for_conflict(
@@ -363,12 +383,12 @@ impl DiffRenderer {
     fn conflict_resolver_output_line_for_nav_target(
         &self,
         target: &conflict_resolver::ConflictNavTarget,
-        output_text: &str,
+        output: Option<&TextModelSnapshot>,
     ) -> Option<usize> {
         target
             .display_conflict_index
             .and_then(|conflict_index| {
-                self.conflict_resolver_output_line_for_conflict(conflict_index, output_text)
+                self.conflict_resolver_output_line_for_conflict(conflict_index, output)
             })
             .or_else(|| {
                 self.conflict_resolver
@@ -394,25 +414,11 @@ impl DiffRenderer {
             self.conflict_resolver_reveal_all_columns(visible_index);
         }
 
-        // The snapshot shares the buffer's text and its line index, so this is
-        // an `Arc` clone rather than the full copy-and-rescan of the output this
-        // used to do on every jump.
-        let output_snapshot = (!self.conflict_resolved_output_is_streamed()).then(|| {
-            self.conflict_resolver_input
-                .read_with(cx, |input, _| input.text_snapshot())
-        });
-        let output_line_count = output_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.shared_line_starts().len().max(1))
-            .unwrap_or_else(|| self.conflict_resolved_preview_line_count.max(1));
-        if let Some(output_line) = self.conflict_resolver_output_line_for_nav_target(
-            &target,
-            output_snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.as_str())
-                .unwrap_or(""),
-        ) {
-            self.conflict_resolver_reveal_resolved_output_line(output_line, output_line_count);
+        let (output, line_count) = self.conflict_output_for_navigation(cx);
+        if let Some(line) =
+            self.conflict_resolver_output_line_for_nav_target(&target, output.as_ref())
+        {
+            self.conflict_resolver_reveal_resolved_output_line(line, line_count);
         }
         cx.notify();
     }

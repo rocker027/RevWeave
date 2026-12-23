@@ -324,14 +324,7 @@ fn preview_only_svg_still_loads_file_text_for_the_code_view() {
     // Image + preview text + file text is the widest SVG fan-out; it has to
     // stay inside the reload cap that `diff_reload_effect_count` asserts.
     assert!(plan.preview_text_side.is_some());
-    assert_eq!(
-        diff_reload_effect_count(
-            &crate::store::reducer::test_inputs::for_target(&repo, &svg),
-            &repo,
-            &svg
-        ),
-        3
-    );
+    assert_eq!(diff_reload_effect_count(plan), 3);
 
     // A non-SVG image has no text view at all.
     let png = DiffTarget::working_tree(png_path, DiffArea::Unstaged);

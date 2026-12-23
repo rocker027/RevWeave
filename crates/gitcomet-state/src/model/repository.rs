@@ -106,6 +106,9 @@ pub struct RepoState {
     pub(crate) worktree_sync_request: Option<u64>,
     pub worktree_sync_conflict: Option<WorktreeSyncConflict>,
     pub local_actions_in_flight: u32,
+    /// A new text diff was requested while one local command was running.
+    /// Only that command can reuse the result, and only until an invalidation.
+    pub(crate) selected_diff_during_action: bool,
     /// Commands that write sequencer state or move HEAD. Continue and Abort
     /// wait for these alone, so a merge tool cannot lock them out.
     pub sequencer_actions_in_flight: u32,
@@ -424,6 +427,7 @@ impl RepoState {
             worktree_sync_request: None,
             worktree_sync_conflict: None,
             local_actions_in_flight: 0,
+            selected_diff_during_action: false,
             sequencer_actions_in_flight: 0,
             commit_in_flight: 0,
             push_preflights_in_flight: 0,
@@ -1075,24 +1079,31 @@ impl RepoState {
         self.status_rev = self.status_rev.wrapping_add(1);
     }
 
-    pub fn worktree_status_entries(&self) -> Option<&[FileStatus]> {
-        match &self.worktree_status {
-            Loadable::Ready(entries) => Some(entries.as_slice()),
-            _ => match &self.status {
-                Loadable::Ready(status) => Some(status.unstaged.as_slice()),
-                _ => None,
-            },
+    /// The shared rows backing both navigation and file actions. A failed
+    /// split read supersedes the older combined snapshot for that side only.
+    pub fn status_source_for_area(&self, area: DiffArea) -> Option<&Arc<Vec<FileStatus>>> {
+        let lane = match area {
+            DiffArea::Unstaged => &self.worktree_status,
+            DiffArea::Staged => &self.staged_status,
+        };
+        match lane {
+            Loadable::Ready(entries) => Some(entries),
+            Loadable::Error(_) => None,
+            Loadable::NotLoaded | Loadable::Loading => {
+                self.status.ready().map(|status| match area {
+                    DiffArea::Unstaged => &status.unstaged,
+                    DiffArea::Staged => &status.staged,
+                })
+            }
         }
     }
 
+    pub fn worktree_status_entries(&self) -> Option<&[FileStatus]> {
+        self.status_entries_for_area(DiffArea::Unstaged)
+    }
+
     pub fn staged_status_entries(&self) -> Option<&[FileStatus]> {
-        match &self.staged_status {
-            Loadable::Ready(entries) => Some(entries.as_slice()),
-            _ => match &self.status {
-                Loadable::Ready(status) => Some(status.staged.as_slice()),
-                _ => None,
-            },
-        }
+        self.status_entries_for_area(DiffArea::Staged)
     }
 
     /// Whether an ordinary `git commit -m` would have no staged snapshot to
@@ -1122,10 +1133,8 @@ impl RepoState {
     }
 
     pub fn status_entries_for_area(&self, area: DiffArea) -> Option<&[FileStatus]> {
-        match area {
-            DiffArea::Unstaged => self.worktree_status_entries(),
-            DiffArea::Staged => self.staged_status_entries(),
-        }
+        self.status_source_for_area(area)
+            .map(|rows| rows.as_slice())
     }
 
     /// The commit the user is browsing when the file directory is pinned to a
@@ -1297,6 +1306,7 @@ impl RepoState {
     }
 
     pub(crate) fn bump_ops_rev(&mut self) {
+        self.selected_diff_during_action = false;
         self.ops_rev = self.ops_rev.wrapping_add(1);
     }
 
@@ -1335,7 +1345,15 @@ impl RepoState {
             || self.commit_in_flight > 0
     }
 
+    /// Check both while displaying a discard review and at worker admission.
+    pub fn file_discard_busy(&self) -> bool {
+        self.local_actions_in_flight > 0
+            || self.bisect_actions_in_flight > 0
+            || self.git_operation_in_flight()
+    }
+
     pub(crate) fn bump_load_epoch(&mut self) -> super::RepoLoadEpoch {
+        self.selected_diff_during_action = false;
         let previous = self.load_epoch;
         self.load_epoch = self.load_epoch.next();
         self.history_state.indexed.cancel();

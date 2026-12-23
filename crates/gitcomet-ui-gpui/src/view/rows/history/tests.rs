@@ -769,6 +769,27 @@ fn markdown_preview_row_styled_text_repairs_spans_that_split_a_multibyte_char() 
 }
 
 #[test]
+fn markdown_preview_reapplies_changed_tab_stops_to_the_same_code_row() {
+    let theme = AppTheme::gitcomet_dark();
+    let mut row = markdown_row(MarkdownPreviewRowKind::CodeLine {
+        is_first: true,
+        is_last: true,
+    });
+    row.text = SharedString::from("fn\tmain()");
+    row.code_language = Some(crate::view::rows::DiffSyntaxLanguage::Rust);
+    for (stops, expected) in [(4, "fn  main()"), (8, "fn      main()"), (4, "fn  main()")] {
+        let styled = markdown_preview_row_styled_text(stops, theme, &row);
+        assert_eq!(styled.text.as_ref(), expected);
+        assert!(
+            styled
+                .highlights
+                .iter()
+                .all(|(range, _)| range.end <= expected.len())
+        );
+    }
+}
+
+#[test]
 fn markdown_preview_code_rows_reuse_diff_syntax_highlighting() {
     let tab_width = 4;
 

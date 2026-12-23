@@ -250,6 +250,20 @@ impl FileListPlan {
         }
     }
 
+    /// Search visible files in display order. The caller resolves source
+    /// indexes once for the whole lookup, without cloning each candidate.
+    pub(in crate::view) fn find_file_row(
+        &self,
+        mut matches: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        match self {
+            Self::Flat { len } => (0..*len).find(|&ordinal| matches(ordinal)),
+            Self::Tree { rows, .. } | Self::Grouped { rows, .. } => rows.iter().position(
+                |row| matches!(row, FileListRow::File { ordinal, .. } if matches(ordinal.0)),
+            ),
+        }
+    }
+
     /// The row of each group header, ascending; `None` unless grouped.
     pub(in crate::view) fn headers(&self) -> Option<Arc<[usize]>> {
         match self {
@@ -361,11 +375,24 @@ pub(in crate::view) enum FileListOrdered<'a> {
 }
 
 impl FileListOrdered<'_> {
-    #[cfg(test)]
     pub(in crate::view) fn len(&self) -> usize {
         match self {
             Self::Identity(len) => *len,
             Self::Ordered(values) => values.len(),
+        }
+    }
+
+    pub(in crate::view) fn get(&self, position: usize) -> Option<usize> {
+        match self {
+            Self::Identity(len) => (position < *len).then_some(position),
+            Self::Ordered(values) => values.get(position).copied(),
+        }
+    }
+
+    pub(in crate::view) fn position(&self, matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        match self {
+            Self::Identity(len) => (0..*len).position(matches),
+            Self::Ordered(values) => values.iter().copied().position(matches),
         }
     }
 

@@ -322,6 +322,9 @@ fn repository_refreshes_reload_selected_text_attributes_from_git() {
         let original = repo.text_attributes(&path).unwrap();
         let mut state = AppState::test_default();
         let mut repo_state = RepoState::new_opening(repo_id, repo.spec().clone());
+        // This fixture attached the live repository above. Reload while an
+        // initial open is pending must first replace that cancelled open.
+        repo_state.set_open(Loadable::Ready(()));
         repo_state.diff_state.diff_target =
             Some(DiffTarget::working_tree(path.clone(), DiffArea::Unstaged));
         // This preview reads from disk and does not otherwise load a diff.

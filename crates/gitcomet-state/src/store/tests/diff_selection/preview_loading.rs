@@ -381,6 +381,27 @@ fn select_diff_for_untracked_file_skips_patch_diff_and_loads_file_preview() {
             load_submodule_summary: false,
         }]
     ));
+
+    let effects = reduce(
+        &mut repos,
+        &id_alloc,
+        &mut state,
+        Msg::Internal(crate::msg::InternalMsg::RepoActionFinished {
+            repo_id: RepoId(1),
+            action: crate::msg::RepoActionKind::StagePaths,
+            result: Ok(()),
+        }),
+    );
+    let diff = &state.repos[0].diff_state;
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::LoadDiffPreviewTextFile { .. }))
+    );
+    assert!(diff.diff_preview_text_file.is_loading());
+    assert!(matches!(diff.diff, Loadable::NotLoaded));
+    assert!(matches!(diff.diff_file, Loadable::NotLoaded));
+    assert!(!diff.diff_reload_in_flight);
 }
 
 #[test]

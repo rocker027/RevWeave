@@ -440,6 +440,271 @@ fn command_palette_opens_from_detached_focus_on_loading_repo_tabs(cx: &mut gpui:
     });
 }
 
+/// Keep the view on tab 1 while the worker handles the input. A frame can
+/// arrive after multiple keystrokes, including a return to the visible tab.
+fn assert_repository_tab_burst(
+    cx: &mut gpui::TestAppContext,
+    inputs: &[&'static str],
+    expected: u64,
+) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(cx, backend);
+    install_repo_tab_test_state(&store, &view, cx, RepoId(1));
+    focus_detached_window_focus(cx);
+
+    for input in inputs.iter().copied() {
+        assert_eq!(
+            cx.update(|_, app| view.read(app).active_repo_id()),
+            Some(RepoId(1))
+        );
+        if input.starts_with("repo_tab_") {
+            let position = cx.debug_bounds(input).expect("visible tab").center();
+            cx.simulate_click(position, gpui::Modifiers::default());
+        } else {
+            cx.simulate_keystrokes(input);
+        }
+    }
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(
+        store.snapshot().active_repo,
+        Some(RepoId(expected)),
+        "{inputs:?}"
+    );
+    sync_view_snapshot(cx, &view);
+    cx.update(|_, app| {
+        let root = view.read(app);
+        assert_eq!(root.active_repo_id(), Some(RepoId(expected)));
+        assert_eq!(
+            root.main_pane.read(app).active_repo_id(),
+            Some(RepoId(expected))
+        );
+    });
+}
+
+#[gpui::test]
+fn repository_tab_burst_return_to_visible_number(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["secondary-2", "secondary-1"], 1);
+}
+
+#[gpui::test]
+fn repository_tab_burst_repeat_next(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["secondary-pagedown", "secondary-pagedown"], 3);
+}
+
+#[gpui::test]
+fn repository_tab_burst_reverse_direction(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["secondary-pagedown", "secondary-pageup"], 1);
+}
+
+#[gpui::test]
+fn repository_tab_burst_number_then_previous(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["secondary-3", "secondary-pageup"], 2);
+}
+
+#[gpui::test]
+fn repository_tab_burst_click_then_return_to_visible_tab(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["repo_tab_2", "repo_tab_1"], 1);
+}
+
+#[gpui::test]
+fn repository_tab_burst_number_then_click(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["secondary-2", "repo_tab_1"], 1);
+}
+
+#[gpui::test]
+fn repository_tab_burst_click_then_next(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["repo_tab_2", "secondary-pagedown"], 3);
+}
+
+#[gpui::test]
+fn repository_tab_burst_only_click(cx: &mut gpui::TestAppContext) {
+    assert_repository_tab_burst(cx, &["repo_tab_2"], 2);
+}
+
+#[gpui::test]
+fn repository_tab_burst_cannot_change_tabs_behind_an_overlay(cx: &mut gpui::TestAppContext) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(cx, backend);
+    install_repo_tab_test_state(&store, &view, cx, RepoId(1));
+    focus_detached_window_focus(cx);
+
+    for (open, dismiss) in [
+        ("secondary-p", "secondary-p"),
+        ("secondary-alt-enter", "escape"),
+    ] {
+        cx.simulate_keystrokes(open);
+        test_support::redraw(cx);
+        assert!(cx.debug_bounds("modal_scrim").is_some());
+        focus_detached_window_focus(cx);
+        for key in ["secondary-pagedown", "secondary-pageup", "secondary-3"] {
+            cx.simulate_keystrokes(key);
+            test_support::drain_store_worker(&view, cx);
+            assert_eq!(
+                store.snapshot().active_repo,
+                Some(RepoId(1)),
+                "{open} then {key}"
+            );
+            assert!(cx.debug_bounds("modal_scrim").is_some());
+        }
+        cx.simulate_keystrokes(dismiss);
+        test_support::redraw(cx);
+    }
+}
+
+#[gpui::test]
+fn repository_tab_shortcuts_follow_the_sending_window_when_activation_lags(
+    cx: &mut gpui::TestAppContext,
+) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (first, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, first_cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(first.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(first_cx, Arc::clone(&backend));
+    install_repo_tab_test_state(&first, &view, first_cx, RepoId(1));
+    focus_detached_window_focus(first_cx);
+    let sender = first_cx.update(|window, _| window.window_handle());
+
+    let (other, events) = AppStore::new_test(backend);
+    let (other_view, other_cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(other.clone(), events, None, window, cx));
+    install_repo_tab_test_state(&other, &other_view, other_cx, RepoId(2));
+    other_cx.update(|window, _| window.activate());
+    other_cx.run_until_parked();
+    for (key, expected) in [
+        ("secondary-pagedown", 2),
+        ("secondary-pageup", 1),
+        ("secondary-3", 3),
+    ] {
+        other_cx.update(|window, app| {
+            assert_eq!(
+                app.active_window().unwrap().window_id(),
+                window.window_handle().window_id()
+            );
+        });
+        other_cx.cx.simulate_keystrokes(sender, key);
+        for store in [&first, &other] {
+            store
+                .barrier_for_test()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+        }
+        assert_eq!(
+            first.snapshot().active_repo,
+            Some(RepoId(expected)),
+            "{key}"
+        );
+        assert_eq!(other.snapshot().active_repo, Some(RepoId(2)), "{key}");
+    }
+}
+
+#[gpui::test]
+fn repository_number_shortcut_waits_for_the_new_status_before_redrawing_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(cx, backend);
+    install_repo_tab_test_state(&store, &view, cx, RepoId(1));
+    let _cache = enable_stable_cached_views_for_test();
+    focus_detached_window_focus(cx);
+    // Enter keyboard mode and finish installing the cached views first.
+    // There is no ninth tab, so this does not dispatch SetActiveRepo.
+    cx.simulate_keystrokes("secondary-9");
+    crate::test_support::refresh_and_draw(cx);
+    cx.run_until_parked();
+    assert_eq!(store.snapshot().active_repo, Some(RepoId(1)));
+    let draws = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| view.read(app).bottom_status_bar.read(app).render_count)
+    };
+    let before = draws(cx);
+    cx.simulate_keystrokes("secondary-2");
+    // drain_store_worker draws its own frames. Wait for dispatch only.
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(store.snapshot().active_repo, Some(RepoId(2)));
+    // The test poller doesn't apply the new tab until sync_view_snapshot.
+    assert_eq!(draws(cx), before, "redrew the old tab while switching");
+    sync_view_snapshot(cx, &view);
+    assert!(draws(cx) > before);
+}
+
+#[gpui::test]
+fn repository_number_shortcuts_reach_the_dispatching_window_with_detached_focus(
+    cx: &mut gpui::TestAppContext,
+) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(cx, backend);
+    install_repo_tab_test_state(&store, &view, cx, RepoId(1));
+    for (key, expected) in [("secondary-3", 3), ("secondary-9", 3), ("secondary-1", 1)] {
+        focus_detached_window_focus(cx);
+        cx.simulate_keystrokes(key);
+        test_support::drain_store_worker(&view, cx);
+        sync_view_snapshot(cx, &view);
+        assert_eq!(
+            store.snapshot().active_repo,
+            Some(RepoId(expected)),
+            "{key}"
+        );
+    }
+}
+
+#[gpui::test]
+fn number_keys_cannot_change_the_repository_under_a_palette_or_dialog(
+    cx: &mut gpui::TestAppContext,
+) {
+    let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store.clone(), events, None, window, cx));
+    install_app_shortcuts_for_test(cx, backend);
+    install_repo_tab_test_state(&store, &view, cx, RepoId(1));
+    focus_detached_window_focus(cx);
+    cx.simulate_keystrokes("secondary-p");
+    test_support::redraw(cx);
+    assert!(command_palette_is_open(cx, &view));
+    for detached in [false, true] {
+        if detached {
+            focus_detached_window_focus(cx);
+        }
+        cx.simulate_keystrokes("secondary-3");
+        test_support::drain_store_worker(&view, cx);
+        sync_view_snapshot(cx, &view);
+        assert_eq!(store.snapshot().active_repo, Some(RepoId(1)));
+        assert!(command_palette_is_open(cx, &view));
+    }
+    cx.simulate_keystrokes("secondary-p");
+    test_support::redraw(cx);
+    assert!(!command_palette_is_open(cx, &view));
+    cx.simulate_keystrokes("secondary-alt-enter");
+    test_support::redraw(cx);
+    assert!(cx.debug_bounds("modal_scrim").is_some());
+    cx.update(|_, app| {
+        assert!(matches!(
+            test_support::popover_kind(view.read(app), app),
+            Some(PopoverKind::CommitPrompt { repo_id: RepoId(1) })
+        ));
+    });
+    cx.simulate_keystrokes("secondary-2");
+    test_support::drain_store_worker(&view, cx);
+    assert_eq!(store.snapshot().active_repo, Some(RepoId(1)));
+}
+
 #[gpui::test]
 fn command_palette_reopens_after_tab_switch_and_close_cycles(cx: &mut gpui::TestAppContext) {
     let backend: Arc<dyn GitBackend> = Arc::new(TestBackend);
@@ -836,6 +1101,131 @@ fn shortcut_dialog_keeps_inside_clicks_and_dismisses_outside(cx: &mut gpui::Test
     cx.simulate_click(point(px(4.0), px(4.0)), gpui::Modifiers::default());
     test_support::redraw(cx);
     assert!(!shortcut_dialog_is_open(cx, &view));
+}
+
+#[gpui::test]
+fn narrow_shortcut_help_keeps_the_keys_inside_the_result_row(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    cx.simulate_resize(gpui::size(px(446.0), px(602.0)));
+    let input = cx.update(|window, app| {
+        view.update(app, |view, cx| view.toggle_shortcut_help(window, cx));
+        view.read(app)
+            .popover_host
+            .read(app)
+            .keyboard_shortcuts_search_input()
+            .unwrap()
+    });
+    cx.update(|_, app| input.update(app, |input, cx| input.set_text("create branch", cx)));
+    test_support::redraw(cx);
+    let dialog = cx.debug_bounds("keyboard_shortcuts_dialog").unwrap();
+    let row = cx.debug_bounds("shortcut_help_row_1").unwrap();
+    let key = cx.debug_bounds("shortcut_help_key_1_0").unwrap();
+    assert!(
+        row.left() >= dialog.left() && row.right() <= dialog.right(),
+        "{row:?} {dialog:?}"
+    );
+    assert!(
+        key.left() >= row.left() && key.right() <= row.right(),
+        "{key:?} {row:?}"
+    );
+    let action = cx.debug_bounds("shortcut_help_action_1").unwrap();
+    assert!(
+        action.right() <= key.left() || action.bottom() <= key.top(),
+        "{action:?} {key:?}"
+    );
+    assert!(
+        action.size.width >= px(140.0),
+        "too narrow to read the command: {action:?}"
+    );
+    assert!(cx.debug_bounds("shortcut_help_close").unwrap().bottom() <= dialog.bottom());
+    // The compact category list must scroll independently from the results.
+    let navigation = cx.debug_bounds("shortcut_help_navigation").unwrap();
+    let results = cx.debug_bounds("shortcut_help_scroll").unwrap();
+    assert!(navigation.bottom() <= results.top());
+    let first = cx.debug_bounds("shortcut_help_category_0").unwrap();
+    for direction in [-1.0, 1.0] {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: navigation.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(direction * 2000.0))),
+            ..Default::default()
+        });
+        test_support::redraw(cx);
+        let start = cx.debug_bounds("shortcut_help_category_0");
+        if direction < 0.0 {
+            assert!(
+                start.is_none_or(|bounds| bounds.top() < first.top()),
+                "{start:?}"
+            );
+        } else {
+            assert_eq!(start, Some(first));
+        }
+        assert_eq!(cx.debug_bounds("shortcut_help_row_1"), Some(row));
+    }
+    // The same dialog switches to a side rail, then back to stacked
+    // results at 200% zoom, without losing the query.
+    cx.simulate_resize(gpui::size(px(892.0), px(1024.0)));
+    test_support::redraw(cx);
+    let rail = cx.debug_bounds("shortcut_help_navigation").unwrap();
+    assert!(rail.right() <= cx.debug_bounds("shortcut_help_scroll").unwrap().left());
+    cx.update(|window, app| {
+        crate::ui_scale::set_window_percent(app, window.window_handle().window_id(), Some(200));
+        view.update(app, |root, cx| root.apply_ui_scale_percent(200, window, cx));
+    });
+    test_support::redraw(cx);
+    let scroll = cx.debug_bounds("shortcut_help_scroll").unwrap();
+    let key = cx.debug_bounds("shortcut_help_key_1_0").unwrap();
+    let action = cx.debug_bounds("shortcut_help_action_1").unwrap();
+    assert!(action.bottom() <= key.top(), "{action:?} {key:?}");
+    assert!(
+        key.right() <= scroll.right() && key.bottom() <= scroll.bottom(),
+        "{key:?} {scroll:?}"
+    );
+    cx.update(|_, app| assert_eq!(input.read(app).text(), "create branch"));
+}
+
+#[gpui::test]
+fn shortcut_search_reindexes_the_open_dialog_in_the_current_language(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::localization::Language;
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) =
+        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    let query = if cfg!(target_os = "macos") {
+        "捨棄 ⌘U"
+    } else {
+        "捨棄 ctrl-u"
+    };
+    let input = cx.update(|window, app| {
+        app.set_global(Language::English);
+        view.update(app, |view, cx| view.toggle_shortcut_help(window, cx));
+        view.read(app)
+            .popover_host
+            .read(app)
+            .keyboard_shortcuts_search_input()
+            .unwrap()
+    });
+    cx.update(|_, app| input.update(app, |input, cx| input.set_text(query, cx)));
+    test_support::redraw(cx);
+    assert!(cx.debug_bounds("shortcut_help_empty").is_some());
+    for language in [Language::TraditionalChinese, Language::English] {
+        cx.update(|_, app| {
+            app.set_global(language);
+            app.refresh_windows();
+        });
+        test_support::redraw(cx);
+        cx.update(|_, app| assert_eq!(input.read(app).text(), query));
+        assert_eq!(
+            cx.debug_bounds("shortcut_help_row_1").is_some(),
+            language == Language::TraditionalChinese
+        );
+        assert_eq!(
+            cx.debug_bounds("shortcut_help_empty").is_some(),
+            language == Language::English
+        );
+    }
 }
 
 #[gpui::test]
@@ -1811,6 +2201,155 @@ fn open_palette_on_ready_repo(
 }
 
 #[gpui::test]
+fn command_palette_paging_counts_visible_category_headers(cx: &mut gpui::TestAppContext) {
+    let (_store, view, cx) = open_palette_on_ready_repo(cx, false);
+    cx.simulate_resize(gpui::size(px(1050.), px(850.)));
+    let mut press = |key: &str| {
+        cx.simulate_keystrokes(key);
+        test_support::redraw(cx);
+        cx.update(|_, app| {
+            view.read(app)
+                .command_palette
+                .read(app)
+                .selected_row_index()
+                .unwrap()
+        })
+    };
+    let mut row = press("ctrl-home");
+    for (key, forward) in [("pagedown", true), ("pageup", false)] {
+        for _ in 0..3 {
+            let next = press(key);
+            assert!(
+                row.abs_diff(next) <= 10,
+                "{key} from row {row} to {next} exceeds one page"
+            );
+            assert!(if forward { next > row } else { next < row });
+            row = next;
+        }
+    }
+}
+
+#[gpui::test]
+fn command_palette_results_fit_scaled_windows_and_keep_the_selection_visible(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_store, view, cx) = open_palette_on_ready_repo(cx, false);
+    for (width, height, percent) in [(950., 610., 100), (560., 390., 150), (460., 340., 200)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.update(|window, app| {
+            crate::ui_scale::set_window_percent(
+                app,
+                window.window_handle().window_id(),
+                Some(percent),
+            );
+            crate::ui_scale::apply_to_window(window, percent);
+            app.refresh_windows();
+        });
+        test_support::redraw(cx);
+        test_support::redraw(cx);
+        let surface = cx.debug_bounds("command_palette_surface").unwrap();
+        assert!(
+            surface.left() >= px(6.)
+                && surface.right() <= px(width - 6.)
+                && surface.top() >= px(6.)
+                && surface.bottom() <= px(height - 6.),
+            "viewport {width} × {height} at {percent}%: {surface:?}"
+        );
+        for key in ["ctrl-end", "pageup", "ctrl-home", "pagedown", "up", "tab"] {
+            cx.simulate_keystrokes(key);
+            test_support::redraw(cx);
+            let list = cx.debug_bounds("command_palette_results").unwrap();
+            let label = cx
+                .debug_bounds("command_palette_selected_label")
+                .unwrap_or_else(|| panic!("no selection after {key} at {percent}%"));
+            assert!(
+                label.top() >= list.top() - px(1.) && label.bottom() <= list.bottom() + px(1.),
+                "{key} at {percent}%: {label:?} outside {list:?}"
+            );
+        }
+        assert!(command_palette_is_open(cx, &view));
+    }
+}
+
+#[gpui::test]
+fn command_palette_keeps_disabled_labels_and_reasons_legible_on_small_windows(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::localization::Language;
+    let (_store, _view, cx) = open_palette_on_ready_repo(cx, false);
+    cx.simulate_resize(gpui::size(px(480.), px(360.)));
+    cx.simulate_input("abort merge");
+    for lang in [Language::English, Language::TraditionalChinese] {
+        cx.update(|window, app| {
+            crate::ui_scale::set_window_percent(app, window.window_handle().window_id(), Some(150));
+            crate::ui_scale::apply_to_window(window, 150);
+            app.set_global(lang);
+            app.refresh_windows();
+        });
+        test_support::redraw(cx);
+        test_support::redraw(cx);
+        let label = cx.debug_bounds("command_palette_selected_label").unwrap();
+        let icon = cx
+            .debug_bounds("command_palette_unavailable_icon")
+            .expect("unavailable marker");
+        assert!(icon.left() >= label.right() && icon.size.width > px(0.));
+        let reason = cx
+            .debug_bounds("command_palette_unavailable_reason")
+            .unwrap();
+        assert!(label.size.width >= px(150.), "{lang:?}: {label:?}");
+        assert!(
+            reason.left() >= px(6.) && reason.right() <= px(474.) && reason.bottom() <= px(354.),
+            "{lang:?}: {reason:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn long_palette_reasons_stay_inside_the_footer_at_large_text_sizes(cx: &mut gpui::TestAppContext) {
+    use crate::appearance::Appearance;
+    let (_store, view, cx) = open_palette_on_ready_repo(cx, false);
+    cx.simulate_input("continue");
+    for (width, height, scale, font) in [
+        (820., 560., 100, 24),
+        (820., 560., 200, 20),
+        (460., 340., 200, 14),
+    ] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.update(|window, app| {
+            app.set_global(Appearance {
+                ui_font_size_px: font,
+                ..Default::default()
+            });
+            crate::ui_scale::set_window_percent(
+                app,
+                window.window_handle().window_id(),
+                Some(scale),
+            );
+            crate::ui_scale::apply_to_window(window, scale);
+            view.update(app, |view, cx| view.notify_font_preferences_changed(cx));
+            app.refresh_windows();
+        });
+        test_support::redraw(cx);
+        test_support::redraw(cx);
+        let reason = cx
+            .debug_bounds("command_palette_unavailable_reason")
+            .expect("long sequencer reason");
+        let footer = cx.debug_bounds("command_palette_footer").unwrap();
+        assert!(
+            reason.top() >= footer.top() && reason.bottom() <= footer.bottom(),
+            "reason {reason:?} outside footer {footer:?} at {scale}% and {font}px"
+        );
+        let results = cx.debug_bounds("command_palette_results").unwrap();
+        let label = cx.debug_bounds("command_palette_selected_label").unwrap();
+        assert!(
+            label.top() >= results.top() - px(1.) && label.bottom() <= results.bottom() + px(1.),
+            "selected command {label:?} outside {results:?} at {scale}% and {font}px"
+        );
+        assert!(footer.bottom() <= px(height), "{footer:?}");
+    }
+}
+
+#[gpui::test]
 fn command_palette_switches_language_while_open_and_keeps_disabled_actions_disabled(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1860,6 +2399,13 @@ fn command_palette_keeps_unavailable_commands_listed_with_a_reason(cx: &mut gpui
     let row = cx
         .debug_bounds("command_palette_disabled_abort-merge")
         .expect("Abort Merge should be listed, disabled, with no merge in progress");
+    let selection = cx.update(|_, app| view.read(app).theme.colors.interaction.selected_background);
+    assert!(
+        crate::kit::test_support::painted_control_quads(cx, "command_palette_disabled_abort-merge")
+            .iter()
+            .any(|(fill, _)| *fill == selection.into()),
+        "the unavailable command must retain its keyboard selection fill"
+    );
     assert!(
         cx.debug_bounds("command_palette_unavailable_reason")
             .is_some(),

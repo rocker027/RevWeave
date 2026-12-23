@@ -4322,6 +4322,63 @@ fn seed_source_backed_file_diff(
     );
 }
 
+#[gpui::test]
+fn a_cold_viewport_reads_only_the_visible_source_slices(cx: &mut gpui::TestAppContext) {
+    use gitcomet_core::file_diff::{
+        take_file_slice_bytes_read_for_tests as bytes, take_file_slice_opens_for_tests as opens,
+    };
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new, patch) = one_hunk_texts(12_000, 6_000);
+    seed_source_backed_file_diff(
+        cx,
+        &view,
+        gitcomet_state::model::RepoId(889),
+        dir.path(),
+        &old,
+        &new,
+        &patch,
+    );
+    let renderer = cx.update(|_, app| view.read(app).diff_renderer.clone());
+    let counts = crate::view::test_support::inspect_render(cx, |window, app| {
+        renderer.update(app, |pane, cx| {
+            pane.diff_content_mode = DiffContentMode::Full;
+            assert!(pane.is_file_diff_view_active());
+            let mut counts = Vec::new();
+            for (i, render) in [
+                DiffRenderer::render_diff_rows,
+                DiffRenderer::render_diff_split_left_rows,
+                DiffRenderer::render_diff_split_right_rows,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                pane.diff_view = if i == 0 {
+                    DiffViewMode::Inline
+                } else {
+                    DiffViewMode::Split
+                };
+                let start = (i + 1) * 1024;
+                opens();
+                bytes();
+                let rows = render(pane, start..start + 40, window, cx);
+                assert_eq!(rows.len(), 40);
+                counts.push((opens(), bytes()));
+            }
+            counts
+        })
+    });
+    for &(files, read) in &counts {
+        assert!(
+            files == 1 && read == 40 * "row 01024 plain content".len(),
+            "opens and bytes per viewport: {counts:?}"
+        );
+    }
+}
+
 /// Passes over every row of a source-backed file diff (the word-wrap layout,
 /// a search rescan) read each side once, not with an open and read per row.
 #[gpui::test]

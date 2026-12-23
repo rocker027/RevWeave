@@ -25,6 +25,185 @@ fn fixture(mode: RepositoryMode) -> (RepositoryRuntimes, AtomicU64, AppState, Re
 }
 
 #[test]
+fn refused_file_edits_settle_without_starting_or_navigating() {
+    for mode in [RepositoryMode::Bare, RepositoryMode::WorkingTree] {
+        for converting in [false, true] {
+            let (mut repos, ids, mut state, repo_id) = fixture(mode);
+            if converting {
+                state.repos[0].bare_mode_conversion = BareModeConversionState::Converting;
+            } else if mode == RepositoryMode::WorkingTree {
+                state.git_runtime.availability =
+                    gitcomet_core::process::GitExecutableAvailability::Unavailable {
+                        detail: "test: no Git".into(),
+                    };
+            }
+            state.repos.push(RepoState::new_opening(
+                RepoId(8),
+                RepoSpec {
+                    workdir: "/unaffected".into(),
+                },
+            ));
+            let other = state.repos[1].ops_rev;
+            let canvas = state.repos[0].navigation.canvas_requests;
+            let patch = || "@@ -1 +1 @@\n-old\n+new\n".to_string().into();
+            for msg in [
+                Msg::StageHunk {
+                    repo_id,
+                    patch: patch(),
+                },
+                Msg::UnstageHunk {
+                    repo_id,
+                    patch: patch(),
+                },
+                Msg::ApplyWorktreePatch {
+                    repo_id,
+                    patch: patch(),
+                    reverse: true,
+                },
+                Msg::StagePath {
+                    repo_id,
+                    path: "a.txt".into(),
+                },
+                Msg::UnstagePath {
+                    repo_id,
+                    path: "a.txt".into(),
+                },
+                Msg::StagePaths {
+                    repo_id,
+                    paths: RepoPathList::from(vec![PathBuf::from("a.txt")]),
+                },
+                Msg::UnstagePaths {
+                    repo_id,
+                    paths: RepoPathList::from(vec![PathBuf::from("a.txt")]),
+                },
+            ] {
+                let before = state.repos[0].ops_rev;
+                assert!(reduce(&mut repos, &ids, &mut state, msg).is_empty());
+                assert_eq!(state.repos[0].local_actions_in_flight, 0);
+                assert_eq!(state.repos[0].navigation.canvas_requests, canvas);
+                assert_eq!(
+                    state.repos[0].ops_rev,
+                    before + 1,
+                    "acknowledge refusal in {mode:?}, converting={converting}"
+                );
+                assert_eq!(state.repos[1].ops_rev, other);
+            }
+        }
+    }
+}
+
+#[test]
+fn fast_path_edits_do_not_bypass_unavailable_git() {
+    let (mut repos, ids, mut state, repo_id) = fixture(RepositoryMode::WorkingTree);
+    let available = state.git_runtime.clone();
+    let backend: Arc<dyn GitBackend> = Arc::new(FailingBackend);
+    let executor = crate::store::executor::TaskExecutor::new(1);
+    state.git_runtime.availability =
+        gitcomet_core::process::GitExecutableAvailability::Unavailable {
+            detail: "test: missing".into(),
+        };
+    let path = || PathBuf::from("a.txt");
+    let paths = || RepoPathList::from(vec![path()]);
+    for effect in [
+        Effect::StagePath {
+            repo_id,
+            path: path(),
+        },
+        Effect::UnstagePath {
+            repo_id,
+            path: path(),
+        },
+        Effect::StagePaths {
+            repo_id,
+            paths: paths(),
+        },
+        Effect::UnstagePaths {
+            repo_id,
+            paths: paths(),
+        },
+    ] {
+        let before = state.repos[0].ops_rev;
+        let mut effects = reducer::PathActionEffects::new();
+        reducer::fill_path_action_inline(&mut state, repo_id, effect, &mut effects);
+        // Unlike the slow reducer this route already has a completion.
+        // Exercise the scheduler too, so a queued effect cannot mask a write.
+        assert_eq!(effects.len(), 1);
+        assert_eq!(state.repos[0].local_actions_in_flight, 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::effects::schedule_effect_with_state_for_test(
+            &executor,
+            &executor,
+            &backend,
+            &mut repos,
+            state.clone(),
+            tx,
+            effects.pop().unwrap(),
+        );
+        let refusal = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("synthetic refusal");
+        let Msg::Internal(InternalMsg::RepoActionFinished {
+            repo_id: id,
+            result: Err(error),
+            ..
+        }) = &refusal
+        else {
+            panic!("expected an unavailable index edit, got {refusal:?}");
+        };
+        assert_eq!(*id, repo_id);
+        assert_eq!(error.to_string(), "test: missing");
+        assert!(crate::store::IndexEditUnavailable::is_cause_of(error));
+        // A runtime change after dispatch cannot undo the refusal.
+        let missing = std::mem::replace(&mut state.git_runtime, available.clone());
+        let before_diagnostics = state.repos[0].feedback.diagnostics_seq;
+        let epoch = state.repos[0].load_epoch;
+        let refresh = reduce(&mut repos, &ids, &mut state, refusal);
+        state.git_runtime = missing;
+        assert!(refresh.is_empty(), "a refused edit cannot invalidate reads");
+        assert_eq!(state.repos[0].load_epoch, epoch);
+        assert_eq!(state.repos[0].local_actions_in_flight, 0);
+        assert_eq!(state.repos[0].ops_rev, before + 2);
+        assert_eq!(
+            state.repos[0].feedback.diagnostics_seq,
+            before_diagnostics + 1
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn ordinary_index_errors_refresh_even_when_their_text_matches_a_refusal() {
+    for missing in [false, true] {
+        let (mut repos, ids, mut state, repo_id) = fixture(RepositoryMode::WorkingTree);
+        if missing {
+            state.git_runtime.availability =
+                gitcomet_core::process::GitExecutableAvailability::Unavailable {
+                    detail: "test: missing".into(),
+                };
+        }
+        let epoch = state.repos[0].load_epoch;
+        state.repos[0].local_actions_in_flight = 1;
+        let effects = reduce(
+            &mut repos,
+            &ids,
+            &mut state,
+            Msg::Internal(InternalMsg::RepoActionFinished {
+                repo_id,
+                action: RepoActionKind::StagePath,
+                result: Err(Error::new(ErrorKind::Backend("test: missing".into()))),
+            }),
+        );
+        assert!(has_status_refresh_effects(&effects, repo_id));
+        assert_ne!(state.repos[0].load_epoch, epoch);
+        assert_eq!(state.repos[0].local_actions_in_flight, 0);
+        assert_eq!(
+            state.repos[0].feedback.last_error.as_deref(),
+            Some("test: missing")
+        );
+    }
+}
+
+#[test]
 fn bare_fast_stage_and_unstage_refuse_before_counters_or_effects() {
     for mode in [RepositoryMode::Bare, RepositoryMode::WorkingTree] {
         for action in 0..4 {
@@ -44,7 +223,9 @@ fn bare_fast_stage_and_unstage_refuse_before_counters_or_effects() {
                 },
                 _ => unreachable!(),
             };
+            let before = state.repos[0].ops_rev;
             reducer::fill_path_action_inline(&mut state, repo_id, effect, &mut effects);
+            assert_eq!(state.repos[0].ops_rev, before + 1);
             assert_eq!(
                 effects.len(),
                 usize::from(mode == RepositoryMode::WorkingTree)

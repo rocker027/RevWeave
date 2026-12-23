@@ -691,6 +691,9 @@ impl DiffRenderer {
     /// still needs to set identity fields (path, loadable state, syntax
     /// language) separately.
     pub(in crate::view) fn reset_worktree_preview_source_state(&mut self) {
+        // The same path, source and encoding can return while a read is still
+        // running. Retire its token before issuing another read.
+        self.worktree_preview_content_rev = self.worktree_preview_content_rev.wrapping_add(1);
         self.worktree_preview_source_path = None;
         self.worktree_preview_decode_key = None;
         self.worktree_preview_text_format = None;
@@ -729,7 +732,6 @@ impl DiffRenderer {
         }
         self.worktree_preview_path = None;
         self.worktree_preview = Loadable::NotLoaded;
-        self.worktree_preview_content_rev = self.worktree_preview_content_rev.wrapping_add(1);
         self.worktree_preview_syntax_language = None;
         self.reset_worktree_preview_source_state();
     }
@@ -1743,7 +1745,7 @@ impl DiffRenderer {
     }
 
     /// The row at `row_ix` of the document `region` reads from.
-    fn markdown_preview_row_at(
+    pub(super) fn markdown_preview_row_at(
         &self,
         row_ix: usize,
         region: DiffTextRegion,
@@ -2111,6 +2113,9 @@ impl DiffRenderer {
                 .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
         }
         let disk_revs = self.current_file_disk_revs();
+        // Paths and decoding can match again after leaving and returning to a
+        // file. A read started before that switch must not replace the new one.
+        let content_rev = self.worktree_preview_content_rev;
 
         cx.spawn(async move |view, cx| {
             let index_preview = {
@@ -2123,7 +2128,8 @@ impl DiffRenderer {
                 index_preview()
             };
             let _ = view.update(cx, |this, cx| {
-                if this.worktree_preview_path.as_ref() != Some(&display_path)
+                if this.worktree_preview_content_rev != content_rev
+                    || this.worktree_preview_path.as_ref() != Some(&display_path)
                     || this.worktree_preview_source_path.as_ref() != Some(&source_path)
                     || this.worktree_preview_decode_key != Some(decode_key)
                 {

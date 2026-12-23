@@ -485,6 +485,8 @@ fn repo_tabs_scroll_with_the_wheel_once_they_overflow(cx: &mut gpui::TestAppCont
         .debug_bounds(repo_tab_selector(repo_ids[0]))
         .expect("expected first repo tab bounds")
         .center();
+    let third = repo_tab_selector(repo_ids[2]);
+    let before = cx.debug_bounds(third).unwrap();
     scroll_over(cx, over_tabs, px(-200.0));
     sync_view_for_tests(cx, &view);
 
@@ -493,6 +495,11 @@ fn repo_tabs_scroll_with_the_wheel_once_they_overflow(cx: &mut gpui::TestAppCont
         scrolled,
         px(200.0),
         "expected the wheel to scroll the repository tab strip"
+    );
+    assert_eq!(
+        cx.debug_bounds(third).unwrap().left(),
+        before.left() - scrolled,
+        "the visible tab must move as far as the wheel, without a reorder animation"
     );
 
     scroll_over(cx, over_tabs, px(500.0));
@@ -504,6 +511,42 @@ fn repo_tabs_scroll_with_the_wheel_once_they_overflow(cx: &mut gpui::TestAppCont
         px(0.0),
         "expected scrolling back to stop at the start of the strip"
     );
+}
+
+#[gpui::test]
+fn a_large_wheel_step_exposes_clickable_tabs_at_the_new_offset(cx: &mut gpui::TestAppContext) {
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        crate::view::GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    let ids = open_repo_tabs(cx, &store, view.clone(), "tab_jump", 48);
+    let first = cx.debug_bounds(repo_tab_selector(ids[0])).unwrap();
+    let second = cx.debug_bounds(repo_tab_selector(ids[1])).unwrap();
+    let pitch = second.left() - first.left();
+    let target = repo_tab_selector(ids[24]);
+    let label = repo_tab_label_selector(ids[24]);
+    assert_eq!(
+        cx.debug_bounds(target).unwrap().left(),
+        first.left() + pitch * 24.
+    );
+    assert!(
+        cx.debug_bounds(label).is_none(),
+        "a distant tab should keep its slot without building its contents"
+    );
+    scroll_over(cx, first.center(), -(pitch * 24.));
+    sync_view_for_tests(cx, &view);
+    assert_eq!(repo_tab_scroll(cx, &view).0, pitch * 24.);
+    assert_eq!(cx.debug_bounds(target).unwrap(), first);
+    assert!(cx.debug_bounds(label).is_some());
+    let close = debug_selector("repo_tab_close", ids[24].0 as usize);
+    assert!(cx.debug_bounds(close).is_some(), "hover follows the scroll");
+    click_debug_selector(cx, target, 1);
+    wait_until("clicking the newly exposed tab", || {
+        store.snapshot().active_repo == Some(ids[24])
+    });
+    sync_view_for_tests(cx, &view);
+    assert_eq!(repo_tab_scroll(cx, &view).0, pitch * 24.);
+    assert_eq!(cx.debug_bounds(target).unwrap(), first);
 }
 
 #[gpui::test]
@@ -1125,6 +1168,15 @@ fn activating_a_repo_scrolls_its_tab_into_view(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         scrolled, max_scroll,
         "expected activating the last repository to scroll its tab into view"
+    );
+    let strip =
+        cx.update(|_, app| crate::view::test_support::repo_tab_strip_viewport(view.read(app), app));
+    let revealed = cx
+        .debug_bounds(repo_tab_selector(last))
+        .expect("active repository tab");
+    assert!(
+        revealed.left() >= strip.left() - px(1.) && revealed.right() <= strip.right() + px(1.),
+        "the active tab must move with the scroll offset immediately, got {revealed:?} inside {strip:?}"
     );
 }
 

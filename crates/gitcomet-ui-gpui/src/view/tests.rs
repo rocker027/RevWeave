@@ -313,8 +313,11 @@ fn home_view_with(
 ) -> (gpui::Entity<GitCometView>, &mut gpui::VisualTestContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));
     cx.update(|app| crate::workspaces::initialize_for_test(app, workspaces));
-    let (view, cx) =
-        cx.add_window_view(|window, cx| GitCometView::new(store, events, None, window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        GitCometView::new(store, events, None, window, cx)
+    });
+    cx.run_until_parked();
     cx.update(|window, app| {
         crate::app::bind_text_input_keys_for_test(app);
         let home = view.read(app).home.clone();
@@ -361,6 +364,7 @@ mod extension_signals;
 mod extension_view_panels;
 mod extension_views;
 mod extensions;
+mod file_burst;
 mod focused_diff_host;
 mod hosted_file_lists;
 mod hosted_panes;
@@ -371,12 +375,15 @@ mod panel_headers;
 mod previews;
 mod repair_report;
 mod repo_tab_incoming;
+mod repository_recovery;
+mod review_timing;
 mod routing_palette;
 mod selection;
 mod sidebar_file_history_tab;
 mod sidebar_focus;
 mod sidebar_header;
 mod sidebar_layout;
+mod status_readiness;
 mod window_lifecycle;
 mod worktree_finish_conflict_navigation;
 mod worktree_workspace;

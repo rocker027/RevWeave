@@ -33,7 +33,10 @@ pub struct FileBrowserState {
     /// Subtrees to expand after their ignored descendants have been loaded.
     pub pending_recursive_expansions: FxHashSet<PathBuf>,
     pub search_query: String,
+    /// All browser changes, including focus and selection highlights.
     pub file_browser_rev: u64,
+    /// Only changes that can alter the visible tree or its search matches.
+    pub tree_rev: u64,
     /// The rows on screen are not the current truth: the worktree moved under
     /// a listing nobody is looking at, or the browse point moved and the new
     /// listing is still on its way. Either way the rows stay up rather than
@@ -59,6 +62,7 @@ impl Default for FileBrowserState {
             pending_recursive_expansions: FxHashSet::default(),
             search_query: String::new(),
             file_browser_rev: 0,
+            tree_rev: 0,
             stale: false,
             followed_selection_rev: None,
             pending_reopen: None,
@@ -80,6 +84,11 @@ impl FileBrowserState {
     }
 
     pub fn bump_rev(&mut self) {
+        self.tree_rev = self.tree_rev.wrapping_add(1);
+        self.bump_selection_rev();
+    }
+
+    pub(crate) fn bump_selection_rev(&mut self) {
         self.file_browser_rev = self.file_browser_rev.wrapping_add(1);
     }
 
@@ -323,6 +332,8 @@ pub struct RepoNavigationState {
     /// Bumped each time the user asks for the repository's canvas, for the
     /// view already shown too; background changes leave it.
     pub canvas_requests: u64,
+    /// Last explicit file selection processed for this window, even if refused.
+    pub(crate) review_file_request: u64,
 }
 
 /// A point marked for comparison via the "Mark for comparison" context-menu

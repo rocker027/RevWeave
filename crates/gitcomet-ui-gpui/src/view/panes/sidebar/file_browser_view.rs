@@ -2,13 +2,13 @@
 
 use super::{
     AnyElement, AppTheme, Arc, CollapsedSidebarSection, ElementId,
-    FILE_BROWSER_UNSAVED_SECTION_KEY, FileBrowserVisibleRow, FileEntry, FileEntryKind, FontWeight,
-    FxHashSet, Loadable, MouseButton, Msg, PathBuf, PopoverKind, Range, Rc, RepoState,
-    SharedString, SidebarPaneView, UnsavedFileRowCtx, Window, branch_sidebar, components, controls,
-    div, explorer_operations, file_browser_row_label_color, file_browser_search_is_active,
-    file_icons, file_search_highlight_ranges, file_search_matches, px,
-    restrict_scroll_to_vertical_axis, selected_branch_row_bg, sidebar_list_row_height, ui_scale,
-    uniform_list, unsaved_file_row, with_alpha,
+    FILE_BROWSER_UNSAVED_SECTION_KEY, FileBrowserVisibleRow, FileEntry, FileEntryKind,
+    FileNavigation, FileRowsKey, FontWeight, FxHashSet, Loadable, MouseButton, Msg, PathBuf,
+    PopoverKind, Range, Rc, RepoState, SharedString, SidebarPaneView, UnsavedFileRowCtx, Window,
+    branch_sidebar, components, controls, div, explorer_operations, file_browser_row_label_color,
+    file_browser_search_is_active, file_icons, file_search_highlight_ranges, file_search_matches,
+    px, restrict_scroll_to_vertical_axis, selected_branch_row_bg, sidebar_list_row_height,
+    ui_scale, uniform_list, unsaved_file_row, with_alpha,
 };
 use crate::kit::click::PointerClickExt;
 use crate::kit::components::ControlInteractionExt;
@@ -201,8 +201,12 @@ impl SidebarPaneView {
     /// Shared with the cache: the tree rows are read several times per frame
     /// and were deep-copied on every read, hit or miss.
     pub(super) fn file_browser_visible_rows(&self, cx: &gpui::App) -> Rc<[FileBrowserVisibleRow]> {
+        Rc::clone(&self.file_navigation(cx).rows)
+    }
+
+    pub(super) fn file_navigation(&self, cx: &gpui::App) -> Rc<FileNavigation> {
         let Some(repo) = self.active_repo() else {
-            return Rc::from(Vec::new());
+            return Rc::default();
         };
         if let Some(edit) = &self.explorer_name_edit
             && edit.repo_id == repo.id
@@ -242,36 +246,36 @@ impl SidebarPaneView {
                     },
                 );
             }
-            return rows.into();
+            return Rc::new(FileNavigation::new(
+                rows.into(),
+                !self.cached_file_matchers().is_empty(),
+            ));
         }
 
-        // Key on the repo id too: file_browser_rev is a per-repo counter, so two
-        // repos can share a value and collide otherwise (stale rows for the wrong
-        // tree after switching repos).
-        //
-        // The unsaved revision has to be in here as well: those buffers live in
-        // the main pane, so nothing the store owns — `file_browser_rev`
-        // included — moves when one goes dirty, and the cache would keep serving
-        // rows without the pinned section.
-        let cache_key = (
-            repo.id,
-            repo.file_browser.file_browser_rev,
-            self.file_search_options,
-            self.unsaved_file_edits_rev(cx),
-            self.unsaved_section_is_collapsed(),
-        );
+        // Selection and focus repaint the sidebar without changing the tree.
+        // Unsaved buffers live outside the store and supply their own revision.
+        let cache_key = FileRowsKey {
+            repo: repo.id,
+            lifetime: repo.lifetime(),
+            revision: repo.file_browser.tree_rev,
+            options: self.file_search_options,
+            documents: self.unsaved_file_edits_rev(cx),
+            collapsed: self.unsaved_section_is_collapsed(),
+        };
         let mut cache = self.file_browser_rows_cache.borrow_mut();
-        if let Some((cached_key, cached_rows)) = cache.as_ref()
+        if let Some((cached_key, navigation)) = cache.as_ref()
             && *cached_key == cache_key
         {
-            return Rc::clone(cached_rows);
+            return Rc::clone(navigation);
         }
 
-        let rows: Rc<[FileBrowserVisibleRow]> = self
-            .compute_file_browser_visible_rows(repo, self.unsaved_file_edit_paths(cx))
-            .into();
-        *cache = Some((cache_key, Rc::clone(&rows)));
-        rows
+        let rows = self.compute_file_browser_visible_rows(repo, self.unsaved_file_edit_paths(cx));
+        let navigation = Rc::new(FileNavigation::new(
+            rows.into(),
+            !self.cached_file_matchers().is_empty(),
+        ));
+        *cache = Some((cache_key, Rc::clone(&navigation)));
+        navigation
     }
 
     pub(super) fn unsaved_file_edit_paths(&self, _: &gpui::App) -> Vec<PathBuf> {
@@ -321,82 +325,65 @@ impl SidebarPaneView {
         };
 
         let matchers = self.cached_file_matchers();
-        let has_search = !matchers.is_empty();
-
-        let mut tree_rows: Vec<FileBrowserVisibleRow> = if has_search {
-            let mut matching_entry_indices = FxHashSet::default();
-            let mut ancestor_paths = FxHashSet::default();
-
-            for (i, entry) in entries.iter().enumerate() {
-                let path_str = entry.path.to_string_lossy();
-                if file_search_matches(&matchers, path_str.as_ref()) {
-                    matching_entry_indices.insert(i);
-                    let mut parent = entry.path.parent();
-                    while let Some(p) = parent {
-                        if !p.as_os_str().is_empty() {
-                            ancestor_paths.insert(Arc::new(p.to_path_buf()));
+        let searching = !matchers.is_empty();
+        let mut rows = self.unsaved_file_edit_rows(unsaved);
+        let mut matched = Vec::new();
+        let mut ancestors = FxHashSet::default();
+        if searching {
+            if matchers.iter().any(|m| m.regex_error().is_some()) {
+                return rows;
+            }
+            matched.reserve(entries.len());
+            for entry in entries.iter() {
+                let path = entry.path.to_string_lossy();
+                let hit = matchers.iter().any(|matcher| matcher.is_match(&path));
+                matched.push(hit);
+                if hit {
+                    for parent in entry.path.ancestors().skip(1) {
+                        if parent.as_os_str().is_empty() || !ancestors.insert(parent) {
+                            break;
                         }
-                        parent = p.parent();
                     }
                 }
             }
+        }
 
-            entries
-                .iter()
-                .enumerate()
-                .filter(|(i, entry)| {
-                    matching_entry_indices.contains(i) || ancestor_paths.contains(&entry.path)
-                })
-                .map(|(i, entry)| {
-                    let is_expanded = match entry.kind {
-                        FileEntryKind::Directory => true,
-                        FileEntryKind::File => false,
-                    };
-                    FileBrowserVisibleRow::Entry {
-                        entry_index: i,
-                        depth: entry.depth,
-                        is_directory: entry.kind == FileEntryKind::Directory,
-                        is_expanded,
-                    }
-                })
-                .collect()
-        } else {
-            let visible_mask = self.file_browser_visible_mask(entries);
-
-            entries
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| visible_mask.contains(i))
-                .map(|(i, entry)| {
-                    let is_expanded = entry.kind == FileEntryKind::Directory
-                        && repo.file_browser.expanded_dirs.contains(&entry.path);
-                    FileBrowserVisibleRow::Entry {
-                        entry_index: i,
-                        depth: entry.depth,
-                        is_directory: entry.kind == FileEntryKind::Directory,
-                        is_expanded,
-                    }
-                })
-                .collect()
-        };
-
-        let mut rows = self.unsaved_file_edit_rows(unsaved);
-        tree_rows.retain(|row| {
-            row.entry_index().is_none_or(|ix| {
-                let path = &entries[ix].path;
-                !path
-                    .components()
-                    .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
-                    && (repo.file_browser.show_hidden
-                        || repo
-                            .file_browser
-                            .revealed_paths
-                            .iter()
-                            .any(|revealed| revealed.starts_with(path.as_ref()))
-                        || !gitcomet_state::explorer::is_hidden_path(path))
-            })
-        });
-        rows.append(&mut tree_rows);
+        let browser = &repo.file_browser;
+        let mut collapsed_depth = None;
+        for (entry_index, entry) in entries.iter().enumerate() {
+            let search_match = searching && matched[entry_index];
+            let path = entry.path.as_path();
+            if searching {
+                if !search_match && !ancestors.contains(path) {
+                    continue;
+                }
+            } else if collapsed_depth.is_some_and(|depth| entry.depth > depth) {
+                continue;
+            }
+            let is_directory = entry.kind == FileEntryKind::Directory;
+            let is_expanded =
+                is_directory && (searching || browser.expanded_dirs.contains(&entry.path));
+            collapsed_depth = (is_directory && !is_expanded).then_some(entry.depth);
+            if path
+                .components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+                || (!browser.show_hidden
+                    && gitcomet_state::explorer::is_hidden_path(path)
+                    && !browser
+                        .revealed_paths
+                        .iter()
+                        .any(|revealed| revealed.starts_with(path)))
+            {
+                continue;
+            }
+            rows.push(FileBrowserVisibleRow::Entry {
+                entry_index,
+                depth: entry.depth,
+                is_directory,
+                is_expanded,
+                search_match,
+            });
+        }
         rows
     }
 
@@ -437,39 +424,6 @@ impl SidebarPaneView {
             }));
         }
         rows
-    }
-
-    pub(super) fn file_browser_visible_mask(&self, entries: &[FileEntry]) -> FxHashSet<usize> {
-        let Some(repo) = self.active_repo() else {
-            return FxHashSet::default();
-        };
-        let expanded = &repo.file_browser.expanded_dirs;
-
-        let mut visible = FxHashSet::default();
-        let mut skip_until_sibling: Option<(usize, usize)> = None;
-
-        for (i, entry) in entries.iter().enumerate() {
-            if let Some((skip_depth, sibling_end)) = skip_until_sibling {
-                if i < sibling_end && entry.depth > skip_depth {
-                    continue;
-                }
-                skip_until_sibling = None;
-            }
-
-            visible.insert(i);
-
-            if entry.kind == FileEntryKind::Directory && !expanded.contains(&entry.path) {
-                let skip_depth = entry.depth;
-                let sibling_end = entries[i + 1..]
-                    .iter()
-                    .position(|e| e.depth <= skip_depth)
-                    .map(|pos| i + 1 + pos)
-                    .unwrap_or(entries.len());
-                skip_until_sibling = Some((skip_depth, sibling_end));
-            }
-        }
-
-        visible
     }
 
     pub(in super::super::super) fn render_file_browser_rows(
@@ -705,6 +659,7 @@ impl SidebarPaneView {
                         depth,
                         is_directory,
                         is_expanded,
+                        ..
                     } => (*entry_index, *depth, *is_directory, *is_expanded),
                 };
                 let entry = entries.get(entry_index)?;

@@ -62,7 +62,17 @@ impl Render for SettingsWindowView {
             self.overflow_probe_content(theme, cx).into_any_element()
         } else {
             match self.current_view {
-                SettingsView::Root => self.root_page(theme, cx),
+                SettingsView::Root => {
+                    // With no focused child GPUI would skip the view's Find
+                    // action. A neutral scope keeps typing opt-in after blur.
+                    if window.is_window_active()
+                        && window.focused(cx).is_none()
+                        && self.extension_dialog.is_none()
+                    {
+                        window.focus(&self.search_scope, cx);
+                    }
+                    self.root_page(theme, cx)
+                }
                 SettingsView::OpenSourceLicenses => self.open_source_licenses_page(theme, cx),
             }
             .into_any_element()
@@ -559,14 +569,18 @@ impl SettingsWindowView {
             .expanded_section
             .map(SettingsSection::category)
             .unwrap_or(self.selected_category);
-        let active_card = match self
-            .expanded_section
-            .is_none()
-            .then(|| self.extension_page_card(theme))
-            .flatten()
-        {
-            Some(card) => card,
-            None => self.category_card(active_category, theme, cx),
+        let active_card = if self.selected_search_index().is_none() {
+            self.search_empty_state(theme, cx)
+        } else {
+            match self
+                .expanded_section
+                .is_none()
+                .then(|| self.extension_page_card(theme))
+                .flatten()
+            {
+                Some(card) => card,
+                None => self.category_card(active_category, theme, cx),
+            }
         };
 
         let scroll_surface = restrict_scroll_to_vertical_axis(
@@ -622,17 +636,22 @@ impl SettingsWindowView {
                 .render(theme),
             );
 
-        div()
-            .id("settings_window_root_view")
-            .debug_selector(|| "settings_window_root_view".to_string())
-            .w_full()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .flex()
-            .flex_row()
-            .child(self.render_settings_nav(active_category, theme, cx))
-            .child(content_pane)
+        crate::kit::search_keys::on_search_keys(
+            div()
+                .id("settings_window_root_view")
+                .track_focus(&self.search_scope),
+            cx,
+            Self::search_key,
+        )
+        .debug_selector(|| "settings_window_root_view".to_string())
+        .w_full()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex()
+        .flex_row()
+        .child(self.render_settings_nav(active_category, theme, cx))
+        .child(content_pane)
     }
 
     fn open_source_licenses_page(

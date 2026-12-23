@@ -603,6 +603,325 @@ fn commit_message_text_input_space_does_not_stage_or_advance_diff(cx: &mut gpui:
     );
 }
 
+fn cover_diff_with_document(
+    cx: &mut gpui::VisualTestContext,
+    view: &gpui::Entity<super::super::super::GitCometView>,
+    document: std::path::PathBuf,
+) {
+    std::fs::write(&document, "Draft notes").unwrap();
+    cx.update(|_, app| {
+        view.update(app, |root, cx| {
+            root.documents
+                .update(cx, |docs, cx| docs.open(document, true, cx));
+            root.documents_active = true;
+            root.sync_extension_navigation(cx);
+            cx.notify();
+        });
+    });
+    draw_and_drain_test_window(cx);
+    focus_detached_window_focus(cx);
+    assert!(cx.debug_bounds("documents_canvas").is_some());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Cover {
+    Document,
+    Worktrees,
+    OpenFailure,
+}
+
+fn check_hidden_conflict(cx: &mut gpui::TestAppContext, cover: Cover) {
+    let dir = tempfile::tempdir().unwrap();
+    let backend: Arc<dyn gitcomet_core::services::GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    store.disable_repo_monitors_for_test();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        super::super::super::GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    cx.update(|_, app| crate::app::install_app_shortcuts_for_test(app, backend));
+    let path = std::path::Path::new("src/conflicted.rs");
+    let ready = simple_conflict_repo(
+        RepoId(70571),
+        &dir.path().join("repo"),
+        &CommitId("ff22334455667788".into()),
+        path,
+    );
+    apply_state(cx, &view, app_state_with_active_repo(ready.clone()));
+    wait_for_main_pane_condition(
+        cx,
+        &view,
+        "actionable conflict before switching the main view",
+        |pane| {
+            pane.is_conflict_resolver_active()
+                && pane.conflict_resolver.active_conflict == Some(0)
+                && pane.conflict_resolver_has_active_pick_target()
+        },
+        |pane| format!("active={:?}", pane.conflict_resolver.active_conflict),
+    );
+    match cover {
+        Cover::Document => cover_diff_with_document(cx, &view, dir.path().join("notes.md")),
+        Cover::Worktrees => {
+            cx.update(|window, app| {
+                view.update(app, |root, cx| root.open_worktree_page(window, cx));
+            });
+            draw_and_drain_test_window(cx);
+            cx.update(|_, app| assert!(view.read(app).worktree_page_selected()));
+        }
+        Cover::OpenFailure => {
+            let mut failed = ready.clone();
+            failed.open = Loadable::Error("Could not reopen".into());
+            failed.open_rev += 1;
+            apply_state(cx, &view, app_state_with_active_repo(failed));
+            assert!(cx.debug_bounds("retry_repo_open").is_some());
+            focus_detached_window_focus(cx);
+        }
+    }
+    let revision = || store.snapshot().repos[0].conflict_state.conflict_rev;
+    let before = revision();
+    // There is no second or third tab. A hidden resolver must not claim
+    // either shortcut, even if it has retained an actionable conflict.
+    for key in ["secondary-2", "secondary-3"] {
+        cx.simulate_keystrokes(key);
+        draw_and_drain_test_window(cx);
+        store
+            .barrier_for_test()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(
+            revision(),
+            before,
+            "{cover:?}: {key} edited a hidden conflict"
+        );
+        assert_eq!(
+            active_conflict_ix(cx, &view),
+            0,
+            "{cover:?}: {key} picked a side"
+        );
+    }
+    match cover {
+        Cover::Document => {
+            cx.simulate_keystrokes("secondary-1");
+            draw_and_drain_test_window(cx);
+            cx.update(|_, app| assert!(!view.read(app).documents_active));
+            assert_eq!(
+                revision(),
+                before,
+                "returning to the tab must not pick a side"
+            );
+        }
+        Cover::Worktrees => cx.update(|window, app| {
+            view.update(app, |root, cx| {
+                assert!(root.leave_worktree_page(window, cx))
+            });
+        }),
+        Cover::OpenFailure => apply_state(cx, &view, app_state_with_active_repo(ready)),
+    }
+    draw_and_drain_test_window(cx);
+    focus_detached_window_focus(cx);
+    cx.simulate_keystrokes("secondary-2");
+    wait_until(cx, "visible resolver should pick and advance", |cx| {
+        active_conflict_ix(cx, &view) == 1
+    });
+    store
+        .barrier_for_test()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(revision() > before);
+}
+
+#[gpui::test]
+fn hidden_conflict_digit_under_a_document(cx: &mut gpui::TestAppContext) {
+    check_hidden_conflict(cx, Cover::Document);
+}
+
+#[gpui::test]
+fn hidden_conflict_digit_under_the_worktree_page(cx: &mut gpui::TestAppContext) {
+    check_hidden_conflict(cx, Cover::Worktrees);
+}
+
+#[gpui::test]
+fn hidden_conflict_digit_under_an_open_failure(cx: &mut gpui::TestAppContext) {
+    check_hidden_conflict(cx, Cover::OpenFailure);
+}
+
+#[gpui::test]
+fn standalone_document_keeps_navigation_keys_off_the_hidden_diff(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let backend: Arc<dyn gitcomet_core::services::GitBackend> = Arc::new(TestBackend);
+    let (store, events) = AppStore::new_test(Arc::clone(&backend));
+    store.disable_repo_monitors_for_test();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        super::super::super::GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    cx.update(|_, app| crate::app::install_app_shortcuts_for_test(app, backend));
+    let files = ["a.rs", "b.rs", "c.rs"].map(std::path::PathBuf::from);
+    let repo = simple_worktree_repo(
+        RepoId(70572),
+        &dir.path().join("repo"),
+        &CommitId("ffeedd0011223344".into()),
+        &files,
+        &files[1],
+    );
+    apply_state(cx, &view, app_state_with_active_repo(repo));
+    set_diff_selection_anchor(cx, &view, None);
+    cover_diff_with_document(cx, &view, dir.path().join("notes.md"));
+    let target = || store.snapshot().repos[0].diff_state.diff_target.clone();
+    let original = target();
+    assert_eq!(
+        original,
+        Some(DiffTarget::working_tree(
+            files[1].clone(),
+            DiffArea::Unstaged
+        ))
+    );
+    for key in ["f4", "f1", "f3", "f2", "f7", "shift-f7"] {
+        cx.simulate_keystrokes(key);
+        draw_and_drain_test_window(cx);
+        store
+            .barrier_for_test()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(target(), original, "{key} navigated the hidden file list");
+        assert_eq!(
+            diff_selection_anchor(cx, &view),
+            None,
+            "{key} moved a hidden selection"
+        );
+        assert!(!diff_panel_is_focused(cx, &view));
+        assert!(cx.debug_bounds("documents_canvas").is_some());
+    }
+    cx.update(|window, app| {
+        view.update(app, |root, cx| {
+            assert!(!root.open_main_slot_search(window, cx));
+            root.show_repository_canvas(cx);
+        });
+    });
+    draw_and_drain_test_window(cx);
+    focus_detached_window_focus(cx);
+    cx.simulate_keystrokes("f4");
+    wait_until_store_diff_target_path(cx, &view, &files[2]);
+}
+
+#[gpui::test]
+fn standalone_document_blocks_discard_on_a_hidden_worktree_diff(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let document = dir.path().join("notes.md");
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        super::super::super::GitCometView::new(store, events, None, window, cx)
+    });
+    bind_app_keys_and_global_diff_fallback_for_test(cx);
+    let file = std::path::PathBuf::from("src/previous.rs");
+    let repo = simple_worktree_repo(
+        RepoId(70570),
+        &dir.path().join("repo"),
+        &CommitId("abcdef0011223377".into()),
+        std::slice::from_ref(&file),
+        &file,
+    );
+    apply_state(cx, &view, app_state_with_active_repo(repo));
+    cover_diff_with_document(cx, &view, document);
+    cx.simulate_keystrokes("ctrl-u");
+    draw_and_drain_test_window(cx);
+    cx.update(|_, app| {
+        let root = view.read(app);
+        assert!(root.documents_active);
+        assert!(!matches!(
+            root.popover_host.read(app).popover_kind_for_tests(),
+            Some(PopoverKind::DiscardChangesConfirm { .. })
+        ));
+    });
+}
+
+#[gpui::test]
+fn retry_focus_does_not_route_global_keys_to_the_previous_diff(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, events) = AppStore::new_test(Arc::new(TestBackend));
+    store.disable_repo_monitors_for_test();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate();
+        super::super::super::GitCometView::new(store.clone(), events, None, window, cx)
+    });
+    bind_app_keys_and_global_diff_fallback_for_test(cx);
+    let file = std::path::PathBuf::from("src/previous.rs");
+    let mut ready = simple_worktree_repo(
+        RepoId(70569),
+        dir.path(),
+        &CommitId("abcdef0011223377".into()),
+        std::slice::from_ref(&file),
+        &file,
+    );
+    apply_state(cx, &view, app_state_with_active_repo(ready.clone()));
+
+    // Parking releases the reads and retains the target for a later reopen.
+    let mut failed = ready.clone();
+    failed.set_backend_parked_for_test(true);
+    failed.open = Loadable::Error("reopen failed".into());
+    failed.open_rev += 1;
+    failed.status = Loadable::NotLoaded;
+    failed.status_rev += 1;
+    failed.diff_state.diff = Loadable::NotLoaded;
+    failed.diff_state.diff_rev += 1;
+    failed.diff_state.diff_state_rev += 1;
+    apply_state(cx, &view, app_state_with_active_repo(failed));
+    let retry = cx.update(|window, app| {
+        let root = view.read(app);
+        let focus = root.main_pane.read(app).retry_open_focus.clone();
+        window.focus(&focus, app);
+        focus
+    });
+    draw_and_drain_test_window(cx);
+    let discard = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            match view
+                .read(app)
+                .popover_host
+                .read(app)
+                .popover_kind_for_tests()
+            {
+                Some(PopoverKind::DiscardChangesConfirm { path, .. }) => Some(path),
+                _ => None,
+            }
+        })
+    };
+    assert!(cx.debug_bounds("retry_repo_open").is_some());
+    for key in ["ctrl-u", "secondary-u", "ctrl-s", "f4"] {
+        cx.simulate_keystrokes(key);
+        draw_and_drain_test_window(cx);
+        store
+            .barrier_for_test()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(discard(cx), None, "{key} reached the hidden diff");
+        let snapshot = store.snapshot();
+        let repo = &snapshot.repos[0];
+        assert_eq!(repo.ops_rev, ready.ops_rev, "{key}");
+        assert_eq!(repo.local_actions_in_flight, 0, "{key}");
+        assert_eq!(
+            repo.diff_state.diff_target, ready.diff_state.diff_target,
+            "{key}"
+        );
+        cx.update(|window, _| assert!(retry.is_focused(window), "{key}"));
+    }
+
+    // The observer must resume without re-registering or recreating the window.
+    ready.open_rev += 2;
+    ready.status_rev += 2;
+    ready.diff_state.diff_rev += 2;
+    ready.diff_state.diff_state_rev += 2;
+    apply_state(cx, &view, app_state_with_active_repo(ready));
+    focus_detached_window_focus(cx);
+    cx.simulate_keystrokes("ctrl-d");
+    draw_and_drain_test_window(cx);
+    assert_eq!(discard(cx), None, "the adjacent key must never discard");
+    cx.simulate_keystrokes("ctrl-u");
+    draw_and_drain_test_window(cx);
+    assert_eq!(discard(cx), Some(Some(file)));
+}
+
 #[gpui::test]
 fn detached_window_focus_uses_global_diff_shortcut_fallback(cx: &mut gpui::TestAppContext) {
     let (store, events) = AppStore::new_test(Arc::new(TestBackend));

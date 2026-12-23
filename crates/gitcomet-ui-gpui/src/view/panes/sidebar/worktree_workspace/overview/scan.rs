@@ -4,11 +4,25 @@ use super::*;
 use std::time::SystemTime;
 
 const MAX_READS: usize = 2;
+const MAX_SAVED_ROWS: usize = 512;
 
 #[derive(Default)]
 pub(super) struct Snapshot {
-    pub rows: Vec<Row>,
     pub sources: Vec<Check>,
+}
+
+// Only presentation data survives a refresh. A saved result cannot open a
+// checkout, issue an Orca query or carry a retained worktree cleanup target.
+#[derive(Clone)]
+struct Previous {
+    info: Arc<RowInfo>,
+    retained: bool,
+}
+
+pub(super) struct SavedSource {
+    pub source: Source,
+    last_success: Option<SystemTime>,
+    previous: Vec<Previous>,
 }
 
 pub(super) struct Check {
@@ -16,6 +30,8 @@ pub(super) struct Check {
     pub phase: Phase,
     pub last_success: Option<SystemTime>,
     pub token: CancellationToken,
+    rows: Vec<Row>,
+    previous: Vec<Previous>,
 }
 
 pub(super) enum Phase {
@@ -37,7 +53,23 @@ impl Check {
         matches!(self.phase, Phase::Queued | Phase::Loading)
     }
 
-    fn reset(&mut self) {
+    fn saved_rows(&self, limit: usize) -> Vec<Previous> {
+        if self.pending() {
+            return self.previous.iter().take(limit).cloned().collect();
+        }
+        self.rows
+            .iter()
+            .take(limit)
+            .map(|row| Previous {
+                info: Arc::clone(&row.info),
+                retained: row.retained.is_some(),
+            })
+            .collect()
+    }
+
+    fn reset(&mut self, remaining: usize) {
+        self.previous = self.saved_rows(remaining);
+        self.rows = Vec::new();
         self.token.cancel();
         self.token = CancellationToken::new();
         self.phase = Phase::Queued;
@@ -45,28 +77,67 @@ impl Check {
 }
 
 impl Snapshot {
-    pub fn new(sources: Vec<Source>, previous: Option<&Snapshot>) -> Self {
+    pub fn new(sources: Vec<Source>, previous: Vec<SavedSource>) -> Self {
+        let mut previous: rustc_hash::FxHashMap<_, _> = previous
+            .into_iter()
+            .map(|saved| (saved.source.id, saved))
+            .collect();
         let sources = sources
             .into_iter()
             .map(|source| {
-                let last_success = previous.and_then(|old| {
-                    old.sources
-                        .iter()
-                        .find(|r| r.source == source)?
-                        .last_success
-                });
+                let saved = previous
+                    .remove(&source.id)
+                    .filter(|old| old.source == source);
                 Check {
                     source,
                     phase: Phase::Queued,
-                    last_success,
+                    last_success: saved.as_ref().and_then(|old| old.last_success),
                     token: CancellationToken::new(),
+                    rows: Vec::new(),
+                    previous: saved.map_or_else(Vec::new, |old| old.previous),
                 }
             })
             .collect();
-        Self {
-            sources,
-            rows: Vec::new(),
-        }
+        Self { sources }
+    }
+
+    pub fn save(&self) -> Vec<SavedSource> {
+        let mut remaining = MAX_SAVED_ROWS;
+        self.sources
+            .iter()
+            .map(|check| {
+                let previous = check.saved_rows(remaining);
+                remaining -= previous.len();
+                SavedSource {
+                    source: check.source.clone(),
+                    last_success: check.last_success,
+                    previous,
+                }
+            })
+            .collect()
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.sources.iter().flat_map(|check| &check.rows)
+    }
+
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.sources.iter_mut().flat_map(|check| &mut check.rows)
+    }
+
+    pub fn display_rows(&self) -> impl Iterator<Item = (&Arc<RowInfo>, Option<&Row>, bool)> {
+        self.sources.iter().flat_map(|check| {
+            check
+                .rows
+                .iter()
+                .map(|row| (&row.info, Some(row), row.retained.is_some()))
+                .chain(
+                    check
+                        .previous
+                        .iter()
+                        .map(|old| (&old.info, None, old.retained)),
+                )
+        })
     }
 
     fn next(&mut self) -> Option<(Source, CancellationToken)> {
@@ -126,14 +197,16 @@ fn scan(store: &AppStore, source: &Source, cancel: &CancellationToken) -> Batch 
         if cancel.is_cancelled() {
             return Err("Cancelled".into());
         }
+        let retained = store.retained_finish_target(source.id, source.lifetime, &tree);
         rows.push(Row {
-            key: Arc::new(()),
-            source: source.clone(),
-            primary: primary.clone(),
-            status: statuses.remove(&tree.path).unwrap_or_default(),
-            retained: store.retained_finish_target(source.id, source.lifetime, &tree),
+            info: Arc::new(RowInfo {
+                source: source.clone(),
+                primary: primary.clone(),
+                status: statuses.remove(&tree.path).unwrap_or_default(),
+                tree,
+            }),
+            retained,
             activity: activity::Observation::default(),
-            tree,
         });
     }
     if !matches() || !source.valid(&store.snapshot()) {
@@ -154,6 +227,7 @@ impl Snapshot {
         else {
             return false;
         };
+        self.sources[index].previous = Vec::new();
         match batch {
             Ok((actual, rows)) => {
                 if self
@@ -167,17 +241,7 @@ impl Snapshot {
                 let request = &mut self.sources[index];
                 request.phase = Phase::Ready(actual);
                 request.last_success = Some(SystemTime::now());
-                // The opening order stays stable even if a later repo responds first.
-                let pos = self
-                    .rows
-                    .iter()
-                    .position(|row| {
-                        self.sources[index + 1..]
-                            .iter()
-                            .any(|r| r.source.id == row.source.id)
-                    })
-                    .unwrap_or(self.rows.len());
-                self.rows.splice(pos..pos, rows);
+                request.rows = rows;
                 true
             }
             Err(message) => {
@@ -191,14 +255,14 @@ impl Snapshot {
         if token.is_cancelled() {
             return false;
         }
+        let reserved: usize = self.sources.iter().map(|check| check.previous.len()).sum();
         let Some(check) = self.sources.iter_mut().find(|r| r.source == *source) else {
             return false;
         };
         if check.pending() {
             return false;
         }
-        check.reset();
-        self.rows.retain(|row| row.source.id != source.id);
+        check.reset(MAX_SAVED_ROWS.saturating_sub(reserved));
         true
     }
 }
@@ -244,6 +308,7 @@ pub(super) fn progress(
     state: &AppState,
     theme: AppTheme,
     lang: Language,
+    compact: bool,
     cx: &mut gpui::Context<SidebarPaneView>,
 ) -> AnyElement {
     let mut list = div()
@@ -251,7 +316,7 @@ pub(super) fn progress(
         .flex()
         .flex_col()
         .flex_none()
-        .max_h(theme.ui_text(132.))
+        .max_h(theme.ui_text(if compact { 40. } else { 132. }))
         .overflow_y_scroll()
         .px_2()
         .gap_1()
@@ -359,9 +424,98 @@ mod tests {
         }
     }
 
+    fn row(source: &Source, name: &str) -> Row {
+        Row {
+            info: Arc::new(RowInfo {
+                source: source.clone(),
+                primary: source.current.clone(),
+                tree: Worktree {
+                    path: source.current.join(name),
+                    bare: false,
+                    head: None,
+                    branch: Some(name.into()),
+                    detached: false,
+                },
+                status: WorktreeStatus {
+                    available: true,
+                    ..Default::default()
+                },
+            }),
+            retained: None,
+            activity: activity::Observation::default(),
+        }
+    }
+
+    #[test]
+    fn refresh_retains_only_read_only_presentations_and_replaces_them_in_order() {
+        let mut data = Snapshot::new(vec![source(1), source(2)], Vec::new());
+        for name in ["old", "second"] {
+            let (source, token) = data.next().unwrap();
+            assert!(data.finish(
+                &source,
+                &token,
+                Ok((source.current.clone(), vec![row(&source, name)]))
+            ));
+        }
+        let mut refresh = Snapshot::new(vec![source(1), source(2)], data.save());
+        let (first, a) = refresh.next().unwrap();
+        let (second, b) = refresh.next().unwrap();
+        let labels = |page: &Snapshot| {
+            page.display_rows()
+                .map(|(info, live, _)| (info.tree.branch.clone().unwrap(), live.is_some()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&refresh),
+            [("old".into(), false), ("second".into(), false)]
+        );
+        assert_eq!(refresh.rows().count(), 0);
+        assert!(refresh.finish(
+            &second,
+            &b,
+            Ok((second.current.clone(), vec![row(&second, "new")]))
+        ));
+        assert_eq!(
+            labels(&refresh),
+            [("old".into(), false), ("new".into(), true)]
+        );
+        assert_eq!(refresh.rows().count(), 1);
+        assert!(!refresh.finish(&first, &a, Err("offline".into())));
+        assert_eq!(labels(&refresh), [("new".into(), true)]);
+        assert!(refresh.retry(&second, &b));
+        assert_eq!(labels(&refresh), [("new".into(), false)]);
+        assert!(refresh.rows().next().is_none());
+        let mut reopened = second.clone();
+        reopened.lifetime += 1;
+        assert!(labels(&Snapshot::new(vec![reopened], refresh.save())).is_empty());
+        let again = Snapshot::new(vec![second], refresh.save());
+        assert_eq!(labels(&again), [("new".into(), false)]);
+        assert!(again.rows().next().is_none());
+    }
+
+    #[test]
+    fn repeated_per_repo_refreshes_share_one_preview_budget() {
+        let mut data = Snapshot::new(vec![source(1), source(2)], Vec::new());
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (source, token) = data.next().unwrap();
+            let rows = (0..MAX_SAVED_ROWS)
+                .map(|n| row(&source, &n.to_string()))
+                .collect();
+            assert!(data.finish(&source, &token, Ok((source.current.clone(), rows))));
+            requests.push((source, token));
+        }
+        assert_eq!(data.rows().count(), MAX_SAVED_ROWS * 2);
+        for (source, token) in requests {
+            assert!(data.retry(&source, &token));
+        }
+        assert_eq!(data.rows().count(), 0);
+        assert_eq!(data.display_rows().count(), MAX_SAVED_ROWS);
+    }
+
     #[test]
     fn bounded_reads_publish_early_and_ignore_superseded_completions() {
-        let mut data = Snapshot::new(vec![source(1), source(2), source(3)], None);
+        let mut data = Snapshot::new(vec![source(1), source(2), source(3)], Vec::new());
         let (first, a) = data.next().unwrap();
         let (second, b) = data.next().unwrap();
         assert!(data.next().is_none());
@@ -381,7 +535,7 @@ mod tests {
         assert!(!data.retry(&first, &a));
         let mut reopened = first.clone();
         reopened.lifetime += 1;
-        let next = Snapshot::new(vec![reopened, second], Some(&data));
+        let next = Snapshot::new(vec![reopened, second], data.save());
         drop(data);
         assert!(retry.is_cancelled() && b.is_cancelled());
         assert!(next.sources[0].last_success.is_none());

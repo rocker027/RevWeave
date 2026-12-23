@@ -50,22 +50,40 @@ fn sources(state: &AppState) -> Vec<Source> {
         .collect()
 }
 
-struct Row {
-    key: Arc<()>,
+struct RowInfo {
     source: Source,
     primary: PathBuf,
     tree: Worktree,
     status: WorktreeStatus,
+}
+
+struct Row {
+    info: Arc<RowInfo>,
     retained: Option<RetainedTarget>,
     activity: activity::Observation,
 }
+
+#[derive(Clone)]
+struct Position {
+    query: String,
+    offset: gpui::Point<gpui::Pixels>,
+}
+
+pub(in super::super) struct SavedOverview {
+    filter: u8,
+    position: Position,
+    sources: Vec<scan::SavedSource>,
+}
+
 pub(in super::super) struct Overview {
     token: CancellationToken,
     data: Snapshot,
     agent_running: bool,
     filter: u8,
+    filters_expanded: bool,
     navigating: bool,
     stale: bool,
+    single: Position,
 }
 
 impl Drop for Overview {
@@ -110,18 +128,65 @@ fn agent_status(state: &AppState, path: &Path, lang: Language) -> Option<String>
 }
 
 impl SidebarPaneView {
+    fn workspace_position(&self, cx: &gpui::App) -> Position {
+        Position {
+            query: self.workspace_search.read(cx).text().to_owned(),
+            offset: self.workspace_scroll.offset(),
+        }
+    }
+
+    fn restore_workspace_position(&mut self, position: &Position, cx: &mut gpui::Context<Self>) {
+        self.restored_workspace_query_rev = Some(self.workspace_search.update(cx, |input, cx| {
+            input.set_text(position.query.clone(), cx);
+            input.text_snapshot().revision()
+        }));
+        self.workspace_scroll.set_offset(position.offset);
+    }
+
+    pub(in super::super) fn save_overview(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(overview) = self.worktree_overview.take() else {
+            return;
+        };
+        self.saved_worktree_overview = Some(SavedOverview {
+            filter: overview.filter,
+            position: self.workspace_position(cx),
+            sources: overview.data.save(),
+        });
+        self.restore_workspace_position(&overview.single, cx);
+    }
+
     pub(super) fn load_overview(&mut self, cx: &mut gpui::Context<Self>) {
         let sources = sources(&self.state);
-        let previous = self.worktree_overview.as_ref();
-        let filter = previous.map_or(0, |o| o.filter);
-        let data = Snapshot::new(sources, previous.map(|o| &o.data));
+        let (single, filter, saved) = if let Some(previous) = self.worktree_overview.as_ref() {
+            (
+                previous.single.clone(),
+                previous.filter,
+                previous.data.save(),
+            )
+        } else {
+            let single = self.workspace_position(cx);
+            let saved = self
+                .saved_worktree_overview
+                .take()
+                .filter(|saved| saved.sources.iter().any(|s| sources.contains(&s.source)));
+            if let Some(saved) = saved {
+                self.restore_workspace_position(&saved.position, cx);
+                (single, saved.filter, saved.sources)
+            } else {
+                self.workspace_scroll.set_offset(gpui::Point::default());
+                (single, 0, Vec::new())
+            }
+        };
+        let data = Snapshot::new(sources, saved);
         self.worktree_overview = Some(Overview {
             token: CancellationToken::new(),
             data,
             agent_running: false,
             filter,
+            filters_expanded: false,
             navigating: false,
             stale: false,
+            single,
         });
         self.worktree_workspace_scan = None;
         self.worktree_workspace_tick = None;
@@ -131,28 +196,24 @@ impl SidebarPaneView {
     }
 
     fn exit_overview(&mut self, cx: &mut gpui::Context<Self>) {
-        self.worktree_overview = None;
+        self.save_overview(cx);
         self.sync_worktree_workspace(cx);
         cx.notify();
     }
 
     fn visit_overview_row(
         &mut self,
-        key: &Arc<()>,
+        key: &Arc<RowInfo>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
         let Some(overview) = self.worktree_overview.as_mut() else {
             return;
         };
-        let Some(row) = overview
-            .data
-            .rows
-            .iter()
-            .find(|row| Arc::ptr_eq(&row.key, key))
-        else {
+        let Some(row) = overview.data.rows().find(|row| Arc::ptr_eq(&row.info, key)) else {
             return;
         };
+        let row = &row.info;
         if overview.navigating || !row.status.available || !row.source.valid(&self.state) {
             return;
         }
@@ -193,7 +254,7 @@ impl SidebarPaneView {
 
     fn confirm_retained_cleanup(
         &mut self,
-        key: &Arc<()>,
+        key: &Arc<RowInfo>,
         target: RetainedTarget,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
@@ -205,9 +266,8 @@ impl SidebarPaneView {
             || target.changed()
             || !page
                 .data
-                .rows
-                .iter()
-                .any(|row| Arc::ptr_eq(&row.key, key) && row.source.valid(&self.state))
+                .rows()
+                .any(|row| Arc::ptr_eq(&row.info, key) && row.info.source.valid(&self.state))
         {
             return;
         }
@@ -286,11 +346,15 @@ impl SidebarPaneView {
     pub(super) fn overview_page(
         &mut self,
         mut previous: BTreeMap<PathBuf, FocusHandle>,
+        width: Pixels,
         theme: AppTheme,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let lang = Language::current(cx);
         let overview = self.worktree_overview.as_ref().expect("visible overview");
+        // Avoid pushing the results below several lines of filter buttons
+        // when the window is narrow or UI text is large.
+        let compact = width < ui_scale::UiScale::current(cx).ui_text(700.);
         let mut toolbar = div()
             .flex()
             .items_center()
@@ -300,7 +364,11 @@ impl SidebarPaneView {
             .child(
                 components::Button::new(
                     "worktree_overview_back",
-                    lang.text("‹ Current repository", "‹ 目前儲存庫"),
+                    if compact {
+                        lang.text("‹ Back", "‹ 返回")
+                    } else {
+                        lang.text("‹ Current repository", "‹ 目前儲存庫")
+                    },
                 )
                 .style(components::ButtonStyle::Subtle)
                 .on_click(theme, cx, |this, _, _, cx| this.exit_overview(cx))
@@ -321,13 +389,13 @@ impl SidebarPaneView {
                     lang.text("Recheck Orca", "重查 Orca"),
                 )
                 .style(components::ButtonStyle::Subtle)
-                .disabled(overview.data.rows.is_empty())
+                .disabled(overview.data.rows().next().is_none())
                 .on_click(theme, cx, |this, _, _, cx| {
                     this.check_overview_agents(None, cx)
                 })
                 .debug_selector(|| "worktree_activity_refresh".into()),
             );
-        for (filter, id, label) in [
+        let filters = [
             (0, "worktree_overview_all", lang.text("All", "全部")),
             (
                 1,
@@ -360,27 +428,52 @@ impl SidebarPaneView {
                 "worktree_overview_temporary",
                 lang.text("Retained targets", "保留的暫存工作樹"),
             ),
-        ] {
+        ];
+        if compact {
+            let selected = filters
+                .iter()
+                .find(|(filter, ..)| *filter == overview.filter)
+                .map_or(filters[0].2, |(_, _, label)| *label);
+            let arrow = if overview.filters_expanded {
+                "▴"
+            } else {
+                "▾"
+            };
+            let label = format!("{} · {selected} {arrow}", lang.text("Filter", "篩選"));
+            toolbar = toolbar.child(
+                components::Button::new("worktree_overview_filters", label)
+                    .style(components::ButtonStyle::Outlined)
+                    .selected(overview.filter != 0)
+                    .on_click(theme, cx, |this, _, _, cx| {
+                        if let Some(page) = this.worktree_overview.as_mut() {
+                            page.filters_expanded = !page.filters_expanded;
+                            cx.notify();
+                        }
+                    })
+                    .debug_selector(|| "worktree_overview_filters".into()),
+            );
+        }
+        for (filter, id, label) in filters
+            .into_iter()
+            .filter(|_| !compact || overview.filters_expanded)
+        {
             toolbar = toolbar.child(
                 components::Button::new(id, label)
                     .style(components::ButtonStyle::Subtle)
                     .selected(overview.filter == filter)
                     .on_click(theme, cx, move |this, _, _, cx| {
                         if let Some(page) = this.worktree_overview.as_mut() {
+                            if page.filter != filter {
+                                this.workspace_scroll.set_offset(gpui::Point::default());
+                            }
                             page.filter = filter;
+                            page.filters_expanded = false;
                             cx.notify();
                         }
                     })
                     .debug_selector(move || id.into()),
             );
         }
-        let page = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .child(toolbar)
-            .child(self.workspace_search_field(cx));
         let data = &overview.data;
         let total = data.sources.len();
         let complete = data.sources.iter().filter(|r| !r.pending()).count();
@@ -392,6 +485,7 @@ impl SidebarPaneView {
         let query = self.workspace_search.read(cx).text().to_lowercase();
         let mut list = div()
             .id("worktree_overview_list")
+            .debug_selector(|| "worktree_overview_list".into())
             .track_scroll(&self.workspace_scroll)
             .w_full()
             .flex_1()
@@ -403,7 +497,7 @@ impl SidebarPaneView {
             || current.len() != total
             || data.sources.iter().any(|c| !current.contains(&c.source));
         let now = cx.background_executor().now();
-        for row in &data.rows {
+        for (row, live, retained) in data.display_rows() {
             if !row.source.valid(&self.state) {
                 stale = true;
                 continue;
@@ -412,14 +506,22 @@ impl SidebarPaneView {
             let path = self.cached_path_display(&row.tree.path);
             let primary = self.cached_path_display(&row.primary);
             let agent = agent_status(&self.state, &row.tree.path, lang);
-            let activity = row.activity.label(now, lang);
+            let activity = live.map_or_else(
+                || activity::Label {
+                    kind: "updating",
+                    text: lang
+                        .text("Updating… Previous results", "更新中，顯示上次結果")
+                        .to_owned(),
+                },
+                |row| row.activity.label(now, lang),
+            );
             let status = &row.status;
             let matches = match overview.filter {
                 1 => status.dirty.is_some_and(|n| n > 0),
                 2 => status.divergence.is_some_and(|d| d.behind > 0),
                 3 => status.conflicts.is_some_and(|n| n > 0),
                 4 => agent.is_some(),
-                5 => row.retained.is_some(),
+                5 => retained,
                 6 => activity.kind == "active",
                 7 => !matches!(activity.kind, "active" | "none"),
                 _ => true,
@@ -454,10 +556,10 @@ impl SidebarPaneView {
             if let Some(agent) = agent {
                 occupancy += &format!("   ·   {agent}");
             }
-            let disabled = !status.available || overview.navigating;
+            let disabled = live.is_none() || !status.available || overview.navigating;
             let selector = visible;
             let title = format!("{label}  ·  {primary}");
-            let key = row.key.clone();
+            let key = Arc::clone(row);
             let row_id = Arc::as_ptr(&key) as usize;
             let control = div()
                 .id(("worktree_overview_row", row_id))
@@ -527,8 +629,8 @@ impl SidebarPaneView {
                         this.visit_overview_row(&key, window, cx)
                     }),
                 );
-            if let Some(target) = row.retained.clone() {
-                let key = row.key.clone();
+            if let Some(target) = live.and_then(|row| row.retained.clone()) {
+                let key = Arc::clone(row);
                 let changed = target.changed();
                 list = list.child(
                     div()
@@ -585,16 +687,46 @@ impl SidebarPaneView {
                 ),
             }
         };
-        page.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_size(theme.ui_text(12.))
-                .text_color(theme.colors.foreground.secondary)
-                .child(summary),
-        )
-        .child(scan::progress(overview, &self.state, theme, lang, cx))
-        .child(list)
-        .into_any_element()
+        let heading = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(theme.ui_text(if compact { 17. } else { 22. }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(lang.text("Worktrees", "工作樹")),
+            )
+            .child(
+                div()
+                    .id("worktree_overview_summary")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.ui_text(12.))
+                    .text_color(theme.colors.foreground.secondary)
+                    .child(summary.clone())
+                    .gitcomet_tooltip(theme, summary.into()),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(heading)
+            .child(toolbar)
+            .child(self.workspace_search_field(cx))
+            .child(scan::progress(
+                overview,
+                &self.state,
+                theme,
+                lang,
+                compact,
+                cx,
+            ))
+            .child(list)
+            .into_any_element()
     }
 }

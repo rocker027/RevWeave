@@ -95,6 +95,91 @@ fn scroll_down(cx: &mut gpui::VisualTestContext, area: Rect) {
 }
 
 #[gpui::test]
+fn overview_restores_the_scrolled_query_but_new_search_starts_at_the_first_match(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_temp, _primary, linked) = many_checkouts();
+    let (view, cx) = mount_page(cx, &linked);
+    resize(cx, 1200., 700.);
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("feat");
+    test_support::redraw(cx);
+    let viewport = bounds(cx, "worktree_overview_list");
+    let first = bounds(cx, "worktree_overview_row_0");
+    scroll_down(cx, viewport);
+    let anchor = bounds(cx, "worktree_overview_row_5");
+    assert!(anchor.top() < viewport.top() + first.size.height * 3.);
+    click(cx, "worktree_overview_back");
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    let restored = bounds(cx, "worktree_overview_row_5");
+    assert!(
+        (anchor.top() - restored.top()).abs() <= px(1.),
+        "{anchor:?} → {restored:?}"
+    );
+    assert!(
+        !shows(cx, "worktree_overview_row_14"),
+        "the primary does not match"
+    );
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("ure");
+    test_support::redraw(cx);
+    let viewport = bounds(cx, "worktree_overview_list");
+    assert_visible(cx, "worktree_overview_row_0", viewport);
+}
+
+#[gpui::test]
+fn overview_keeps_the_first_result_and_search_visible_in_a_small_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_temp, _primary, linked) = many_checkouts();
+    let (view, cx) = mount_page(cx, &linked);
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    for locale in [Language::TraditionalChinese, Language::English] {
+        language(cx, &view, locale);
+        for font in [14, 24] {
+            cx.update(|_, app| {
+                app.set_global(crate::appearance::Appearance {
+                    ui_font_size_px: font,
+                    ..Default::default()
+                });
+                view.update(app, |view, cx| view.notify_font_preferences_changed(cx));
+                app.refresh_windows();
+            });
+            resize(cx, 820., 560.);
+            test_support::redraw(cx);
+            let list = bounds(cx, "worktree_overview_list");
+            let search = bounds(cx, "worktree_workspace_search");
+            let first = bounds(cx, "worktree_overview_row_0");
+            assert!(
+                search.top() >= px(0.)
+                    && search.bottom() <= list.top()
+                    && list.bottom() <= px(560.)
+                    && first.size.height > px(0.)
+                    && first.top() >= list.top()
+                    && first.bottom() <= list.bottom(),
+                "{locale:?} {font}: search {search:?}, list {list:?}, first {first:?}"
+            );
+            if font == 24 {
+                assert!(!shows(cx, "worktree_overview_changes"));
+                click(cx, "worktree_overview_filters");
+                click(cx, "worktree_overview_changes");
+                assert!(!shows(cx, "worktree_overview_changes"));
+                assert!(shows(cx, "worktree_overview_row_0"));
+                assert!(!shows(cx, "worktree_overview_row_1"));
+                click(cx, "worktree_overview_filters");
+                click(cx, "worktree_overview_all");
+                assert!(shows(cx, "worktree_overview_row_14"));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn worktree_workspace_two_columns_keep_list_actions_and_checkout_details_visible(
     cx: &mut gpui::TestAppContext,
 ) {

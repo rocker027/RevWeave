@@ -101,7 +101,8 @@ impl DiffRenderer {
         let Some(area) = self.diff_stage_gutter_area() else {
             return;
         };
-        if self.diff_actions_busy() {
+        // A click on old rows during an in-flight patch is a quiet no-op.
+        if self.diff_actions_busy() || self.skip_pending_file_action(cx) {
             return;
         }
         if self.structural_diff_active() {

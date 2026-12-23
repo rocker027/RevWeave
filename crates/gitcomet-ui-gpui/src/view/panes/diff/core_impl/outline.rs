@@ -952,13 +952,17 @@ impl DiffRenderer {
             .scroll_to_item_strict(target, gpui::ScrollStrategy::Center);
     }
 
-    pub(in crate::view) fn conflict_resolver_scroll_resolved_output_to_line_in_text(
+    pub(in crate::view::panes::diff) fn scroll_to_resolved_editor_line(
         &self,
-        target_line_ix: usize,
-        output_text: &str,
+        target: usize,
+        cx: &gpui::App,
     ) {
-        let line_count = count_newlines(output_text).saturating_add(1);
-        self.conflict_resolver_scroll_resolved_output_to_line(target_line_ix, line_count);
+        let count = self
+            .conflict_resolver_input
+            .read(cx)
+            .text_snapshot()
+            .line_count();
+        self.conflict_resolver_scroll_resolved_output_to_line(target, count);
     }
 
     pub(in crate::view) fn schedule_conflict_resolved_outline_recompute(

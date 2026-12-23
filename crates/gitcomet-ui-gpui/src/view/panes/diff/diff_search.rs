@@ -2433,6 +2433,10 @@ impl DiffRenderer {
                 ) => {
                     self.reveal_markdown_disclosures(visible_ix);
                     self.markdown_interaction.reveal.request(visible_ix);
+                    self.diff_search_horizontal_reveal = Some((
+                        visible_ix,
+                        super::helpers::DIFF_SEARCH_HORIZONTAL_REVEAL_ATTEMPTS,
+                    ));
                 }
                 Some(MarkdownSearchSurface::Conflict) => {
                     self.conflict_markdown_preview_reveal(visible_ix)

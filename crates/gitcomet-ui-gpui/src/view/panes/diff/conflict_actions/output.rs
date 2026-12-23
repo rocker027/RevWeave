@@ -35,19 +35,8 @@ impl DiffRenderer {
             self.conflict_resolver_output_replace_line(line_ix, choice, cx);
             return;
         }
-        let line_to_append = line.to_string();
-        let mut append_line_ix = 0usize;
-        self.conflict_resolver_input.update(cx, |input, cx| {
-            let content = input.text();
-            append_line_ix = source_line_count(content);
-            let insertion = append_line_insertion_text(content, line_to_append.as_str());
-            let end = content.len();
-            input.replace_utf8_range(end..end, &insertion, cx);
-        });
-        let next_line_count = self
-            .conflict_resolver_input
-            .read_with(cx, |input, _| split_line_count(input.text()));
-        self.conflict_resolver_scroll_resolved_output_to_line(append_line_ix, next_line_count);
+        let line = line.to_owned();
+        self.put_resolved_output_line(None, &line, cx);
     }
 
     /// Immediately append a single line from the three-way view to resolved output.
@@ -81,7 +70,7 @@ impl DiffRenderer {
         else {
             return;
         };
-        self.conflict_resolver_output_replace_line_with_text(source_line_ix, &replacement, cx);
+        self.put_resolved_output_line(Some(source_line_ix), &replacement, cx);
     }
 
     fn schedule_conflict_resolved_output_snapshot_refresh(
@@ -231,26 +220,24 @@ impl DiffRenderer {
     pub(super) fn conflict_resolver_mapped_block_output_line(
         &self,
         block_index: usize,
-        cx: &mut gpui::Context<Self>,
+        snapshot: &TextModelSnapshot,
     ) -> Option<usize> {
-        self.conflict_resolver_input.read_with(cx, |input, _| {
-            let output = input.text();
-            self.conflict_resolved_output_block_map
-                .is_valid_for(&self.conflict_resolver.marker_segments, output)
-                .then_some(())?;
-            let start = self
-                .conflict_resolved_output_block_map
-                .ranges()
-                .get(block_index)?
-                .start;
-            output.get(..start).map(|prefix| {
-                prefix
-                    .as_bytes()
-                    .iter()
-                    .filter(|byte| **byte == b'\n')
-                    .count()
-            })
-        })
+        let map = &self.conflict_resolved_output_block_map;
+        if !map.is_valid_for(&self.conflict_resolver.marker_segments, &snapshot.rope()) {
+            return None;
+        }
+        Some(snapshot.row_for_offset(map.ranges().get(block_index)?.start))
+    }
+
+    pub(super) fn scroll_to_mapped_output_block(
+        &self,
+        block_index: usize,
+        cx: &gpui::App,
+    ) -> Option<usize> {
+        let snapshot = self.conflict_resolver_input.read(cx).text_snapshot();
+        let line = self.conflict_resolver_mapped_block_output_line(block_index, &snapshot)?;
+        self.conflict_resolver_scroll_resolved_output_to_line(line, snapshot.line_count());
+        Some(line)
     }
 
     /// Refresh the resolved output after a marker segment change, optionally scrolling to
@@ -291,17 +278,7 @@ impl DiffRenderer {
             if let Some(conflict_ix) = scroll_to_conflict
                 && self.conflict_resolver_replace_mapped_blocks(&[conflict_ix], cx)
             {
-                if let Some(target_line_ix) =
-                    self.conflict_resolver_mapped_block_output_line(conflict_ix, cx)
-                {
-                    let line_count = self
-                        .conflict_resolver_input
-                        .read_with(cx, |input, _| split_line_count(input.text()));
-                    self.conflict_resolver_scroll_resolved_output_to_line(
-                        target_line_ix,
-                        line_count,
-                    );
-                }
+                self.scroll_to_mapped_output_block(conflict_ix, cx);
                 return;
             }
             let resolved =
@@ -313,12 +290,9 @@ impl DiffRenderer {
                     conflict_ix,
                 )
                 .map(|range| range.start);
-                self.conflict_resolver_set_output(resolved.clone(), cx);
+                self.conflict_resolver_set_output(resolved, cx);
                 if let Some(target_line_ix) = target_output_line {
-                    self.conflict_resolver_scroll_resolved_output_to_line_in_text(
-                        target_line_ix,
-                        &resolved,
-                    );
+                    self.scroll_to_resolved_editor_line(target_line_ix, cx);
                 }
             } else {
                 self.conflict_resolver_set_output(resolved, cx);
@@ -352,7 +326,7 @@ impl DiffRenderer {
     ) {
         self.ensure_conflict_resolved_output_materialized(cx);
         self.conflict_resolver_input.update(cx, |input, cx| {
-            let pos = input.cursor_offset().min(input.text().len());
+            let pos = input.cursor_offset().min(input.text_snapshot().len());
             if input.edit_alters_protected_range(&(pos..pos), paste_text) {
                 return;
             }
@@ -375,37 +349,22 @@ impl DiffRenderer {
         let Some(replacement) = replacement else {
             return;
         };
-        self.conflict_resolver_output_replace_line_with_text(line_ix, &replacement, cx);
+        self.put_resolved_output_line(Some(line_ix), &replacement, cx);
     }
 
-    fn conflict_resolver_output_replace_line_with_text(
+    fn put_resolved_output_line(
         &mut self,
-        output_line_ix: usize,
+        row: Option<usize>,
         replacement: &str,
         cx: &mut gpui::Context<Self>,
     ) {
-        let mut scroll_to_line = None;
-        self.conflict_resolver_input.update(cx, |input, cx| {
-            let content = input.text();
-            if let Some(range) = line_content_byte_range_for_index(content, output_line_ix) {
-                input.replace_utf8_range(range, replacement, cx);
-                scroll_to_line = Some(output_line_ix);
-                return;
-            }
-
-            let append_line_ix = source_line_count(content);
-            let insertion = append_line_insertion_text(content, replacement);
-            let end = content.len();
-            input.replace_utf8_range(end..end, &insertion, cx);
-            scroll_to_line = Some(append_line_ix);
+        let (target, count) = self.conflict_resolver_input.update(cx, |input, cx| {
+            let (target, range, text) =
+                resolved_output_line_edit(&input.text_snapshot(), row, replacement);
+            input.replace_utf8_range(range, &text, cx);
+            (target, input.text_snapshot().line_count())
         });
-
-        if let Some(target_line_ix) = scroll_to_line {
-            let line_count = self
-                .conflict_resolver_input
-                .read_with(cx, |input, _| split_line_count(input.text()));
-            self.conflict_resolver_scroll_resolved_output_to_line(target_line_ix, line_count);
-        }
+        self.conflict_resolver_scroll_resolved_output_to_line(target, count);
     }
 
     /// Rebuild the resolved-output fold projection for collapsed context mode,

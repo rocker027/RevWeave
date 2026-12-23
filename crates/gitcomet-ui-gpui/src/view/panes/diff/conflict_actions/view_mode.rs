@@ -49,13 +49,7 @@ impl DiffRenderer {
             self.conflict_resolver.rebuild_two_way_visible_projections();
         }
         let path = self.conflict_resolver.path.clone();
-        let output_line_count = if self.conflict_resolved_output_is_streamed() {
-            self.conflict_resolved_preview_line_count.max(1)
-        } else {
-            self.conflict_resolver_input.read_with(cx, |input, _| {
-                input.text_snapshot().shared_line_starts().len().max(1)
-            })
-        };
+        let (_, output_line_count) = self.conflict_output_for_navigation(cx);
         if should_skip_resolved_outline_provenance(view_mode, output_line_count) {
             // The existing marker overlay remains valid across view-mode switches,
             // but view-mode-specific provenance/dedupe metadata is too expensive to

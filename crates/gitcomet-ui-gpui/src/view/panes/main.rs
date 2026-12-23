@@ -11,6 +11,7 @@ use state::{ICommitEditorMode, IRebaseDragState, IRebaseViewState};
 pub(in crate::view) enum MainPaneContent {
     History,
     Diff,
+    OpenFailed,
     InteractiveRebase,
     WorktreeFinish,
 }
@@ -25,6 +26,7 @@ pub(crate) struct MainPaneView {
     theme: AppTheme,
     view_mode: GitCometViewMode,
     active_context_menu_invoker: Option<SharedString>,
+    pub(in crate::view) retry_open_focus: FocusHandle,
     pub(in crate::view) interactive_rebase_states: FxHashMap<RepoId, IRebaseViewState>,
     /// Focus for the interactive rebase / cherry-pick editor, so its rows
     /// accept single-key actions.
@@ -121,6 +123,7 @@ impl MainPaneView {
             theme,
             view_mode,
             active_context_menu_invoker: None,
+            retry_open_focus: cx.focus_handle(),
             interactive_rebase_states: FxHashMap::default(),
             irebase_focus_handle: cx.focus_handle(),
             irebase_key_target: None,
@@ -136,6 +139,13 @@ impl MainPaneView {
             .active_repo
             .and_then(|id| state.repos.iter().find(|repo| repo.id == id))
         {
+            // A failed open can leave the history and diff revisions
+            // untouched. The retry control belongs to this exact failure.
+            if matches!(repo.open, Loadable::Error(_)) {
+                repo.open_rev.hash(&mut hasher);
+                repo.feedback.missing_on_disk.hash(&mut hasher);
+                repo.spec.workdir.hash(&mut hasher);
+            }
             match &repo.interactive_rebase_setup {
                 Some(setup) => {
                     1u8.hash(&mut hasher);
@@ -186,9 +196,17 @@ impl MainPaneView {
         let id = self.active_repo_id()?;
         self.state.repos.iter().find(|repo| repo.id == id)
     }
+    fn open_failed(&self) -> bool {
+        self.view_mode == GitCometViewMode::Normal
+            && self
+                .active_repo()
+                .is_some_and(|repo| matches!(repo.open, Loadable::Error(_)))
+    }
     pub(in crate::view) fn active_content(&self, cx: &App) -> MainPaneContent {
         if self.worktree_finish.read(cx).route.is_some() {
             MainPaneContent::WorktreeFinish
+        } else if self.open_failed() {
+            MainPaneContent::OpenFailed
         } else if self.diff_renderer.read(cx).rendered_diff_target().is_some() {
             MainPaneContent::Diff
         } else if self.active_repo().is_some_and(|repo| {
@@ -207,6 +225,9 @@ impl MainPaneView {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
+        if self.open_failed() {
+            return false;
+        }
         if self.history_is_active_surface(cx) {
             self.history_view
                 .update(cx, |history, cx| history.open_history_find(window, cx));
@@ -220,6 +241,9 @@ impl MainPaneView {
         forward: bool,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
+        if self.open_failed() {
+            return false;
+        }
         if self.history_is_active_surface(cx) {
             return self.history_view.update(cx, |history, cx| {
                 history.history_find_is_open() && history.history_find_step(forward, cx)
@@ -523,6 +547,72 @@ impl MainPaneView {
     }
 }
 
+impl MainPaneView {
+    fn open_failed_view(&self, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let Some(repo) = self.active_repo() else {
+            return div().into_any_element();
+        };
+        let language = crate::localization::Language::current(cx);
+        let (selector, title, hint) = if repo.feedback.missing_on_disk {
+            (
+                "repository_missing",
+                language.text("Repository not found", "找不到儲存庫"),
+                language.text(
+                    "Check that the folder is still there and the drive is connected.",
+                    "請確認資料夾仍在原處，並檢查磁碟是否已連接。",
+                ),
+            )
+        } else {
+            (
+                "repository_open_error",
+                language.text("Could not open repository", "無法開啟儲存庫"),
+                language.text(
+                    "Check that you can read this folder and its Git data.",
+                    "請確認你能讀取這個資料夾和其中的 Git 資料。",
+                ),
+            )
+        };
+        let path = path_display::path_display_shared_fast(&repo.spec.workdir);
+        let (repo_id, lifetime, revision) = (repo.id, repo.lifetime(), repo.open_rev);
+        let retry = components::Button::new("retry_repo_open", language.text("Retry", "重試"))
+            .style(components::ButtonStyle::Filled)
+            .focus_handle(self.retry_open_focus.clone())
+            .on_click(self.theme, cx, move |this, _, _, _| {
+                if this.active_repo().is_some_and(|r| {
+                    r.id == repo_id
+                        && r.lifetime() == lifetime
+                        && r.open_rev == revision
+                        && matches!(r.open, Loadable::Error(_))
+                }) {
+                    this.store.dispatch(Msg::ReloadRepo { repo_id });
+                }
+            });
+        div()
+            .id("repository_open_failure")
+            .debug_selector(move || selector.to_string())
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                components::empty_state(self.theme, title, hint)
+                    .min_h(relative(1.0))
+                    .w_full()
+                    .px_4()
+                    .child(
+                        div()
+                            .id("repository_open_failure_path")
+                            .max_w_full()
+                            .truncate()
+                            .text_size(self.theme.ui_text(13.0))
+                            .text_color(self.theme.colors.foreground.secondary)
+                            .child(path.clone())
+                            .gitcomet_tooltip(self.theme, path),
+                    )
+                    .child(retry),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for MainPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let width = self.diff_renderer.update(cx, |pane, cx| {
@@ -542,6 +632,7 @@ impl Render for MainPaneView {
             MainPaneContent::WorktreeFinish => self.worktree_finish.clone().into_any_element(),
             MainPaneContent::History => self.history_view.clone().into_any_element(),
             MainPaneContent::Diff => self.diff_renderer.clone().into_any_element(),
+            MainPaneContent::OpenFailed => self.open_failed_view(cx),
             MainPaneContent::InteractiveRebase => {
                 self.interactive_rebase_view(window, cx).into_any_element()
             }

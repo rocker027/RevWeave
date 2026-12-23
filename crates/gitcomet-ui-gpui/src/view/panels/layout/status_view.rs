@@ -6,12 +6,38 @@ mod commit_split;
 use super::*;
 use crate::localization::{Language, text};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SectionRead {
+    Loading,
+    Unavailable,
+    Ready,
+}
+
+impl SectionRead {
+    fn for_area(repo: &RepoState, area: DiffArea) -> Self {
+        let loading = match area {
+            DiffArea::Unstaged => repo.worktree_status_is_loading(),
+            DiffArea::Staged => repo.staged_status_is_loading(),
+        };
+        if loading {
+            Self::Loading
+        } else if repo.status_entries_for_area(area).is_some() {
+            Self::Ready
+        } else if repo.open.is_loading() {
+            // A parked tab has no file list until its backend is back.
+            Self::Loading
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
 /// One status section's numbers, as its header and body read them.
 #[derive(Clone, Copy)]
 struct StatusSectionState {
     count: usize,
     selected: usize,
-    loading: bool,
+    read: SectionRead,
     labels: StatusActionLabels,
 }
 
@@ -119,6 +145,22 @@ const STAGED_NAMES: StatusSectionNames = StatusSectionNames {
 
 impl DetailsPaneView {
     pub(super) fn status_sections_view(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
+        if self
+            .active_repo()
+            .is_some_and(|repo| matches!(repo.open, Loadable::Error(_)))
+        {
+            return components::empty_state(
+                self.theme,
+                text(cx, "Changes unavailable", "無法取得變更"),
+                text(
+                    cx,
+                    "Reopen the repository to see its changes.",
+                    "重新開啟儲存庫後，即可檢視變更。",
+                ),
+            )
+            .debug_selector(|| "status_repository_unavailable".to_owned())
+            .into_any_element();
+        }
         if self.active_repo().is_some_and(RepoState::is_bare) {
             return components::empty_state(
                 self.theme,
@@ -183,53 +225,49 @@ impl DetailsPaneView {
     fn status_view_inputs(&self, cx: &mut gpui::Context<Self>) -> StatusViewInputs {
         let theme = self.theme;
         let ui_scale = self.ui_scale();
-        let local_actions_in_flight = self
-            .active_repo()
-            .map(|r| r.local_actions_in_flight > 0)
-            .unwrap_or(false);
-        let (staged_count, unstaged_count, untracked_count, split_unstaged_count) = self
-            .active_repo()
-            .map(|repo| {
-                (
-                    self.status_section_entries(repo, StatusSection::Staged)
-                        .map_or(0, |entries| entries.len()),
-                    self.status_section_entries(repo, StatusSection::CombinedUnstaged)
-                        .map_or(0, |entries| entries.len()),
-                    self.status_section_entries(repo, StatusSection::Untracked)
-                        .map_or(0, |entries| entries.len()),
-                    self.status_section_entries(repo, StatusSection::Unstaged)
-                        .map_or(0, |entries| entries.len()),
-                )
-            })
-            .unwrap_or((0, 0, 0, 0));
-        let (unstaged_loading, untracked_loading, split_unstaged_loading, staged_loading) = self
-            .active_repo()
-            .map(|repo| {
-                (
-                    status_section_is_loading(repo, StatusSection::CombinedUnstaged),
-                    status_section_is_loading(repo, StatusSection::Untracked),
-                    status_section_is_loading(repo, StatusSection::Unstaged),
-                    status_section_is_loading(repo, StatusSection::Staged),
-                )
-            })
-            .unwrap_or((false, false, false, false));
-
-        let repo_id = self.active_repo_id();
-        let selected_combined_unstaged = repo_id
-            .map(|rid| self.status_section_action_count(rid, StatusSection::CombinedUnstaged))
-            .unwrap_or(0);
-        let selected_untracked = repo_id
-            .map(|rid| self.status_section_action_count(rid, StatusSection::Untracked))
-            .unwrap_or(0);
-        let selected_split_unstaged = repo_id
-            .map(|rid| self.status_section_action_count(rid, StatusSection::Unstaged))
-            .unwrap_or(0);
-        let selected_staged = repo_id
-            .map(|rid| self.status_section_action_count(rid, StatusSection::Staged))
-            .unwrap_or(0);
-
+        let repo = self.active_repo();
+        let repo_id = repo.map(|repo| repo.id);
         let repo_key = repo_id.map(|id| id.0).unwrap_or(0);
+        let local_actions_in_flight = repo.is_some_and(|repo| repo.local_actions_in_flight > 0);
         let split_change_tracking = self.change_tracking_view == ChangeTrackingView::SplitUntracked;
+        let readiness = |area| {
+            repo.map_or(SectionRead::Unavailable, |repo| {
+                SectionRead::for_area(repo, area)
+            })
+        };
+        let worktree_read = readiness(DiffArea::Unstaged);
+        let staged_read = readiness(DiffArea::Staged);
+        // A hidden section needs neither its own sort nor an active-row lookup.
+        let summary = |section, visible: bool, read| {
+            let Some(repo) = repo.filter(|_| visible && read == SectionRead::Ready) else {
+                return (0, 0);
+            };
+            let count = self
+                .status_section_entries(repo, section)
+                .map_or(0, |entries| entries.len());
+            let selected = if count == 0 {
+                0
+            } else {
+                self.status_section_action_count(repo.id, section)
+            };
+            (count, selected)
+        };
+        let (staged_count, selected_staged) = summary(StatusSection::Staged, true, staged_read);
+        let (unstaged_count, selected_combined_unstaged) = summary(
+            StatusSection::CombinedUnstaged,
+            !split_change_tracking,
+            worktree_read,
+        );
+        let (untracked_count, selected_untracked) = summary(
+            StatusSection::Untracked,
+            split_change_tracking,
+            worktree_read,
+        );
+        let (split_unstaged_count, selected_split_unstaged) = summary(
+            StatusSection::Unstaged,
+            split_change_tracking,
+            worktree_read,
+        );
         let icon_muted = with_alpha(
             theme.colors.accent.foreground,
             if theme.is_dark { 0.72 } else { 0.82 },
@@ -334,151 +372,41 @@ impl DetailsPaneView {
             unstaged: StatusSectionState {
                 count: unstaged_count,
                 selected: selected_combined_unstaged,
-                loading: unstaged_loading,
+                read: worktree_read,
                 labels: unstaged_labels,
             },
             untracked: StatusSectionState {
                 count: untracked_count,
                 selected: selected_untracked,
-                loading: untracked_loading,
+                read: worktree_read,
                 labels: untracked_labels,
             },
             split_unstaged: StatusSectionState {
                 count: split_unstaged_count,
                 selected: selected_split_unstaged,
-                loading: split_unstaged_loading,
+                read: worktree_read,
                 labels: split_unstaged_labels,
             },
             staged: StatusSectionState {
                 count: staged_count,
                 selected: selected_staged,
-                loading: staged_loading,
+                read: staged_read,
                 labels: staged_labels,
             },
         }
     }
 
-    /// The combined view's "Unstaged" section: tracked and untracked changes.
-    fn combined_unstaged_status_section(
-        &mut self,
-        v: &StatusViewInputs,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let names = COMBINED_UNSTAGED_NAMES;
-        let stage_all = Self::stage_all_button(v, cx);
-        let stage_selected = Self::stage_selected_button(
-            v,
-            "stage_selected",
-            Some("stage_selected_button"),
-            names.section,
-            cx,
-        );
-        let discard_selected =
-            Self::discard_selected_button(v, "discard_selected", names.section, cx);
-        let actions = self.status_section_actions(
-            v,
-            names,
-            [stage_selected, discard_selected],
-            stage_all,
-            cx,
-        );
-        let body = self.status_section_body(v, names, cx);
-        let title = self.change_tracking_header_title(
-            v,
-            "change_tracking_unstaged_header",
-            "change_tracking_unstaged_header",
-            text(cx, names.title.0, names.title.1),
-            cx,
-        );
-        self.status_section_frame(v, names, title, actions, body, cx)
-    }
-
-    /// The split view's "Untracked" section.
-    fn untracked_status_section(
-        &mut self,
-        v: &StatusViewInputs,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let names = UNTRACKED_NAMES;
-        let stage_all = Self::stage_all_untracked_button(v, cx);
-        let stage_selected =
-            Self::stage_selected_button(v, "stage_selected_untracked", None, names.section, cx);
-        let discard_selected =
-            Self::discard_selected_button(v, "discard_selected_untracked", names.section, cx);
-        let actions = self.status_section_actions(
-            v,
-            names,
-            [stage_selected, discard_selected],
-            stage_all,
-            cx,
-        );
-        let body = self.status_section_body(v, names, cx);
-        let title = self.change_tracking_header_title(
-            v,
-            "change_tracking_untracked_header",
-            "change_tracking_untracked_header",
-            text(cx, names.title.0, names.title.1),
-            cx,
-        );
-        self.status_section_frame(v, names, title, actions, body, cx)
-    }
-
-    /// The split view's "Unstaged" section: tracked changes only.
-    fn split_unstaged_status_section(
-        &mut self,
-        v: &StatusViewInputs,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let names = SPLIT_UNSTAGED_NAMES;
-        let stage_all = Self::stage_all_split_unstaged_button(v, cx);
-        let stage_selected = Self::stage_selected_button(
-            v,
-            "stage_selected_split_unstaged",
-            None,
-            names.section,
-            cx,
-        );
-        let discard_selected =
-            Self::discard_selected_button(v, "discard_selected_split_unstaged", names.section, cx);
-        let actions = self.status_section_actions(
-            v,
-            names,
-            [stage_selected, discard_selected],
-            stage_all,
-            cx,
-        );
-        let body = self.status_section_body(v, names, cx);
-        let title = self.change_tracking_header_title(
-            v,
-            "change_tracking_unstaged_header",
-            "change_tracking_unstaged_header",
-            text(cx, names.title.0, names.title.1),
-            cx,
-        );
-        self.status_section_frame(v, names, title, actions, body, cx)
-    }
-
-    fn staged_status_section(&mut self, v: &StatusViewInputs, cx: &mut gpui::Context<Self>) -> Div {
-        let names = STAGED_NAMES;
-        let unstage_all = Self::unstage_all_button(v, cx);
-        let unstage_selected = Self::unstage_selected_button(v, cx);
-        let actions = self.status_section_actions(v, names, [unstage_selected], unstage_all, cx);
-        let body = self.status_section_body(v, names, cx);
-        let title = status_section_title(v.theme, text(cx, names.title.0, names.title.1));
-        self.status_section_frame(v, names, title, actions, body, cx)
-    }
-
-    /// A header's action group: list controls, the busy spinner, the buttons
-    /// for the current selection (only while there is one), then the
-    /// section-wide button.
-    fn status_section_actions<const N: usize>(
+    /// Build only actions the header can display.
+    fn status_section_actions(
         &mut self,
         v: &StatusViewInputs,
         names: StatusSectionNames,
-        selection_buttons: [Stateful<Div>; N],
-        all_button: Stateful<Div>,
         cx: &mut gpui::Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let state = v.state(names.section);
+        if state.read != SectionRead::Ready || state.count == 0 {
+            return None;
+        }
         let controls = v.repo_id.map(|repo_id| {
             self.file_list_controls(
                 crate::view::rows::FileListId::Status(names.section),
@@ -488,7 +416,6 @@ impl DetailsPaneView {
                 cx,
             )
         });
-        let state = v.state(names.section);
         let compact = state.labels == StatusActionLabels::Compact;
         let fit = |button: Stateful<Div>| button.when(compact, |b| b.px(v.ui_scale.px(4.0)));
         let mut actions = div()
@@ -513,11 +440,50 @@ impl DetailsPaneView {
             );
         }
         if state.selected > 0 {
-            for button in selection_buttons {
-                actions = actions.child(fit(button));
+            let stage_ids = match names.section {
+                StatusSection::CombinedUnstaged => Some((
+                    "stage_selected",
+                    Some("stage_selected_button"),
+                    "discard_selected",
+                )),
+                StatusSection::Untracked => Some((
+                    "stage_selected_untracked",
+                    None,
+                    "discard_selected_untracked",
+                )),
+                StatusSection::Unstaged => Some((
+                    "stage_selected_split_unstaged",
+                    None,
+                    "discard_selected_split_unstaged",
+                )),
+                StatusSection::Staged => None,
+            };
+            if let Some((stage, selector, discard)) = stage_ids {
+                actions = actions
+                    .child(fit(Self::stage_selected_button(
+                        v,
+                        stage,
+                        selector,
+                        names.section,
+                        cx,
+                    )))
+                    .child(fit(Self::discard_selected_button(
+                        v,
+                        discard,
+                        names.section,
+                        cx,
+                    )));
+            } else {
+                actions = actions.child(fit(Self::unstage_selected_button(v, cx)));
             }
         }
-        actions.child(fit(all_button)).into_any_element()
+        let all = match names.section {
+            StatusSection::CombinedUnstaged => Self::stage_all_button(v, cx),
+            StatusSection::Untracked => Self::stage_all_untracked_button(v, cx),
+            StatusSection::Unstaged => Self::stage_all_split_unstaged_button(v, cx),
+            StatusSection::Staged => Self::unstage_all_button(v, cx),
+        };
+        Some(actions.child(fit(all)).into_any_element())
     }
 
     /// The dashed card an empty section shows, in the style of the sidebar's
@@ -570,26 +536,73 @@ impl DetailsPaneView {
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let state = v.state(names.section);
-        if state.loading {
-            components::empty_state_message(v.theme, text(cx, "Loading…", "載入中…"))
+        let prefix = names.controls_id_prefix;
+        match state.read {
+            SectionRead::Loading => {
+                components::empty_state_message(v.theme, text(cx, "Loading…", "載入中…"))
+                    .debug_selector(move || format!("{prefix}_loading"))
+                    .into_any_element()
+            }
+            SectionRead::Unavailable => components::empty_state_message(
+                v.theme,
+                text(
+                    cx,
+                    "Changes unavailable. Press F5 to reload.",
+                    "無法取得變更。按 F5 重新載入。",
+                ),
+            )
+            .debug_selector(move || format!("{prefix}_error"))
+            .into_any_element(),
+            SectionRead::Ready
+                if state.count == 0
+                    && v.repo_id.is_some_and(|repo_id| {
+                        let list = crate::view::rows::FileListId::Status(names.section);
+                        !self
+                            .file_controller(repo_id, list)
+                            .borrow()
+                            .query
+                            .is_empty()
+                    }) =>
+            {
+                components::empty_state_message(
+                    v.theme,
+                    text(
+                        cx,
+                        "No files shown. Press Esc to clear the filter.",
+                        "沒有符合的檔案。按 Esc 清除篩選。",
+                    ),
+                )
+                .debug_selector(move || format!("{prefix}_filtered"))
                 .into_any_element()
-        } else if state.count == 0 {
-            Self::status_empty_card(v.theme, v.ui_scale, names, cx).into_any_element()
-        } else {
-            self.status_list(cx, names.section, state.count)
+            }
+            SectionRead::Ready if state.count == 0 => {
+                Self::status_empty_card(v.theme, v.ui_scale, names, cx)
+                    .debug_selector(move || format!("{prefix}_empty"))
+                    .into_any_element()
+            }
+            SectionRead::Ready => self.status_list(cx, names.section, state.count),
         }
     }
 
     /// The section's focusable container: header on top, list filling the rest.
     fn status_section_frame(
-        &self,
+        &mut self,
         v: &StatusViewInputs,
         names: StatusSectionNames,
-        title: AnyElement,
-        actions: AnyElement,
-        body: AnyElement,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
+        let actions = self.status_section_actions(v, names, cx);
+        let body = self.status_section_body(v, names, cx);
+        let label = text(cx, names.title.0, names.title.1);
+        let title = match names.section {
+            StatusSection::Staged => status_section_title(v.theme, label),
+            StatusSection::Untracked => {
+                self.change_tracking_header_title(v, "change_tracking_untracked_header", label, cx)
+            }
+            StatusSection::CombinedUnstaged | StatusSection::Unstaged => {
+                self.change_tracking_header_title(v, "change_tracking_unstaged_header", label, cx)
+            }
+        };
         let close_button = names
             .is_top_section()
             .then(|| Self::status_close_button(v, cx));
@@ -602,7 +615,7 @@ impl DetailsPaneView {
                 v,
                 names.header_id,
                 title,
-                (v.state(names.section).count > 0).then_some(actions),
+                actions,
                 close_button,
             ))
             .child(
@@ -642,13 +655,12 @@ impl DetailsPaneView {
         &self,
         v: &StatusViewInputs,
         id: &'static str,
-        invoker_key: &'static str,
         label: &'static str,
         cx: &gpui::Context<Self>,
     ) -> AnyElement {
         let theme = v.theme;
         let ui_scale = v.ui_scale;
-        let change_tracking_invoker: SharedString = invoker_key.into();
+        let change_tracking_invoker: SharedString = id.into();
         let change_tracking_active =
             self.active_context_menu_invoker.as_ref() == Some(&change_tracking_invoker);
         let change_tracking_invoker = change_tracking_invoker.clone();
@@ -698,7 +710,7 @@ impl DetailsPaneView {
             .into_any_element()
     }
 
-    // Action buttons. Every one is built each frame, shown or not.
+    // Status section actions.
 
     fn stage_all_button(v: &StatusViewInputs, cx: &mut gpui::Context<Self>) -> Stateful<Div> {
         let theme = v.theme;
@@ -754,7 +766,7 @@ impl DetailsPaneView {
             if let Some(confirm) = crate::view::conflict_markers::stage_confirm_popover(
                 &this.state,
                 repo_id,
-                paths.clone(),
+                &paths,
                 selection.from_explicit_selection,
             ) {
                 let anchor = crate::view::conflict_markers::centered_dialog_anchor(_w);
@@ -1176,14 +1188,14 @@ impl DetailsPaneView {
         v: &StatusViewInputs,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let staged_section = self.staged_status_section(v, cx);
+        let staged_section = self.status_section_frame(v, STAGED_NAMES, cx);
         let section_min_h = px(STATUS_SECTION_MIN_HEIGHT_PX);
         let resize_handle_h = px(PANE_RESIZE_HANDLE_PX);
         let (change_tracking_heights, untracked_heights) =
             self.status_section_split_heights(v.split_change_tracking);
         let change_tracking_section = if v.split_change_tracking {
-            let untracked_section = self.untracked_status_section(v, cx);
-            let split_unstaged_section = self.split_unstaged_status_section(v, cx);
+            let untracked_section = self.status_section_frame(v, UNTRACKED_NAMES, cx);
+            let split_unstaged_section = self.status_section_frame(v, SPLIT_UNSTAGED_NAMES, cx);
             self.split_change_tracking_stack(
                 v,
                 untracked_section,
@@ -1192,7 +1204,7 @@ impl DetailsPaneView {
                 cx,
             )
         } else {
-            self.combined_unstaged_status_section(v, cx)
+            self.status_section_frame(v, COMBINED_UNSTAGED_NAMES, cx)
         };
         let (change_tracking_grow, staged_grow) = change_tracking_heights
             .map(|(top_height, bottom_height)| (px_to_grow(top_height), px_to_grow(bottom_height)))

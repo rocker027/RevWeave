@@ -65,7 +65,7 @@ fn worktree_sync_picker_changes_base_and_fast_forwards_only_the_linked_checkout(
     std::fs::write(primary.join("shared.txt"), b"my draft\n").unwrap();
     let primary_head = git(&primary, &["rev-parse", "HEAD"]);
 
-    let (_store, view, cx) = open_workspace(cx, &linked);
+    let (store, view, cx) = open_workspace(cx, &linked);
     wait_for_sync_control("worktree_sync_open", cx, &view);
     click(cx, "worktree_sync_open");
     wait_for_sync_control("worktree_sync_direction", cx, &view);
@@ -77,11 +77,18 @@ fn worktree_sync_picker_changes_base_and_fast_forwards_only_the_linked_checkout(
     assert!(!shows(cx, "worktree_sync_recommendation"));
     click(cx, "worktree_sync_source_primary");
     wait_for_sync_control("worktree_sync_strategy_ff", cx, &view);
+    let before = store.snapshot().repos[0].ops_rev;
     click(cx, "worktree_sync_confirm");
     pump_until(cx, "Fast-forward applied to topic", |cx| {
         sync_view_snapshot(cx, &view);
-        std::fs::read(linked.join("shared.txt")).ok().as_deref() == Some(b"incoming\n")
+        // Git can update the worktree before it moves the branch ref.
+        let repo = &store.snapshot().repos[0];
+        repo.ops_rev != before && repo.local_actions_in_flight == 0
     });
+    assert_eq!(
+        std::fs::read(linked.join("shared.txt")).unwrap(),
+        b"incoming\n"
+    );
     assert_eq!(git(&linked, &["rev-parse", "HEAD"]), primary_head);
     assert_eq!(git(&primary, &["rev-parse", "HEAD"]), primary_head);
     assert_eq!(
@@ -167,7 +174,7 @@ fn worktree_sync_conflict_leaves_a_newly_opened_document_in_front(cx: &mut gpui:
     );
 }
 
-fn primary_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(super) fn primary_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = canonicalize_or_original(dir.path().to_owned());
     let primary = root.join("primary");
@@ -913,6 +920,14 @@ fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
     let (_other_dir, _root, other) = primary_repo();
     let (store, view, cx) = open_repository_window(cx, &primary);
     cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    // Switching away from an opening tab cancels its load. The overview
+    // needs the common directory of each checkout to group them together.
+    pump_until(cx, "primary checkout opened before deactivation", |cx| {
+        sync_view_snapshot(cx, &view);
+        store.snapshot().repos.iter().any(|r| {
+            r.spec.workdir == primary && r.common_dir.is_some() && r.open.ready().is_some()
+        })
+    });
     store.dispatch(Msg::OpenRepo(linked.clone()));
     pump_until(cx, "linked checkout opened before deactivation", |cx| {
         sync_view_snapshot(cx, &view);
@@ -952,6 +967,8 @@ fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
     click(cx, "worktree_overview_changes");
     assert!(shows(cx, "worktree_overview_row_0"));
     assert!(!shows(cx, "worktree_overview_row_1"));
+    click(cx, "worktree_workspace_search");
+    cx.simulate_input("linked");
     click(cx, "worktree_overview_row_0");
     pump_until(cx, "activate linked checkout", |cx| {
         sync_view_snapshot(cx, &view);
@@ -962,6 +979,28 @@ fn worktree_workspace_overview_deduplicates_and_opens_other_repository(
             .any(|r| Some(r.id) == snapshot.active_repo && r.spec.workdir == linked)
     });
     assert_eq!(store.snapshot().repos.len(), 3);
+    assert_eq!(std::fs::read(linked.join("draft")).unwrap(), b"keep");
+    sync_view_snapshot(cx, &view);
+    if !shows(cx, "worktree_overview_open") {
+        click(cx, "repository_view_worktrees");
+    }
+    wait_for_sync_control("worktree_overview_open", cx, &view);
+    click(cx, "worktree_overview_open");
+    wait_for_sync_control("overview_loaded_0", cx, &view);
+    wait_for_sync_control("overview_loaded_1", cx, &view);
+    assert!(shows(cx, "worktree_overview_row_0"));
+    assert!(
+        !shows(cx, "worktree_overview_row_1"),
+        "return preserves the filter"
+    );
+    click(cx, "worktree_overview_all");
+    assert!(
+        !shows(cx, "worktree_overview_row_1"),
+        "return preserves the query"
+    );
+    click(cx, "worktree_workspace_search");
+    cx.simulate_keystrokes("escape");
+    wait_for_sync_control("worktree_overview_row_2", cx, &view);
     assert_eq!(std::fs::read(linked.join("draft")).unwrap(), b"keep");
 }
 

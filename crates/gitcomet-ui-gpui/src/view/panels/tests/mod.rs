@@ -648,7 +648,8 @@ pub(super) fn seed_file_diff_state(
     old_text: &str,
     new_text: &str,
 ) {
-    seed_file_diff_state_with_rev(cx, view, repo_id, workdir, path, 1, old_text, new_text);
+    let repo = opening_repo_state(repo_id, workdir);
+    push_file_diff_fixture(cx, view, repo, path, 1, old_text, new_text);
 }
 
 pub(super) fn seed_file_diff_state_with_rev(
@@ -661,9 +662,22 @@ pub(super) fn seed_file_diff_state_with_rev(
     old_text: &str,
     new_text: &str,
 ) {
+    let repo = cx.update(|_, app| refreshing_repo_state(view.read(app), repo_id, workdir));
+    push_file_diff_fixture(cx, view, repo, path, diff_file_rev, old_text, new_text);
+}
+
+fn push_file_diff_fixture(
+    cx: &mut gpui::VisualTestContext,
+    view: &gpui::Entity<super::super::GitCometView>,
+    mut repo: gitcomet_state::model::RepoState,
+    path: &Path,
+    diff_file_rev: u64,
+    old_text: &str,
+    new_text: &str,
+) {
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, workdir);
+            let repo_id = repo.id;
             set_test_file_status(
                 &mut repo,
                 path.to_path_buf(),
@@ -698,7 +712,7 @@ pub(super) fn seed_file_image_diff_state_with_rev(
 ) {
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, workdir);
+            let mut repo = refreshing_repo_state(this, repo_id, workdir);
             set_test_file_status(
                 &mut repo,
                 path.to_path_buf(),
@@ -1219,6 +1233,19 @@ pub(super) fn opening_repo_state(
             workdir: workdir.to_path_buf(),
         },
     )
+}
+
+/// A refresh of an already open tab must keep its lifetime. A fresh
+/// `opening_repo_state` deliberately models closing and reopening the tab.
+pub(super) fn refreshing_repo_state(
+    this: &super::super::GitCometView,
+    repo_id: gitcomet_state::model::RepoId,
+    workdir: &Path,
+) -> gitcomet_state::model::RepoState {
+    this.active_repo()
+        .filter(|repo| repo.id == repo_id && repo.spec.workdir == workdir)
+        .cloned()
+        .unwrap_or_else(|| opening_repo_state(repo_id, workdir))
 }
 
 /// Loads the unstaged lane's counts as a finished scan does: the map and a

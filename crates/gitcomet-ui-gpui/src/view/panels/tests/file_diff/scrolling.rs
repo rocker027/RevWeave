@@ -44,7 +44,7 @@ index 1111111..2222222 100644
             (
                 pane.diff_content_mode,
                 pane.is_file_diff_view_active(),
-                pane.file_diff_cache_inflight,
+                pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
                 pane.file_diff_cache_target.clone(),
                 pane.file_diff_split_row_len(),
             )
@@ -123,7 +123,7 @@ index 1111111..2222222 100644
         |pane| {
             (
                 pane.is_file_diff_view_active(),
-                pane.file_diff_cache_inflight,
+                pane.file_diff_cache_inflight.as_ref().map(|job| job.seq),
                 pane.file_diff_cache_target.clone(),
             )
         },
@@ -627,7 +627,7 @@ fn push_working_tree_full_file_horizontal_scroll_fixture_state(
 
     cx.update(|_window, app| {
         view.update(app, |this, cx| {
-            let mut repo = opening_repo_state(repo_id, &workdir);
+            let mut repo = refreshing_repo_state(this, repo_id, &workdir);
             set_test_file_status(
                 &mut repo,
                 path.clone(),

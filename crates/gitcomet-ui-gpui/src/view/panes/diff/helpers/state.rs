@@ -671,6 +671,8 @@ pub(crate) struct DiffRenderer {
     /// Set by Stage, Unstage or Discard: open the next file once this one has no changes left.
     pub(in crate::view) next_file_advance: Option<NextFileAdvance>,
     pub(in crate::view) stage_file_transfer: Option<StageFileTransfer>,
+    pub(in crate::view) stage_submission: Option<crate::view::status_actions::StageSubmission>,
+    pub(in crate::view) file_navigation: crate::view::file_navigation::FileNavigation,
     pub(in crate::view) diff_text_selecting: bool,
     pub(in crate::view) diff_text_anchor: Option<DiffTextPos>,
     pub(in crate::view) diff_text_head: Option<DiffTextPos>,
@@ -837,7 +839,7 @@ pub(crate) struct DiffRenderer {
     pub(in crate::view) file_diff_split_word_highlights:
         rows::LruCache<usize, FileDiffSplitWordHighlights>,
     pub(in crate::view) file_diff_cache_seq: u64,
-    pub(in crate::view) file_diff_cache_inflight: Option<u64>,
+    pub(in crate::view) file_diff_cache_inflight: Option<super::super::diff_cache::PendingFileDiff>,
     /// Identity of the row/source generation currently visible to clicks.
     /// Kept stable while a same-target replacement builds, then advanced at the
     /// atomic row swap.

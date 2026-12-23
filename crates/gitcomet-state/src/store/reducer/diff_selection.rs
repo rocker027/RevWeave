@@ -640,6 +640,10 @@ pub(super) fn fill_select_diff_inline(
     }
     super::util::mark_text_attributes_loading(repo_state);
 
+    repo_state.selected_diff_during_action = repo_state.local_actions_in_flight == 1
+        && load_plan.load_patch_diff
+        && load_plan.load_file_text
+        && !load_plan.load_file_image;
     effects.push(Effect::LoadSelectedDiff {
         repo_id,
         load_patch_diff: load_plan.load_patch_diff,

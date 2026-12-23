@@ -20,6 +20,8 @@ const ESTIMATED_ROW_HEIGHT: f32 = 44.0;
 const DIALOG_WIDTH_PX: f32 = 960.0;
 const DIALOG_HEIGHT_PX: f32 = 760.0;
 const RAIL_WIDTH_PX: f32 = 200.0;
+// Below this width, a side rail leaves less than two readable columns.
+const NARROW_DIALOG_PX: f32 = 700.0;
 /// Room the centered placement leaves around the dialog: its 80px top
 /// offset plus a bottom margin.
 const WINDOW_INSET_PX: f32 = 104.0;
@@ -56,11 +58,8 @@ impl Entry {
         language.text(&self.note, self.note_zh_tw.unwrap_or(&self.note))
     }
 
-    fn matches(&self, query: &str, language: Language) -> bool {
-        if query.is_empty() {
-            return true;
-        }
-        let mut haystack = format!(
+    fn search_index(&self, language: Language) -> SearchIndex {
+        let mut text = format!(
             "{} {} {} {}",
             self.category,
             self.action,
@@ -69,24 +68,115 @@ impl Entry {
         );
         if language == Language::TraditionalChinese {
             let _ = write!(
-                haystack,
+                text,
                 " {} {} {}",
                 self.category(language),
                 self.action(language),
                 self.note(language),
             );
         }
-        let haystack = haystack.to_lowercase();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|word| haystack.contains(word))
+        SearchIndex {
+            text: text.to_lowercase(),
+            chords: searchable_chords(&self.keys),
+        }
     }
+
+    #[cfg(test)]
+    fn matches(&self, query: &str, language: Language) -> bool {
+        self.search_index(language).matches(&search_terms(query))
+    }
+}
+
+struct SearchIndex {
+    text: String,
+    chords: Vec<String>,
+}
+
+enum SearchTerm {
+    Text(String),
+    Chord(String),
+}
+
+impl SearchIndex {
+    fn matches(&self, terms: &[SearchTerm]) -> bool {
+        terms.iter().all(|term| match term {
+            SearchTerm::Text(word) => self.text.contains(word),
+            // A modifier-only query can end at a key boundary while the
+            // user is still typing. Cmd+D must never match Cmd+Down.
+            SearchTerm::Chord(chord) => self.chords.iter().any(|label| {
+                label
+                    .strip_prefix(chord.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('+'))
+            }),
+        })
+    }
+}
+
+fn search_terms(query: &str) -> Vec<SearchTerm> {
+    query
+        .split_whitespace()
+        .map(|word| {
+            normalized_chord(word)
+                .map(SearchTerm::Chord)
+                .unwrap_or_else(|| SearchTerm::Text(word.to_lowercase()))
+        })
+        .collect()
+}
+
+fn searchable_chords(labels: &[String]) -> Vec<String> {
+    let mut chords = Vec::new();
+    for label in labels {
+        // The switch-tab entry displays just the endpoints, e.g. Cmd+1 … Cmd+9.
+        if let Some((first, last)) = label.split_once(" … ")
+            && let Some(prefix) = first.strip_suffix("+1")
+            && last.strip_suffix("+9") == Some(prefix)
+        {
+            chords.extend((1..=9).filter_map(|n| normalized_chord(&format!("{prefix}+{n}"))));
+        } else {
+            chords.extend(label.split_whitespace().filter_map(normalized_chord));
+        }
+    }
+    chords
+}
+
+/// Search complete chords in the keycaps, even if other actions' notes
+/// mention the same combination.
+fn normalized_chord(token: &str) -> Option<String> {
+    let token = token
+        .to_ascii_lowercase()
+        .replace('⌘', "cmd+")
+        .replace('⌃', "ctrl+")
+        .replace('⌥', "alt+")
+        .replace('⇧', "shift+");
+    let mut key = token.as_str();
+    let mut label = String::new();
+    while let Some((modifier, rest)) = key.split_once(['+', '-']) {
+        let prefix = match modifier {
+            "cmd" | "command" => "cmd+",
+            "ctrl" | "control" => "ctrl+",
+            "alt" | "option" | "opt" => "alt+",
+            "shift" => "shift+",
+            "fn" => "fn+",
+            _ => break,
+        };
+        label.push_str(prefix);
+        key = rest;
+    }
+    if label.is_empty() {
+        return None;
+    }
+    if key.is_empty() {
+        label.pop();
+    } else {
+        label.push_str(key);
+    }
+    Some(components::ordered_shortcut_label(&label))
 }
 
 pub(super) struct State {
     language: Language,
     entries: Vec<Entry>,
+    search_index: Vec<SearchIndex>,
     categories: Vec<String>,
     selected: Option<String>,
     query: String,
@@ -108,6 +198,7 @@ impl State {
         Self {
             language: Language::English,
             entries: Vec::new(),
+            search_index: Vec::new(),
             categories: Vec::new(),
             selected: None,
             query: String::new(),
@@ -123,6 +214,7 @@ impl State {
     fn reset(&mut self, extensions: &[CommandEntry], language: Language) {
         self.language = language;
         self.entries = catalog(cfg!(target_os = "macos"), extensions);
+        self.search_index.clear();
         self.categories.clear();
         for entry in &self.entries {
             if !self.categories.contains(&entry.category) {
@@ -145,6 +237,14 @@ impl State {
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
+        let terms = search_terms(&self.query);
+        if !terms.is_empty() && self.search_index.is_empty() {
+            self.search_index.extend(
+                self.entries
+                    .iter()
+                    .map(|entry| entry.search_index(self.language)),
+            );
+        }
         for (category_ix, category) in self.categories.iter().enumerate() {
             if self
                 .selected
@@ -155,7 +255,9 @@ impl State {
             }
             let mut header_added = false;
             for (index, entry) in self.entries.iter().enumerate() {
-                if entry.category != *category || !entry.matches(&self.query, self.language) {
+                if entry.category != *category
+                    || (!terms.is_empty() && !self.search_index[index].matches(&terms))
+                {
                     continue;
                 }
                 if !header_added {
@@ -418,11 +520,13 @@ fn row(
     entry: &Entry,
     index: usize,
     scale: ui_scale::UiScale,
+    narrow: bool,
     cx: &mut gpui::Context<PopoverHost>,
 ) -> AnyElement {
     let theme = this.theme;
     let p = crate::ui_scale::scaler(scale);
     let language = this.keyboard_shortcuts.language;
+    let row_index = index;
     let keys = entry.keys.iter().enumerate().flat_map(|(index, key)| {
         let separator = (index > 0).then(|| {
             div()
@@ -432,7 +536,9 @@ fn row(
                 .into_any_element()
         });
         separator.into_iter().chain(std::iter::once(
-            components::shortcut_keys(key, theme, scale).into_any_element(),
+            components::shortcut_keys(key, theme, scale)
+                .debug_selector(move || format!("shortcut_help_key_{row_index}_{index}"))
+                .into_any_element(),
         ))
     });
     let row = div()
@@ -441,25 +547,42 @@ fn row(
         .flex_shrink_0()
         .w_full()
         .flex()
-        .items_center()
-        .gap(p(18.0))
+        .map(|row| {
+            if narrow {
+                row.flex_col().items_start().gap(p(6.0))
+            } else {
+                row.items_center().gap(p(18.0))
+            }
+        })
         .px_2()
         .py(p(10.0))
         .border_b_1()
         .border_color(theme.colors.stroke.subtle)
         .child(
             div()
-                .flex_1()
+                .debug_selector(move || format!("shortcut_help_action_{index}"))
+                .map(|action| {
+                    if narrow {
+                        action.w_full()
+                    } else {
+                        action.flex_1()
+                    }
+                })
                 .min_w(px(0.0))
                 .text_size(theme.ui_text(13.0))
                 .child(entry.action(language).to_owned()),
         )
         .child(
             div()
-                .w(gpui::relative(0.48))
+                .map(|keys| {
+                    if narrow {
+                        keys.w_full()
+                    } else {
+                        keys.w(gpui::relative(0.48)).justify_end()
+                    }
+                })
                 .flex()
                 .flex_wrap()
-                .justify_end()
                 .gap(p(6.0))
                 .children(keys),
         );
@@ -492,6 +615,7 @@ fn rows(
     this: &PopoverHost,
     theme: AppTheme,
     scale: ui_scale::UiScale,
+    narrow: bool,
     cx: &mut gpui::Context<PopoverHost>,
 ) -> AnyElement {
     let p = crate::ui_scale::scaler(scale);
@@ -532,7 +656,7 @@ fn rows(
                     .text_color(theme.colors.foreground.secondary)
                     .child(help.category_label(&help.categories[category]).to_owned())
                     .into_any_element(),
-                HelpRow::Entry(entry) => row(this, &help.entries[entry], index, scale, cx),
+                HelpRow::Entry(entry) => row(this, &help.entries[entry], index, scale, narrow, cx),
             }
         }),
     )
@@ -564,6 +688,7 @@ pub(super) fn panel(
     let width = p(DIALOG_WIDTH_PX)
         .min(window_size.width - p(32.0))
         .max(WIDTH.preferred_px(scale));
+    let narrow = width < p(NARROW_DIALOG_PX);
     let height = p(DIALOG_HEIGHT_PX)
         .min(window_size.height - p(WINDOW_INSET_PX))
         .max(p(240.0));
@@ -571,6 +696,7 @@ pub(super) fn panel(
     let help = &mut this.keyboard_shortcuts;
     if help.language != language {
         help.language = language;
+        help.search_index.clear();
         help.rebuild_rows();
         if let Some(input) = &help.search_input {
             input.update(cx, |input, cx| {
@@ -617,7 +743,7 @@ pub(super) fn panel(
                     cx.notify();
                 })
                 .debug_selector(move || format!("shortcut_help_category_{index}"))
-                .w_full()
+                .when(!narrow, |button| button.w_full())
                 .flex_shrink_0()
                 .justify_start()
                 .into_any_element()
@@ -653,6 +779,7 @@ pub(super) fn panel(
                 .text_size(theme.ui_text(12.0))
                 .text_color(theme.colors.foreground.secondary)
                 .child(match language {
+                    Language::English if count == 1 => "1 shortcut".to_owned(),
                     Language::English => format!("{count} shortcuts"),
                     Language::TraditionalChinese => format!("{count} 個快捷鍵"),
                 }),
@@ -661,17 +788,28 @@ pub(super) fn panel(
         .flex_1()
         .min_h(px(0.0))
         .flex()
+        .when(narrow, |body| body.flex_col())
         .child(
             div()
                 .id("shortcut_help_navigation")
+                .debug_selector(|| "shortcut_help_navigation".into())
                 .flex()
-                .flex_col()
                 .gap(px(1.0))
-                .w(p(RAIL_WIDTH_PX))
                 .flex_none()
                 .min_h(px(0.0))
                 .p_1()
-                .border_r_1()
+                .map(|rail| {
+                    if narrow {
+                        let height = if height < p(340.0) { 38.0 } else { 72.0 };
+                        rail.w_full()
+                            .h(p(height))
+                            .flex_wrap()
+                            .content_start()
+                            .border_b_1()
+                    } else {
+                        rail.flex_col().w(p(RAIL_WIDTH_PX)).border_r_1()
+                    }
+                })
                 .border_color(theme.colors.stroke.default)
                 .overflow_y_scroll()
                 .track_scroll(&navigation_scroll)
@@ -686,6 +824,7 @@ pub(super) fn panel(
                 .child(
                     div()
                         .id("shortcut_help_scroll")
+                        .debug_selector(|| "shortcut_help_scroll".into())
                         .flex()
                         .flex_col()
                         .size_full()
@@ -693,7 +832,7 @@ pub(super) fn panel(
                             scroll.clone(),
                             ScrollbarAxis::Vertical,
                         ))
-                        .child(rows(this, theme, scale, cx))
+                        .child(rows(this, theme, scale, narrow, cx))
                         .child(estimate_unmeasured_rows),
                 )
                 .child(Scrollbar::new("shortcut_help_scrollbar", scroll).render(theme)),
@@ -775,6 +914,102 @@ mod tests {
                     .any(|entry| entry.keys.iter().any(|value| value == "None"))
             );
         }
+    }
+
+    #[test]
+    fn discard_and_duplicate_have_distinct_platform_shortcuts() {
+        for is_macos in [false, true] {
+            let entries = catalog(is_macos, &[]);
+            let modifier = if is_macos { "Cmd" } else { "Ctrl" };
+            let duplicate = format!("{modifier}+D");
+            let discard = format!("{modifier}+U");
+            let actions = |key: &str| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.keys.iter().any(|k| k == key))
+                    .map(|entry| (entry.category.as_str(), entry.action.as_str()))
+                    .collect::<Vec<_>>()
+            };
+            assert!(actions(&duplicate).contains(&("File explorer", "Duplicate")));
+            assert!(
+                !actions(&duplicate)
+                    .iter()
+                    .any(|(category, _)| *category == "Diff & conflicts"),
+                "the adjacent key must not advertise a discard action"
+            );
+            assert!(
+                actions(&discard).contains(&("Diff & conflicts", "Discard the file's changes"))
+            );
+            assert!(
+                actions(&discard)
+                    .contains(&("Diff & conflicts", "Unstage the current or selected files"))
+            );
+        }
+    }
+
+    #[test]
+    fn reference_search_understands_printed_chords_and_exact_key_names() {
+        for (is_macos, chords) in [
+            (true, ["Cmd+U", "cmd-u", "Command-U", "⌘U"]),
+            (false, ["Ctrl+U", "ctrl-u", "Control-U", "⌃U"]),
+        ] {
+            let entries = catalog(is_macos, &[]);
+            let discard = entries
+                .iter()
+                .find(|entry| entry.action == "Discard the file's changes")
+                .unwrap();
+            let duplicate = entries
+                .iter()
+                .find(|entry| entry.action == "Duplicate")
+                .unwrap();
+            for chord in chords {
+                assert!(discard.matches(chord, Language::English), "{chord}");
+                assert!(
+                    discard.matches(&format!("捨棄 {chord}"), Language::TraditionalChinese),
+                    "{chord}"
+                );
+                assert!(!duplicate.matches(chord, Language::English), "{chord}");
+            }
+            for chord in if is_macos {
+                ["Cmd-D", "⌘D"]
+            } else {
+                ["Ctrl-D", "⌃D"]
+            } {
+                assert!(
+                    !discard.matches(chord, Language::TraditionalChinese),
+                    "{chord}"
+                );
+                assert!(duplicate.matches(chord, Language::English), "{chord}");
+            }
+        }
+    }
+
+    #[test]
+    fn shortcut_search_handles_modifier_order_symbols_and_numbered_tabs() {
+        let entries = catalog(true, &[]);
+        let matches = |action: &str, query: &str| {
+            entries
+                .iter()
+                .any(|entry| entry.action == action && entry.matches(query, Language::English))
+        };
+        for chord in ["shift-cmd-p", "⇧⌘P", "cmd+shift", "⌘⇧"] {
+            assert!(matches("Open the command palette", chord), "{chord}");
+        }
+        for digit in 1..=9 {
+            assert!(matches(
+                "Switch to repository tab 1–9",
+                &format!("⌘{digit}")
+            ));
+        }
+        assert!(!matches("Switch to repository tab 1–9", "cmd+0"));
+        assert!(matches("Decrease UI scale", "Cmd--"));
+        assert!(matches("Increase UI scale", "⌘+"));
+        assert!(!matches("Increase UI scale", "Cmd--"));
+        let index = SearchIndex {
+            text: "cmd+d".into(),
+            chords: vec!["cmd+down".into()],
+        };
+        assert!(!index.matches(&search_terms("Cmd+D")));
     }
 
     #[test]

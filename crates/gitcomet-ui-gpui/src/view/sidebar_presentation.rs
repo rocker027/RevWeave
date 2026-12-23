@@ -52,6 +52,20 @@ impl WorktreeBadgeIndex {
     }
 }
 
+/// Whether a branch-list row is something a search finds, rather than a
+/// heading grouping what it found.
+fn is_searchable_branch_row(row: &BranchSidebarRow) -> bool {
+    matches!(
+        row,
+        BranchSidebarRow::Branch { .. }
+            | BranchSidebarRow::WorktreeItem { .. }
+            | BranchSidebarRow::SubmoduleItem { .. }
+            | BranchSidebarRow::AnnexRepositoryItem { .. }
+            | BranchSidebarRow::StashItem { .. }
+            | BranchSidebarRow::TagItem { .. }
+    )
+}
+
 #[derive(Clone)]
 pub(in crate::view) struct SidebarPresentation {
     pub(in crate::view) rows: Rc<[BranchSidebarRow]>,
@@ -59,7 +73,7 @@ pub(in crate::view) struct SidebarPresentation {
     pub(in crate::view) pins: Rc<[BranchSidebarRow]>,
     pub(in crate::view) structure: Rc<super::sidebar_sticky::SidebarStructure>,
     pub(in crate::view) search: Rc<SidebarSearch>,
-    pub(in crate::view) match_count: usize,
+    pub(in crate::view) match_rows: Rc<[usize]>,
     pub(in crate::view) row_keys: Rc<[SharedString]>,
 }
 
@@ -383,27 +397,21 @@ pub(in crate::view) fn build_sidebar_presentation_scoped(
         })
         .collect::<Vec<SharedString>>()
         .into();
-    let match_count = rows
-        .iter()
-        .filter(|row| {
-            matches!(
-                row,
-                BranchSidebarRow::Branch { .. }
-                    | BranchSidebarRow::WorktreeItem { .. }
-                    | BranchSidebarRow::SubmoduleItem { .. }
-                    | BranchSidebarRow::AnnexRepositoryItem { .. }
-                    | BranchSidebarRow::StashItem { .. }
-                    | BranchSidebarRow::TagItem { .. }
-            )
-        })
-        .count();
+    let match_rows = if search.matcher.is_empty() {
+        Rc::default()
+    } else {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(ix, row)| is_searchable_branch_row(row).then_some(ix))
+            .collect()
+    };
     let presentation = SidebarPresentation {
         rows,
         pins,
         structure,
         row_keys,
         search,
-        match_count,
+        match_rows,
         worktree_badges: badges,
     };
     cache.projection = Some(SidebarProjection {

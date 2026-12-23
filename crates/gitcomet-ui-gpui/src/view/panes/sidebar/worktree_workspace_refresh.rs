@@ -89,7 +89,7 @@ impl SidebarPaneView {
         if self.worktree_workspace_mount != WorktreeWorkspaceMount::Main
             || !self.workspace_visible(cx)
         {
-            self.worktree_overview = None;
+            self.save_overview(cx);
         }
         if self.worktree_overview.is_some() {
             return;
@@ -154,6 +154,7 @@ impl SidebarPaneView {
         if self.workspace_owner != common_dir {
             self.workspace_owner.clone_from(&common_dir);
             self.workspace_filter = 0;
+            self.workspace_scroll.set_offset(gpui::Point::default());
             self.workspace_search
                 .update(cx, |input, cx| input.set_text("", cx));
         }
